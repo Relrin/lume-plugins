@@ -1,0 +1,115 @@
+# Meters of this machine in Lume's top bar: how busy the processor and the graphics card
+# are, how much memory is used, and how fast the network goes. The machine is read only
+# while a meter is on screen.
+schema = 1
+id = "addons.metrics"
+name = "Performance metrics"
+version = "1.0.0"
+description = "Meters for this machine's processor, memory, graphics card and network in the top bar."
+icon = "icons/metrics.svg"
+license = "Apache-2.0"
+repository = "https://github.com/Relrin/lume-addons"
+api = "1"
+main = "dist/host.js"
+activation = ["onView:cpu", "onView:memory", "onView:gpu", "onView:network", "onCommand:refresh"]
+
+[permissions]
+"system.metrics" = true
+
+[[contributes.images]]
+id = "gauge"
+file = "icons/metrics.svg"
+tint = true
+
+[[contributes.commands]]
+id = "refresh"
+title = "Refresh meters"
+
+# Each meter is in the top bar while its switch is on. Lume reads the switches itself,
+# so a meter turned on comes back, and starts this plugin, without its code.
+
+[[contributes.status]]
+id = "cpu"
+slot = "topbar.right"
+kind = "meter"
+label = "CPU"
+tooltip = "How busy the processor is"
+shown-when = "cpu"
+order = 100
+
+[[contributes.status]]
+id = "memory"
+slot = "topbar.right"
+kind = "meter"
+label = "RAM"
+tooltip = "How much memory is used"
+shown-when = "memory"
+after = "cpu"
+
+[[contributes.status]]
+id = "gpu"
+slot = "topbar.right"
+kind = "meter"
+label = "GPU"
+tooltip = "How busy the graphics card is"
+shown-when = "gpu"
+after = "memory"
+
+[[contributes.status]]
+id = "network"
+slot = "topbar.right"
+kind = "sparkline"
+label = "NET"
+tooltip = "How fast the network goes"
+shown-when = "network"
+after = "gpu"
+
+[[contributes.setting-groups]]
+id = "meters"
+title = "Status bar meters"
+
+[[contributes.setting-groups]]
+id = "sampling"
+title = "Sampling"
+
+[[contributes.settings]]
+key = "cpu"
+type = "boolean"
+default = true
+label = "CPU"
+group = "meters"
+
+[[contributes.settings]]
+key = "memory"
+type = "boolean"
+default = true
+label = "Memory"
+group = "meters"
+
+[[contributes.settings]]
+key = "network"
+type = "boolean"
+default = true
+label = "Network"
+group = "meters"
+
+[[contributes.settings]]
+key = "gpu"
+type = "boolean"
+default = true
+label = "GPU"
+help = "Shown as n/a where the graphics card cannot be read"
+group = "meters"
+
+[[contributes.settings]]
+key = "rate"
+type = "integer"
+default = 2
+label = "Refresh every"
+help = "The meters show the average of the readings over this time"
+choices = [
+  { value = 1, label = "1 s" },
+  { value = 2, label = "2 s" },
+  { value = 5, label = "5 s" },
+]
+group = "sampling"
