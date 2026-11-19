@@ -2,7 +2,7 @@
   "name": "@lume-addons/metrics",
   "version": "1.0.0",
   "private": true,
-  "description": "Meters for this machine's processor, memory, graphics card and network in Lume's top bar",
+  "description": "Meters for this machine's processor, memory, graphics card and network in Lume's status bar or top bar",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {

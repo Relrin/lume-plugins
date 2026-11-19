@@ -1,5 +1,5 @@
 /**
- * Performance metrics: meters of this machine in Lume's top bar.
+ * Performance metrics: meters of this machine in Lume's status bar or top bar.
  *
  * Lume reads the machine once a second while one of the meters is on screen, and
  * gives this code each reading; the meters show the average over the time the

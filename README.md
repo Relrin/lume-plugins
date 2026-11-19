@@ -5,7 +5,7 @@ Plugins for the [Lume](https://github.com/Relrin/lume) terminal, one folder each
 
 | Plugin | What it adds |
 |---|---|
-| [`plugins/metrics`](plugins/metrics) | Meters for the processor, memory, graphics card and network in the top bar |
+| [`plugins/metrics`](plugins/metrics) | Meters for the processor, memory, graphics card and network in the status bar or the top bar |
 
 ## Working on a plugin
 

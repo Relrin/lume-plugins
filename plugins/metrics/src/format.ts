@@ -22,7 +22,7 @@ export function bytes(count: number, suffix = ""): string {
   return `${value.toFixed(digits)}${UNITS[unit]}${suffix}`;
 }
 
-/** Memory used of the whole, as the top bar shows it: `11.2 / 32G`. */
+/** Memory used of the whole, as the meter shows it: `11.2 / 32G`. */
 export function usedOfTotal(used: number, total: number): string {
   const whole = bytes(total);
   const unit = whole.replace(/[\d.]/g, "");
