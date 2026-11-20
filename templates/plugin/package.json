@@ -1,0 +1,26 @@
+{
+  "name": "@lume-addons/__PLUGIN_SLUG__",
+  "version": "0.1.0",
+  "private": true,
+  "description": "__PLUGIN_NAME__ for Lume",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build && vite build --config vite.view.config.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.view.json",
+    "package": "pnpm run build && tar -czf __PLUGIN_SLUG__.tar.gz plugin.toml dist ui README.md"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@lume/plugin-api": "file:../../vendor/lume-plugin-api-1.0.0.tgz",
+    "@lume/plugin-kit": "file:../../vendor/lume-plugin-kit-1.0.0.tgz",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "typescript": "6.0.3",
+    "vite": "8.3.8"
+  }
+}

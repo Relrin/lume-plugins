@@ -18,5 +18,9 @@ pnpm build       # every plugin
 pnpm typecheck
 ```
 
-`vendor/` holds the typings as a package, made in Lume's repository with
-`cargo xtask api --pack`; copy a new one there when Lume's API changes.
+A plugin with views of its own (a panel, a view in a pane) builds them with
+`@lume/plugin-kit`. `pnpm new <name>` makes such a plugin in `plugins/<name>` from
+`templates/plugin`.
+
+`vendor/` holds the typings and the kit as packages, made in Lume's repository with
+`cargo xtask api --pack`; copy new ones there when Lume's API or the kit changes.

@@ -190,7 +190,7 @@ packages:
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
 
   '@lume/plugin-api@file:vendor/lume-plugin-api-1.0.0.tgz':
-    resolution: {integrity: sha512-qvOovM7kx3W3V8oMOH/YzlM7NItd+b7EsrXi8DJgSHKKsmRTRji2avrjSYE4Uo3UhFteRlfj3KocQtYuadFSMA==, tarball: file:vendor/lume-plugin-api-1.0.0.tgz}
+    resolution: {integrity: sha512-R8E6WopY4Uoif4AS76U8AJao61Bxpv5/fINbWhFsYKZZUOhTDRSkhL61ch4SdOkj1jPuSjJC0fs4AKkH/7YbUg==, tarball: file:vendor/lume-plugin-api-1.0.0.tgz}
     version: 1.0.0
 
   '@napi-rs/wasm-runtime@1.2.6':

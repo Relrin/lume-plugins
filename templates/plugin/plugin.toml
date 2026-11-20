@@ -1,0 +1,29 @@
+# __PLUGIN_NAME__: a panel on the right and a view that opens in a pane, both drawn by
+# the page in `ui/`, with the plugin's code in `dist/host.js` behind them.
+schema = 1
+id = "__PLUGIN_ID__"
+name = "__PLUGIN_NAME__"
+version = "0.1.0"
+description = "__PLUGIN_NAME__ for Lume."
+license = "Apache-2.0"
+api = "1"
+main = "dist/host.js"
+activation = ["onView:side", "onView:main", "onCommand:open"]
+
+[[contributes.commands]]
+id = "open"
+title = "Open __PLUGIN_NAME__"
+
+# A panel that shows the plugin's page. The user shows and hides it like any panel.
+[[contributes.panels]]
+id = "side"
+title = "__PLUGIN_NAME__"
+kind = "frame"
+area = "right"
+entry = "ui/index.html"
+
+# The same page as a view in a pane, which the command above opens.
+[[contributes.pane-views]]
+id = "main"
+title = "__PLUGIN_NAME__"
+entry = "ui/index.html"

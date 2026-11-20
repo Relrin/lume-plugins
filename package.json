@@ -5,6 +5,7 @@
   "license": "Apache-2.0",
   "packageManager": "pnpm@12.18.0",
   "scripts": {
+    "new": "node scripts/new-plugin.mjs",
     "build": "pnpm -r run build",
     "typecheck": "pnpm -r run typecheck",
     "package": "pnpm -r run package"

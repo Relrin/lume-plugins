@@ -1,0 +1,27 @@
+/* The view's own styles, written with the window's tokens like the kit's. */
+
+.app {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lume-space-gap);
+  box-sizing: border-box;
+  height: 100%;
+  padding: 12px;
+  overflow: auto;
+}
+
+.app-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.app-head h1 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.app p {
+  margin: 0;
+}
