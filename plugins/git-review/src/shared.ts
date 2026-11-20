@@ -1,0 +1,353 @@
+/**
+ * What the plugin's code and its views say to each other, written once for both: the
+ * names of the calls and the events, the shapes that travel, and the plugin's own
+ * kinds of failure.
+ */
+
+/** The calls a view makes of the plugin's code, by name. */
+export const CALLS = {
+  /** Everything a view shows of the repository: `Snapshot`. */
+  snapshot: "snapshot",
+  /** Reads the repository again now. */
+  refresh: "refresh",
+  /** Follows another of the repositories that are known. */
+  useRepository: "use-repository",
+  /** One file's changes, as a patch with its hunks: `FileDiff`. */
+  diff: "diff",
+  /** Both sides of a file whole, for showing the lines around a change. */
+  contents: "contents",
+  /** Shows a file (or a commit) in the review view, opening the view if need be. */
+  show: "show",
+  stage: "stage",
+  unstage: "unstage",
+  stageHunk: "stage-hunk",
+  unstageHunk: "unstage-hunk",
+  /** Marks hunks accepted or rejected, or takes the marks away. */
+  mark: "mark",
+  /** A note on a line is added, changed, resolved or deleted. */
+  note: "note",
+  /** Reverts the rejected hunks in the working tree, after the user agreed. */
+  apply: "apply",
+  /** Sends the pending notes to an agent, then reverts the rejected hunks. */
+  send: "send",
+  /** Asks an agent to fix what one note says. */
+  askToFix: "ask-to-fix",
+  commit: "commit",
+  undoCommit: "undo-commit",
+  push: "push",
+  pull: "pull",
+  fetch: "fetch",
+  branches: "branches",
+  switchBranch: "switch-branch",
+  stash: "stash",
+  stashAct: "stash-act",
+  /** A page of the history: `HistoryPage`. */
+  history: "history",
+  /** The files a commit changed: `FileEntry[]`. */
+  commitFiles: "commit-files",
+  /** What the views keep of how the user likes diffs shown. */
+  setDisplay: "set-display",
+} as const;
+
+/** The events the plugin's code sends its views. */
+export const EVENTS = {
+  /** The repository, its files, the marks or the notes changed: a new `Snapshot`. */
+  snapshot: "snapshot",
+  /** One of the calls that take their time is over: an `Outcome`. */
+  outcome: "outcome",
+} as const;
+
+/**
+ * The calls that may take longer than a view may wait for an answer: those that go to
+ * a server, and those the user is asked about first. They answer at once, and how
+ * they went comes as an `outcome` event with the ticket the view gave.
+ */
+export const SLOW: readonly string[] = [
+  CALLS.apply,
+  CALLS.send,
+  CALLS.askToFix,
+  CALLS.commit,
+  CALLS.undoCommit,
+  CALLS.push,
+  CALLS.pull,
+  CALLS.fetch,
+  CALLS.stashAct,
+];
+
+/** How a slow call went. */
+export type Outcome =
+  | { readonly ticket: string; readonly ok: true; readonly answer: unknown }
+  | {
+      readonly ticket: string;
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly data: unknown;
+    };
+
+/** The plugin's views, by the names the manifest gives them. */
+export const VIEWS = { review: "review", changes: "changes" } as const;
+
+/**
+ * The plugin's own kinds of failure. Its code throws them as a `LumeError` with one of
+ * these codes; a view finds the code on the error it catches.
+ */
+export const FAILURES = {
+  /** No folder that is known is inside a git repository. */
+  noRepository: "git.no-repository",
+  /** Git is not installed, or could not be run. */
+  noGit: "git.unavailable",
+  /** Git ran and failed; `data` is a `GitFailure`. */
+  failed: "git.failed",
+  /** A patch did not apply, as when the file changed under it; `data` too. */
+  patchRejected: "git.patch-rejected",
+  /** There is nothing to commit, or no message. */
+  nothingToCommit: "git.nothing-to-commit",
+  /** The user said no when asked. */
+  declined: "git.declined",
+  /** No agents plugin is installed, or no agent is running. */
+  noAgent: "git.no-agent",
+} as const;
+
+/** What a failure of `git.failed` or `git.patch-rejected` says of itself. */
+export interface GitFailure {
+  readonly command: string;
+  readonly stderr: string;
+  readonly code: number | null;
+}
+
+/** How a file differs, as git's one letter for it. */
+export type StatusLetter = "M" | "A" | "D" | "R" | "C" | "U" | "?" | "T";
+
+/** One changed file. A file changed both in the index and in the tree is two of them. */
+export interface FileEntry {
+  /** Its path in the repository, with `/`. */
+  readonly path: string;
+  /** The path it had, for one that was renamed or copied. */
+  readonly from?: string;
+  readonly status: StatusLetter;
+  /** Whether this is what is staged of it (the index against HEAD) or what is not. */
+  readonly staged: boolean;
+  /** Not known to git at all. */
+  readonly untracked: boolean;
+  readonly conflicted: boolean;
+  readonly added: number;
+  readonly removed: number;
+  readonly binary: boolean;
+}
+
+export interface Stash {
+  /** `stash@{0}`. */
+  readonly ref: string;
+  readonly index: number;
+  readonly message: string;
+  /** Seconds since 1970. */
+  readonly time: number;
+}
+
+export interface RepositoryInfo {
+  /** Its top folder. */
+  readonly root: string;
+  readonly name: string;
+  /** The branch that is checked out; none when HEAD is detached. */
+  readonly branch: string | null;
+  /** The commit HEAD is at, shortened; none in a repository with no commit. */
+  readonly head: string | null;
+  readonly upstream: string | null;
+  readonly ahead: number;
+  readonly behind: number;
+  /** A merge, rebase, cherry-pick or revert that is under way. */
+  readonly operation: string | null;
+}
+
+/** The kinds a note can be. */
+export type NoteKind = "change" | "question" | "nit";
+
+/** A note the user left on a line of a file. */
+export interface Note {
+  readonly id: string;
+  readonly path: string;
+  /** Whether the file's entry was the staged one. */
+  readonly staged: boolean;
+  /** The side of the diff the line is on, and its number there. */
+  readonly side: "additions" | "deletions";
+  readonly line: number;
+  /** The last line, for a note on several. */
+  readonly endLine?: number;
+  readonly kind: NoteKind;
+  readonly text: string;
+  /** The line's own text when the note was written, quoted to the agent. */
+  readonly quote: string;
+  /** Pending until it was sent to an agent. */
+  readonly sent: boolean;
+  /** Who it was sent to. */
+  readonly sentTo?: string;
+  readonly resolved: boolean;
+  /** Seconds since 1970. */
+  readonly time: number;
+}
+
+/** What a view gives of a note it adds. */
+export type NewNote = Pick<
+  Note,
+  "path" | "staged" | "side" | "line" | "endLine" | "kind" | "text" | "quote"
+>;
+
+/** What the user decided of a hunk. */
+export type Mark = "accepted" | "rejected";
+
+/** An agent that can be sent a review: a terminal pane that runs one. */
+export interface Agent {
+  readonly pane: string;
+  readonly program: string;
+  readonly title: string;
+  readonly cwd?: string;
+}
+
+/** How the user likes diffs shown. Kept by the plugin, the same in every view. */
+export interface Display {
+  readonly layout: "stacked" | "split";
+  readonly markers: "bars" | "classic" | "none";
+  readonly inline: "word" | "char" | "none";
+  readonly backgrounds: boolean;
+  readonly wrap: boolean;
+}
+
+export const DISPLAY_DEFAULT: Display = {
+  layout: "stacked",
+  markers: "bars",
+  inline: "word",
+  backgrounds: true,
+  wrap: false,
+};
+
+/** What the review view shows now. */
+export type Shown =
+  | { readonly kind: "file"; readonly path: string; readonly staged: boolean }
+  | { readonly kind: "commit"; readonly hash: string; readonly path?: string }
+  | { readonly kind: "none" };
+
+/** Everything the views show of the repository, in one piece. */
+export interface Snapshot {
+  /** Goes up with every change, so a view can tell an old one from a new one. */
+  readonly revision: number;
+  /** Goes up when the files' contents may have changed, so diffs are asked for again. */
+  readonly tree: number;
+  readonly repository: RepositoryInfo | null;
+  /** Why there is no repository, or what went wrong reading it. */
+  readonly problem: { readonly code: string; readonly message: string } | null;
+  /** The other folders that are known to be repositories, by their top folders. */
+  readonly repositories: readonly string[];
+  readonly files: readonly FileEntry[];
+  readonly stashes: readonly Stash[];
+  /** The marks, by `markKey` of the file, then by the hunk's key. */
+  readonly marks: Readonly<Record<string, Readonly<Record<string, Mark>>>>;
+  /** How many hunks each file's entry has, by `markKey`, for those that were read. */
+  readonly hunks: Readonly<Record<string, number>>;
+  readonly notes: readonly Note[];
+  /** The agents a review can be sent to; none when no agents plugin can be used. */
+  readonly agents: readonly Agent[];
+  /** Whether a plugin that reaches agents is installed and can be used at all. */
+  readonly canSend: boolean;
+  readonly display: Display;
+  readonly shown: Shown;
+}
+
+/** The name the marks of a file's entry are kept under. */
+export function markKey(path: string, staged: boolean): string {
+  return `${staged ? "s" : "w"}:${path}`;
+}
+
+/** One hunk of a file's patch. */
+export interface HunkInfo {
+  /** Tells the hunk from the file's others for as long as its lines are the same. */
+  readonly key: string;
+  /** The `@@ -a,b +c,d @@` line, with what follows it. */
+  readonly header: string;
+  readonly oldStart: number;
+  readonly oldLines: number;
+  readonly newStart: number;
+  readonly newLines: number;
+  readonly added: number;
+  readonly removed: number;
+}
+
+/** One file's changes. */
+export interface FileDiff {
+  readonly path: string;
+  readonly from?: string;
+  readonly staged: boolean;
+  /** The whole patch, as git wrote it; empty for a binary file. */
+  readonly patch: string;
+  readonly hunks: readonly HunkInfo[];
+  readonly binary: boolean;
+  /** The patch is longer than is shown, and was cut. */
+  readonly truncated: boolean;
+}
+
+/** Both sides of a file. A side that is not there (a new file's old one) is null. */
+export interface FileSides {
+  readonly old: string | null;
+  readonly new: string | null;
+}
+
+export interface Commit {
+  readonly hash: string;
+  readonly short: string;
+  readonly parents: readonly string[];
+  readonly subject: string;
+  readonly author: string;
+  /** Seconds since 1970. */
+  readonly time: number;
+  /** The branches and tags at it, as git names them: `HEAD -> main`, `tag: v1`. */
+  readonly refs: readonly string[];
+}
+
+export interface HistoryPage {
+  readonly commits: readonly Commit[];
+  /** Whether there are more after these. */
+  readonly more: boolean;
+}
+
+export interface Branch {
+  readonly name: string;
+  readonly current: boolean;
+  readonly remote: boolean;
+}
+
+/** The arguments of the calls that take any. */
+export interface Args {
+  readonly diff:
+    | { readonly path: string; readonly staged: boolean; readonly from?: string }
+    | { readonly commit: string; readonly path: string };
+  readonly contents: { readonly path: string; readonly staged: boolean; readonly from?: string };
+  readonly paths: { readonly paths: readonly string[] | "all" };
+  readonly hunk: {
+    readonly path: string;
+    readonly staged: boolean;
+    readonly keys: readonly string[];
+  };
+  readonly mark: {
+    /** The file's entry; left out with `keys: "all"`, which is every hunk of every file. */
+    readonly path?: string;
+    readonly staged?: boolean;
+    readonly keys: readonly string[] | "all";
+    readonly mark: Mark | null;
+  };
+  readonly note:
+    | { readonly op: "add"; readonly note: NewNote }
+    | { readonly op: "edit"; readonly id: string; readonly text: string; readonly kind: NoteKind }
+    | { readonly op: "resolve"; readonly id: string; readonly resolved: boolean }
+    | { readonly op: "delete"; readonly id: string };
+  readonly send: { readonly pane: string };
+  readonly askToFix: { readonly pane: string; readonly id: string };
+  readonly commit: {
+    readonly message: string;
+    readonly amend?: boolean;
+    readonly push?: boolean;
+  };
+  readonly push: { readonly force?: boolean };
+  readonly stash: { readonly message?: string; readonly staged?: boolean };
+  readonly stashAct: { readonly index: number; readonly act: "pop" | "apply" | "drop" };
+  readonly history: { readonly skip?: number; readonly limit?: number };
+}

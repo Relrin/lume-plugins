@@ -1,0 +1,30 @@
+{
+  "name": "@lume-addons/git-review",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Review, stage and commit changes in Lume: diffs with notes, history, stashes",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build && vite build --config vite.view.config.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.view.json",
+    "package": "pnpm run build && tar -czf git-review.tar.gz plugin.toml dist ui icons README.md NOTICE",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pierre/diffs": "1.6.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "shiki": "4.6.0"
+  },
+  "devDependencies": {
+    "@lume/plugin-api": "file:../../vendor/lume-plugin-api-1.0.0.tgz",
+    "@lume/plugin-kit": "file:../../vendor/lume-plugin-kit-1.0.0.tgz",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "typescript": "6.0.3",
+    "vite": "8.3.8",
+    "vitest": "5.1.0"
+  }
+}

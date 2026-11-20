@@ -1,0 +1,1571 @@
+(function() {
+	// src/shared.ts
+	/**
+	* What the plugin's code and its views say to each other, written once for both: the
+	* names of the calls and the events, the shapes that travel, and the plugin's own
+	* kinds of failure.
+	*/
+	/** The calls a view makes of the plugin's code, by name. */
+	var CALLS = {
+		/** Everything a view shows of the repository: `Snapshot`. */
+		snapshot: "snapshot",
+		/** Reads the repository again now. */
+		refresh: "refresh",
+		/** Follows another of the repositories that are known. */
+		useRepository: "use-repository",
+		/** One file's changes, as a patch with its hunks: `FileDiff`. */
+		diff: "diff",
+		/** Both sides of a file whole, for showing the lines around a change. */
+		contents: "contents",
+		/** Shows a file (or a commit) in the review view, opening the view if need be. */
+		show: "show",
+		stage: "stage",
+		unstage: "unstage",
+		stageHunk: "stage-hunk",
+		unstageHunk: "unstage-hunk",
+		/** Marks hunks accepted or rejected, or takes the marks away. */
+		mark: "mark",
+		/** A note on a line is added, changed, resolved or deleted. */
+		note: "note",
+		/** Reverts the rejected hunks in the working tree, after the user agreed. */
+		apply: "apply",
+		/** Sends the pending notes to an agent, then reverts the rejected hunks. */
+		send: "send",
+		/** Asks an agent to fix what one note says. */
+		askToFix: "ask-to-fix",
+		commit: "commit",
+		undoCommit: "undo-commit",
+		push: "push",
+		pull: "pull",
+		fetch: "fetch",
+		branches: "branches",
+		switchBranch: "switch-branch",
+		stash: "stash",
+		stashAct: "stash-act",
+		/** A page of the history: `HistoryPage`. */
+		history: "history",
+		/** The files a commit changed: `FileEntry[]`. */
+		commitFiles: "commit-files",
+		/** What the views keep of how the user likes diffs shown. */
+		setDisplay: "set-display"
+	};
+	/** The events the plugin's code sends its views. */
+	var EVENTS = {
+		/** The repository, its files, the marks or the notes changed: a new `Snapshot`. */
+		snapshot: "snapshot",
+		/** One of the calls that take their time is over: an `Outcome`. */
+		outcome: "outcome"
+	};
+	/**
+	* The calls that may take longer than a view may wait for an answer: those that go to
+	* a server, and those the user is asked about first. They answer at once, and how
+	* they went comes as an `outcome` event with the ticket the view gave.
+	*/
+	var SLOW = [
+		CALLS.apply,
+		CALLS.send,
+		CALLS.askToFix,
+		CALLS.commit,
+		CALLS.undoCommit,
+		CALLS.push,
+		CALLS.pull,
+		CALLS.fetch,
+		CALLS.stashAct
+	];
+	/** The plugin's views, by the names the manifest gives them. */
+	var VIEWS = {
+		review: "review",
+		changes: "changes"
+	};
+	/**
+	* The plugin's own kinds of failure. Its code throws them as a `LumeError` with one of
+	* these codes; a view finds the code on the error it catches.
+	*/
+	var FAILURES = {
+		/** No folder that is known is inside a git repository. */
+		noRepository: "git.no-repository",
+		/** Git is not installed, or could not be run. */
+		noGit: "git.unavailable",
+		/** Git ran and failed; `data` is a `GitFailure`. */
+		failed: "git.failed",
+		/** A patch did not apply, as when the file changed under it; `data` too. */
+		patchRejected: "git.patch-rejected",
+		/** There is nothing to commit, or no message. */
+		nothingToCommit: "git.nothing-to-commit",
+		/** The user said no when asked. */
+		declined: "git.declined",
+		/** No agents plugin is installed, or no agent is running. */
+		noAgent: "git.no-agent"
+	};
+	var DISPLAY_DEFAULT = {
+		layout: "stacked",
+		markers: "bars",
+		inline: "word",
+		backgrounds: true,
+		wrap: false
+	};
+	/** The name the marks of a file's entry are kept under. */
+	function markKey(path, staged) {
+		return `${staged ? "s" : "w"}:${path}`;
+	}
+	// src/host/patch.ts
+	function letter(code) {
+		return "MADRCUT".includes(code) ? code : "M";
+	}
+	/** Reads `git status --porcelain=v2 --branch -z`. */
+	function parseStatus(text) {
+		const parts = text.split("\0");
+		let oid = null;
+		let branch = null;
+		let upstream = null;
+		let ahead = 0;
+		let behind = 0;
+		const files = [];
+		const entry = (path, status, staged, more = {}) => ({
+			path,
+			status,
+			staged,
+			untracked: false,
+			conflicted: false,
+			added: 0,
+			removed: 0,
+			binary: false,
+			...more
+		});
+		for (let at = 0; at < parts.length; at++) {
+			const part = parts[at] ?? "";
+			if (part === "") continue;
+			if (part.startsWith("# ")) {
+				const [, key, ...rest] = part.split(" ");
+				const value = rest.join(" ");
+				if (key === "branch.oid") oid = value === "(initial)" ? null : value;
+				else if (key === "branch.head") branch = value === "(detached)" ? null : value;
+				else if (key === "branch.upstream") upstream = value;
+				else if (key === "branch.ab") {
+					const found = /^\+(\d+) -(\d+)$/.exec(value);
+					if (found) {
+						ahead = Number(found[1]);
+						behind = Number(found[2]);
+					}
+				}
+				continue;
+			}
+			const kind = part[0];
+			if (kind === "?") {
+				files.push(entry(part.slice(2), "?", false, { untracked: true }));
+				continue;
+			}
+			if (kind === "1" || kind === "2") {
+				const fields = part.split(" ");
+				const xy = fields[1] ?? "..";
+				const skip = kind === "1" ? 8 : 9;
+				const path = fields.slice(skip).join(" ");
+				let from;
+				if (kind === "2") {
+					from = parts[at + 1];
+					at += 1;
+				}
+				const index = xy[0] ?? ".";
+				const tree = xy[1] ?? ".";
+				if (index !== ".") {
+					const renamed = index === "R" || index === "C";
+					files.push(entry(path, letter(index), true, renamed && from ? { from } : {}));
+				}
+				if (tree !== ".") {
+					const renamed = tree === "R" || tree === "C";
+					files.push(entry(path, letter(tree), false, renamed && from ? { from } : {}));
+				}
+				continue;
+			}
+			if (kind === "u") {
+				const path = part.split(" ").slice(10).join(" ");
+				files.push(entry(path, "U", false, { conflicted: true }));
+			}
+		}
+		return {
+			oid,
+			branch,
+			upstream,
+			ahead,
+			behind,
+			files
+		};
+	}
+	/** Reads `git diff --numstat -z`: the counts of each file, by its path now. */
+	function parseNumstat(text) {
+		const counts = /* @__PURE__ */ new Map();
+		const parts = text.split("\0");
+		for (let at = 0; at < parts.length; at++) {
+			const part = parts[at] ?? "";
+			if (part === "") continue;
+			const [added = "", removed = "", ...rest] = part.split("	");
+			let path = rest.join("	");
+			if (path === "") {
+				path = parts[at + 2] ?? "";
+				at += 2;
+			}
+			const binary = added === "-";
+			counts.set(path, {
+				added: binary ? 0 : Number(added) || 0,
+				removed: binary ? 0 : Number(removed) || 0,
+				binary
+			});
+		}
+		return counts;
+	}
+	/** A short name for some text: the same text always has the same one. */
+	function hash(text) {
+		let one = 2166136261;
+		let two = 16777619;
+		for (let at = 0; at < text.length; at++) {
+			const code = text.charCodeAt(at);
+			one = Math.imul(one ^ code, 16777619);
+			two = Math.imul(two ^ code, 2246822507) + 2654435769;
+		}
+		return (one >>> 0).toString(36) + (two >>> 0).toString(36);
+	}
+	var HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+	/**
+	* Cuts one file's patch at its hunks. A hunk's key comes from its lines and not from
+	* where it is, so it stays the same while a change above it moves it down; two hunks
+	* with the very same lines are told apart by their order.
+	*/
+	function splitPatch(patch) {
+		const lines = patch.split("\n");
+		if (lines[lines.length - 1] === "") lines.pop();
+		const first = lines.findIndex((line) => HUNK.test(line));
+		const head = first === -1 ? lines : lines.slice(0, first);
+		const binary = head.some((line) => line.startsWith("Binary files ") || line.startsWith("GIT binary patch"));
+		const header = head.length === 0 ? "" : `${head.join("\n")}\n`;
+		const hunks = [];
+		if (first === -1) return {
+			header,
+			hunks,
+			binary
+		};
+		const seen = /* @__PURE__ */ new Map();
+		let at = first;
+		while (at < lines.length) {
+			const found = HUNK.exec(lines[at] ?? "");
+			if (!found) break;
+			let end = at + 1;
+			while (end < lines.length && !HUNK.test(lines[end] ?? "")) end += 1;
+			const body = lines.slice(at + 1, end);
+			let added = 0;
+			let removed = 0;
+			for (const line of body) if (line.startsWith("+")) added += 1;
+			else if (line.startsWith("-")) removed += 1;
+			const base = hash(body.join("\n"));
+			const count = seen.get(base) ?? 0;
+			seen.set(base, count + 1);
+			hunks.push({
+				key: count === 0 ? base : `${base}.${count}`,
+				header: lines[at] ?? "",
+				oldStart: Number(found[1]),
+				oldLines: found[2] === void 0 ? 1 : Number(found[2]),
+				newStart: Number(found[3]),
+				newLines: found[4] === void 0 ? 1 : Number(found[4]),
+				added,
+				removed,
+				text: `${lines.slice(at, end).join("\n")}\n`
+			});
+			at = end;
+		}
+		return {
+			header,
+			hunks,
+			binary
+		};
+	}
+	/** A patch of some of a file's hunks, by their keys, in the file's order. */
+	function patchOf(split, keys) {
+		const chosen = split.hunks.filter((hunk) => keys.has(hunk.key));
+		if (chosen.length === 0) return null;
+		return split.header + chosen.map((hunk) => hunk.text).join("");
+	}
+	/**
+	* Both sides of a file, from a patch that was made with the whole file as its
+	* context: the old side is the lines that stayed and those that went, the new side
+	* those that stayed and those that came.
+	*/
+	function sidesOf(patch) {
+		const split = splitPatch(patch);
+		if (split.hunks.length === 0) return {
+			old: null,
+			new: null
+		};
+		const old = [];
+		const now = [];
+		let oldEnds = true;
+		let newEnds = true;
+		for (const hunk of split.hunks) {
+			const lines = hunk.text.split("\n").slice(1);
+			if (lines[lines.length - 1] === "") lines.pop();
+			let last = "both";
+			for (const line of lines) {
+				const mark = line[0];
+				const text = line.slice(1);
+				if (mark === "+") {
+					now.push(text);
+					last = "new";
+				} else if (mark === "-") {
+					old.push(text);
+					last = "old";
+				} else if (mark === "\\") {
+					if (last !== "new") oldEnds = false;
+					if (last !== "old") newEnds = false;
+				} else {
+					old.push(text);
+					now.push(text);
+					last = "both";
+				}
+			}
+		}
+		const created = /^new file mode /m.test(split.header) || /^--- \/dev\/null$/m.test(split.header);
+		const deleted = /^deleted file mode /m.test(split.header) || /^\+\+\+ \/dev\/null$/m.test(split.header);
+		const whole = (lines, ends) => lines.join("\n") + (ends ? "\n" : "");
+		return {
+			old: created ? null : whole(old, oldEnds),
+			new: deleted ? null : whole(now, newEnds)
+		};
+	}
+	/** The format `git log` is given, for `parseLog`. */
+	var LOG_FORMAT = [
+		"%H",
+		"%h",
+		"%P",
+		"%an",
+		"%at",
+		"%D",
+		"%s"
+	].join("") + "";
+	/** Reads `git log --format=<LOG_FORMAT>`. */
+	function parseLog(text) {
+		const commits = [];
+		for (const record of text.split("")) {
+			const fields = record.replace(/^\n+/, "").split("");
+			if (fields.length < 7) continue;
+			const [hash = "", short = "", parents = "", author = "", time = "", refs = "", ...subject] = fields;
+			commits.push({
+				hash,
+				short,
+				parents: parents === "" ? [] : parents.split(" "),
+				author,
+				time: Number(time) || 0,
+				refs: refs === "" ? [] : refs.split(", "),
+				subject: subject.join("")
+			});
+		}
+		return commits;
+	}
+	/** The format `git stash list` is given, for `parseStashes`. */
+	var STASH_FORMAT = [
+		"%gd",
+		"%at",
+		"%gs"
+	].join("") + "";
+	/** Reads `git stash list --format=<STASH_FORMAT>`. */
+	function parseStashes(text) {
+		const stashes = [];
+		for (const record of text.split("")) {
+			const [ref = "", time = "", ...message] = record.replace(/^\n+/, "").split("");
+			const found = /^stash@\{(\d+)\}$/.exec(ref);
+			if (!found) continue;
+			stashes.push({
+				ref,
+				index: Number(found[1]),
+				time: Number(time) || 0,
+				message: message.join("")
+			});
+		}
+		return stashes;
+	}
+	/** A path as it is shown and compared: with `/`, without one at its end. */
+	function tidyPath(path) {
+		const slashed = path.replace(/\\/g, "/");
+		return slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed;
+	}
+	/** The last part of a path. */
+	function baseName(path) {
+		const tidy = tidyPath(path);
+		return tidy.slice(tidy.lastIndexOf("/") + 1) || tidy;
+	}
+	// src/host/git.ts
+	/**
+	* Running git. Every command goes through `git()`, which runs it in the repository's
+	* folder with a fixed environment: no prompts, no pager, no colours, messages in one
+	* language, and paths written as they are. A command that fails is the plugin's own
+	* kind of failure, with what git said.
+	*/
+	/** How long a command that stays on this machine may take, and one that goes to a server. */
+	var LOCAL_MS = 3e4;
+	var REMOTE_MS = 12e4;
+	/** The most of a command's output that is kept. */
+	var OUTPUT_MAX = 8388608;
+	/** How many untracked files have their lines counted, each by a command of its own. */
+	var UNTRACKED_COUNTED = 40;
+	var ENV = {
+		GIT_TERMINAL_PROMPT: "0",
+		GIT_OPTIONAL_LOCKS: "0",
+		GIT_PAGER: "cat",
+		LC_ALL: "C"
+	};
+	var FIXED = [
+		"-c",
+		"core.quotepath=false",
+		"-c",
+		"color.ui=false",
+		"-c",
+		"core.fsmonitor=false"
+	];
+	function fail$1(code, message, data) {
+		throw new lume.LumeError(code, message, data);
+	}
+	/** The first line git wrote of what went wrong, without its `fatal:` or `error:`. */
+	function reason(stderr, fallback) {
+		return (stderr.split("\n").map((one) => one.trim()).find((one) => one !== "") ?? fallback).replace(/^(fatal|error): /, "");
+	}
+	/** Runs git in `folder` and gives what it wrote. */
+	async function git(folder, args, options = {}) {
+		const command = `git ${args.join(" ")}`;
+		let ran;
+		try {
+			ran = await lume.process.run("git", [...FIXED, ...args], {
+				cwd: folder,
+				env: ENV,
+				maxOutput: OUTPUT_MAX,
+				timeoutMs: options.remote ? REMOTE_MS : LOCAL_MS,
+				...options.stdin === void 0 ? {} : { stdin: options.stdin }
+			});
+		} catch (error) {
+			const code = error instanceof lume.LumeError ? String(error.code) : "failed";
+			if (code === "not_found" || code === "unavailable") fail$1(FAILURES.noGit, error instanceof Error ? error.message : "git could not be run");
+			throw error;
+		}
+		const code = ran.code ?? null;
+		if (ran.timedOut) fail$1(FAILURES.failed, `${args[0] ?? "git"} took too long and was stopped`, {
+			command,
+			stderr: ran.stderr,
+			code
+		});
+		if (code !== 0 && !(code !== null && options.accept?.includes(code))) fail$1(options.failure ?? FAILURES.failed, reason(ran.stderr, `${command} failed`), {
+			command,
+			stderr: ran.stderr.slice(0, 4e3),
+			code
+		});
+		return {
+			stdout: ran.stdout,
+			stderr: ran.stderr,
+			code,
+			truncated: ran.truncated
+		};
+	}
+	/** The top folder of the repository `folder` is in, if it is in one. */
+	async function rootOf(folder) {
+		try {
+			const ran = await git(folder, ["rev-parse", "--show-toplevel"], { accept: [128] });
+			const root = ran.stdout.trim();
+			return ran.code === 0 && root !== "" ? tidyPath(root) : null;
+		} catch (error) {
+			if (error instanceof lume.LumeError && error.code === FAILURES.noGit) return null;
+			throw error;
+		}
+	}
+	var ZERO_DEVICE = "/dev/null";
+	/** A merge, rebase, cherry-pick or revert that is under way. */
+	async function operation(root) {
+		const heads = [
+			["MERGE_HEAD", "Merging"],
+			["REBASE_HEAD", "Rebasing"],
+			["CHERRY_PICK_HEAD", "Cherry-picking"],
+			["REVERT_HEAD", "Reverting"]
+		];
+		const at = (await Promise.all(heads.map(([ref]) => git(root, [
+			"rev-parse",
+			"-q",
+			"--verify",
+			ref
+		], { accept: [1, 128] })))).findIndex((ran) => ran.code === 0);
+		return at === -1 ? null : heads[at]?.[1] ?? null;
+	}
+	/** Reads the tree: the branch, and every changed file with its counts. */
+	async function readTree(root) {
+		const [status, unstaged, staged] = await Promise.all([
+			git(root, [
+				"status",
+				"--porcelain=v2",
+				"--branch",
+				"-z",
+				"--untracked-files=all"
+			]),
+			git(root, [
+				"diff",
+				"--numstat",
+				"-z",
+				"-M"
+			]),
+			git(root, [
+				"diff",
+				"--cached",
+				"--numstat",
+				"-z",
+				"-M"
+			])
+		]);
+		const read = parseStatus(status.stdout);
+		const counts = {
+			false: parseNumstat(unstaged.stdout),
+			true: parseNumstat(staged.stdout)
+		};
+		const untracked = read.files.filter((file) => file.untracked).slice(0, UNTRACKED_COUNTED);
+		const counted = await Promise.all(untracked.map((file) => git(root, [
+			"diff",
+			"--no-index",
+			"--numstat",
+			"-z",
+			"--",
+			ZERO_DEVICE,
+			file.path
+		], { accept: [1] }).then((ran) => [...parseNumstat(ran.stdout).values()][0], () => void 0)));
+		const ofUntracked = new Map(untracked.map((file, at) => [file.path, counted[at]]));
+		const files = read.files.map((file) => {
+			const found = file.untracked ? ofUntracked.get(file.path) : counts[String(file.staged)].get(file.path);
+			return found ? {
+				...file,
+				...found
+			} : file;
+		});
+		const conflicted = files.some((file) => file.conflicted);
+		return {
+			repository: {
+				root,
+				name: baseName(root),
+				branch: read.branch,
+				head: read.oid === null ? null : read.oid.slice(0, 8),
+				upstream: read.upstream,
+				ahead: read.ahead,
+				behind: read.behind,
+				operation: conflicted || read.branch === null ? await operation(root) : null
+			},
+			files,
+			print: [
+				status.stdout,
+				unstaged.stdout,
+				staged.stdout,
+				counted.map((one) => one?.added).join()
+			].join("")
+		};
+	}
+	/** The arguments that make one file's patch. */
+	function diffArgs(file, context) {
+		const shape = [
+			"--no-color",
+			"--no-ext-diff",
+			"--patch",
+			context,
+			"-M"
+		];
+		if (file.untracked) return [
+			"diff",
+			"--no-index",
+			...shape,
+			"--",
+			ZERO_DEVICE,
+			file.path
+		];
+		const paths = file.from === void 0 ? [file.path] : [file.from, file.path];
+		return [
+			"diff",
+			...file.staged ? ["--cached"] : [],
+			...shape,
+			"--",
+			...paths
+		];
+	}
+	/** One file's patch, as git writes it. */
+	function diffOf(root, file, whole = false) {
+		return git(root, diffArgs(file, whole ? "-U1000000" : "-U3"), { accept: [1] });
+	}
+	/** What a commit did to one file, as a patch. */
+	function commitDiffOf(root, hash, path, whole = false) {
+		return git(root, [
+			"show",
+			"--format=",
+			"--no-color",
+			"--no-ext-diff",
+			"--patch",
+			whole ? "-U1000000" : "-U3",
+			"-M",
+			hash,
+			"--",
+			path
+		]);
+	}
+	/** The files a commit changed, with their counts. */
+	async function commitFiles(root, hash) {
+		const [names, numbers] = await Promise.all([git(root, [
+			"show",
+			"--format=",
+			"--name-status",
+			"-z",
+			"-M",
+			hash
+		]), git(root, [
+			"show",
+			"--format=",
+			"--numstat",
+			"-z",
+			"-M",
+			hash
+		])]);
+		const counts = parseNumstat(numbers.stdout);
+		const parts = names.stdout.split("\0").filter((part) => part !== "");
+		const files = [];
+		for (let at = 0; at < parts.length; at++) {
+			const code = parts[at] ?? "";
+			const renamed = code.startsWith("R") || code.startsWith("C");
+			const from = renamed ? parts[at + 1] : void 0;
+			const path = parts[at + (renamed ? 2 : 1)] ?? "";
+			at += renamed ? 2 : 1;
+			const found = counts.get(path);
+			files.push({
+				path,
+				...from === void 0 ? {} : { from },
+				status: "MADRCT".includes(code[0] ?? "") ? code[0] : "M",
+				staged: false,
+				untracked: false,
+				conflicted: false,
+				added: found?.added ?? 0,
+				removed: found?.removed ?? 0,
+				binary: found?.binary ?? false
+			});
+		}
+		return files;
+	}
+	async function stashes(root) {
+		return parseStashes((await git(root, [
+			"stash",
+			"list",
+			`--format=${STASH_FORMAT}`
+		])).stdout);
+	}
+	async function history(root, skip, limit) {
+		const ran = await git(root, [
+			"log",
+			"--topo-order",
+			"--decorate=full",
+			`--format=${LOG_FORMAT}`,
+			`--skip=${skip}`,
+			`-n${limit + 1}`,
+			"HEAD",
+			"--branches",
+			"--remotes",
+			"--tags"
+		], { accept: [128] });
+		const commits = ran.code === 0 ? parseLog(ran.stdout) : [];
+		return {
+			commits: commits.slice(0, limit),
+			more: commits.length > limit
+		};
+	}
+	async function branches(root) {
+		const ran = await git(root, [
+			"for-each-ref",
+			"--format=%(HEAD)%09%(refname)",
+			"--sort=-committerdate",
+			"refs/heads",
+			"refs/remotes"
+		]);
+		const found = [];
+		for (const line of ran.stdout.split("\n")) {
+			const [head = "", ref = ""] = line.split("	");
+			if (ref === "" || ref.endsWith("/HEAD")) continue;
+			const remote = ref.startsWith("refs/remotes/");
+			found.push({
+				name: ref.replace(/^refs\/(heads|remotes)\//, ""),
+				current: head === "*",
+				remote
+			});
+		}
+		return found;
+	}
+	// src/host/review.ts
+	var KIND = {
+		change: "Change requested",
+		question: "Question",
+		nit: "Nit"
+	};
+	function where(note) {
+		const lines = note.endLine !== void 0 && note.endLine !== note.line ? `${note.line}-${note.endLine}` : String(note.line);
+		return `${note.path}:${lines}${note.side === "deletions" ? " (removed line)" : ""}`;
+	}
+	function quoted(text) {
+		return text.split("\n").slice(0, 6).map((line) => `    > ${line}`);
+	}
+	function one(note, number) {
+		const lines = [`${number === null ? "" : `${number}. `}[${KIND[note.kind]}] ${where(note)}`];
+		if (note.quote.trim() !== "") lines.push(...quoted(note.quote));
+		for (const line of note.text.split("\n")) lines.push(`    ${line}`);
+		return lines;
+	}
+	function heading(repository) {
+		if (!repository) return "Review of your changes:";
+		const branch = repository.branch ?? repository.head ?? "";
+		return `Review of your changes in ${repository.name}${branch === "" ? "" : ` (${branch})`}:`;
+	}
+	/** A whole review: the notes, then the changes that were rejected. */
+	function reviewText(repository, notes, rejected) {
+		const lines = [heading(repository), ""];
+		notes.forEach((note, at) => {
+			lines.push(...one(note, at + 1), "");
+		});
+		if (rejected.length > 0) {
+			lines.push("Rejected changes, which I am reverting in the working tree:");
+			for (const file of rejected) for (const hunk of file.hunks) lines.push(`  - ${file.path} ${hunk.header}`);
+			lines.push("");
+		}
+		const asks = notes.some((note) => note.kind === "question");
+		lines.push(notes.length === 0 ? "Do not bring the rejected changes back." : `Please address ${notes.length === 1 ? "this note" : "these notes"}${asks ? ", and answer the questions before changing anything they are about" : ""}.`);
+		return lines.join("\n");
+	}
+	/** One note alone, as a request to fix what it says. */
+	function noteText(repository, note) {
+		const ask = note.kind === "question" ? "Please answer this:" : "Please fix this:";
+		return [
+			heading(repository),
+			"",
+			...one(note, null),
+			"",
+			ask
+		].join("\n");
+	}
+	// src/host.ts
+	/**
+	* The plugin's code. It finds the repository the user is working in, reads it with
+	* git, and keeps what the views show of it in one piece, the snapshot, which it sends
+	* them whenever something in it changes. The views draw; everything that touches the
+	* repository is done here, by git, when a view asks.
+	*
+	* What the user decides while reviewing (hunks accepted or rejected, notes on lines)
+	* is kept with the plugin's data for each repository, so it is there again after a
+	* restart. Nothing in the repository changes because of a mark or a note: rejected
+	* hunks are reverted only when the user applies the review, and is asked first.
+	*/
+	/** The plugin that reaches agents, by the id its manifest gives it. */
+	var AGENTS_PLUGIN = "addons.coding-agents";
+	/** How often the tree is read while a view is open. */
+	var POLL_MS = 2e3;
+	/** How long after a session reported something the tree is read. */
+	var SETTLE_MS = 400;
+	/** How many files have their hunks read ahead, and how many at a time. */
+	var READ_AHEAD = 300;
+	var AT_ONCE = 4;
+	/** The most of a patch a view is sent. */
+	var PATCH_MAX = 921600;
+	var root = null;
+	/** The repository the user chose, which is kept to until the workspace changes. */
+	var pinned = false;
+	var roots = /* @__PURE__ */ new Map();
+	var known = [];
+	var tree = null;
+	var problem = null;
+	var stashList = [];
+	var review = {
+		marks: {},
+		notes: []
+	};
+	var display = DISPLAY_DEFAULT;
+	var shown = { kind: "none" };
+	var agents = [];
+	var canSend = false;
+	var revision = 0;
+	var treeRevision = 0;
+	var reads = /* @__PURE__ */ new Map();
+	var open = 0;
+	var poll = null;
+	var settle = null;
+	var reading = null;
+	var again = false;
+	var nextNote = 1;
+	function fail(code, message) {
+		throw new lume.LumeError(code, message);
+	}
+	function need() {
+		if (root === null) fail(FAILURES.noRepository, "No folder here is in a git repository.");
+		return root;
+	}
+	function now() {
+		return Math.floor(Date.now() / 1e3);
+	}
+	var reviewKey = (of) => `review:${of}`;
+	async function loadReview(of) {
+		const kept = await lume.kv.get(reviewKey(of));
+		return {
+			marks: kept?.marks ?? {},
+			notes: Array.isArray(kept?.notes) ? kept.notes : [],
+			...kept?.shown?.kind === "file" ? { shown: kept.shown } : {}
+		};
+	}
+	function saveReview() {
+		if (root === null) return;
+		if (shown.kind === "file") review.shown = shown;
+		else delete review.shown;
+		(Object.keys(review.marks).length === 0 && review.notes.length === 0 && !review.shown ? lume.kv.delete(reviewKey(root)) : lume.kv.set(reviewKey(root), review)).catch((error) => lume.log.warn("the review was not kept", error));
+	}
+	function snapshot() {
+		const hunks = {};
+		for (const [key, read] of reads) hunks[key] = read.split.hunks.length;
+		return {
+			revision,
+			tree: treeRevision,
+			repository: tree?.repository ?? null,
+			problem,
+			repositories: known,
+			files: tree?.files ?? [],
+			stashes: stashList,
+			marks: review.marks,
+			hunks,
+			notes: review.notes,
+			agents,
+			canSend,
+			display,
+			shown
+		};
+	}
+	/** Tells the open views, and the status item, what there is now. */
+	function publish() {
+		revision += 1;
+		const files = tree?.files ?? [];
+		const paths = new Set(files.map((file) => file.path));
+		const where = tree?.repository;
+		lume.status.set("git", {
+			text: where ? String(paths.size) : "",
+			tooltip: where ? `${where.name} on ${where.branch ?? where.head ?? "no branch"}: ${paths.size === 0 ? "nothing changed" : `${paths.size} changed`}` : "No git repository here"
+		}).catch(() => void 0);
+		if (open === 0) return;
+		const snap = snapshot();
+		for (const view of Object.values(VIEWS)) lume.views.post(view, EVENTS.snapshot, snap).catch(() => void 0);
+	}
+	async function rootFor(folder) {
+		const tidy = tidyPath(folder);
+		if (roots.has(tidy)) return roots.get(tidy) ?? null;
+		const found = await rootOf(folder).catch(() => null);
+		roots.set(tidy, found);
+		return found;
+	}
+	/** The repositories the workspace's folders are in, the root folder's first. */
+	async function findRepositories() {
+		const folders = [];
+		const workspace = await lume.workspace.root().catch(() => null);
+		if (typeof workspace === "string" && workspace !== "") folders.push(workspace);
+		const sessions = await lume.sessions.list().catch(() => []);
+		for (const session of sessions) if (!session.exited && session.cwd) folders.push(session.cwd);
+		const found = [];
+		for (const folder of folders) {
+			const of = await rootFor(folder);
+			if (of !== null && !found.includes(of)) found.push(of);
+		}
+		return found;
+	}
+	async function use(next) {
+		if (next === root) return;
+		root = next;
+		tree = null;
+		stashList = [];
+		reads.clear();
+		review = next === null ? {
+			marks: {},
+			notes: []
+		} : await loadReview(next);
+		shown = review.shown ?? { kind: "none" };
+		treeRevision += 1;
+		if (next !== null) lume.kv.set("root", next).catch(() => void 0);
+	}
+	async function choose() {
+		known = await findRepositories();
+		if (root !== null && (pinned || known.includes(root))) {
+			if (!known.includes(root)) known = [root, ...known];
+			return;
+		}
+		const last = await lume.kv.get("root").catch(() => null);
+		await use(typeof last === "string" && known.includes(last) ? last : known[0] ?? null);
+	}
+	function keyOf(file) {
+		return markKey(file.path, file.staged);
+	}
+	function entryOf(path, staged) {
+		return tree?.files.find((file) => file.path === path && file.staged === staged);
+	}
+	async function readFile(entry) {
+		const ran = await diffOf(need(), entry);
+		const split = splitPatch(ran.stdout);
+		const truncated = ran.truncated || ran.stdout.length > PATCH_MAX;
+		return {
+			entry,
+			split,
+			diff: {
+				path: entry.path,
+				...entry.from === void 0 ? {} : { from: entry.from },
+				staged: entry.staged,
+				patch: truncated ? "" : ran.stdout,
+				hunks: split.hunks.map(({ text: _text, ...hunk }) => hunk),
+				binary: split.binary || entry.binary,
+				truncated
+			}
+		};
+	}
+	/** Takes away the marks of hunks and files that are not there any more. */
+	function pruneMarks() {
+		let changed = false;
+		const present = new Set((tree?.files ?? []).map(keyOf));
+		for (const key of Object.keys(review.marks)) {
+			const read = reads.get(key);
+			if (!present.has(key)) {
+				delete review.marks[key];
+				changed = true;
+			} else if (read) {
+				const keys = new Set(read.split.hunks.map((hunk) => hunk.key));
+				const marks = review.marks[key] ?? {};
+				for (const hunk of Object.keys(marks)) if (!keys.has(hunk)) {
+					delete marks[hunk];
+					changed = true;
+				}
+				if (Object.keys(marks).length === 0) delete review.marks[key];
+			}
+		}
+		return changed;
+	}
+	/** Reads the hunks of the files that were not read yet, a few at a time. */
+	async function readAhead(of) {
+		const waiting = (tree?.files ?? []).filter((file) => !reads.has(keyOf(file))).slice(0, READ_AHEAD);
+		if (waiting.length === 0) return;
+		let at = 0;
+		const worker = async () => {
+			while (at < waiting.length && of === treeRevision) {
+				const entry = waiting[at++];
+				if (!entry) break;
+				try {
+					const read = await readFile(entry);
+					if (of === treeRevision) reads.set(keyOf(entry), read);
+				} catch {}
+			}
+		};
+		await Promise.all(Array.from({ length: AT_ONCE }, worker));
+		if (of !== treeRevision) return;
+		if (pruneMarks()) saveReview();
+		publish();
+	}
+	async function readNow(force) {
+		try {
+			if (root === null) await choose();
+			if (root === null) {
+				problem = {
+					code: FAILURES.noRepository,
+					message: "No folder here is in a git repository."
+				};
+				tree = null;
+				return;
+			}
+			const read = await readTree(root);
+			const changed = tree === null || read.print !== tree.print;
+			tree = read;
+			problem = null;
+			if (changed || force) {
+				treeRevision += 1;
+				reads.clear();
+				stashList = await stashes(root).catch(() => stashList);
+				readAhead(treeRevision);
+			} else if (shown.kind === "file") {
+				const entry = entryOf(shown.path, shown.staged);
+				const before = entry && reads.get(keyOf(entry));
+				if (entry && before) {
+					const after = await readFile(entry);
+					if (after.diff.patch !== before.diff.patch) {
+						reads.set(keyOf(entry), after);
+						treeRevision += 1;
+					} else return;
+				} else return;
+			} else return;
+		} catch (error) {
+			const code = error instanceof lume.LumeError ? String(error.code) : "failed";
+			const message = error instanceof Error ? error.message : String(error);
+			if (problem?.message === message) return;
+			problem = {
+				code,
+				message
+			};
+			if (code === FAILURES.noGit || /not a git repository/i.test(message)) {
+				roots.clear();
+				tree = null;
+			}
+		}
+		if (shown.kind === "file" && !entryOf(shown.path, shown.staged)) {
+			const other = tree?.files.find((file) => shown.kind === "file" && file.path === shown.path);
+			shown = other ? {
+				kind: "file",
+				path: other.path,
+				staged: other.staged
+			} : { kind: "none" };
+		}
+		if (pruneMarks()) saveReview();
+		publish();
+	}
+	/** Reads the tree, one reading at a time; a reading asked for meanwhile follows. */
+	function refresh(force = false) {
+		if (reading) {
+			again = again || force;
+			return reading;
+		}
+		reading = readNow(force).finally(() => {
+			reading = null;
+			if (again) {
+				again = false;
+				refresh(true);
+			}
+		});
+		return reading;
+	}
+	/** After something was changed with git: everything is read again. */
+	async function changed() {
+		if (reading) await reading;
+		await refresh(true);
+		return snapshot();
+	}
+	async function findAgents() {
+		try {
+			const found = await lume.services.call(AGENTS_PLUGIN, "list");
+			agents = Array.isArray(found) ? found : [];
+			canSend = true;
+		} catch {
+			agents = [];
+			canSend = false;
+		}
+	}
+	/** How long the user may take over a send before it is given up on. */
+	var SEND_WAIT_MS = 9e5;
+	/**
+	* Has the agents plugin type `text` into an agent's pane. The user is shown the text
+	* first and may take their time, so the send is started and then asked after until it
+	* went or was turned down.
+	*/
+	async function sendToAgent(pane, text) {
+		const started = await lume.services.call(AGENTS_PLUGIN, "send", {
+			pane,
+			text
+		});
+		const until = Date.now() + SEND_WAIT_MS;
+		while (Date.now() < until) {
+			const outcome = await lume.services.call(AGENTS_PLUGIN, "outcome", { ticket: started.ticket });
+			if (outcome.state === "sent") return;
+			if (outcome.state === "declined") fail(FAILURES.declined, "Nothing was sent.");
+			if (outcome.state !== "waiting") fail(FAILURES.failed, outcome.message ?? "The review could not be sent.");
+		}
+		fail(FAILURES.failed, "Nobody answered whether to send the review.");
+	}
+	async function rejected() {
+		const reverts = [];
+		for (const [key, marks] of Object.entries(review.marks)) {
+			const keys = Object.keys(marks).filter((hunk) => marks[hunk] === "rejected");
+			if (keys.length === 0) continue;
+			const entry = (tree?.files ?? []).find((file) => keyOf(file) === key);
+			if (!entry) continue;
+			const read = reads.get(key) ?? await readFile(entry);
+			const patch = patchOf(read.split, new Set(keys));
+			if (patch !== null) reverts.push({
+				read,
+				keys,
+				patch
+			});
+		}
+		return reverts;
+	}
+	async function revert(reverts) {
+		const where = need();
+		const args = (one, check) => [
+			"apply",
+			"-R",
+			...one.read.entry.staged ? ["--index"] : [],
+			...check ? ["--check"] : [],
+			"--whitespace=nowarn",
+			"-"
+		];
+		for (const one of reverts) await git(where, args(one, true), {
+			stdin: one.patch,
+			failure: FAILURES.patchRejected
+		});
+		for (const one of reverts) {
+			await git(where, args(one, false), {
+				stdin: one.patch,
+				failure: FAILURES.patchRejected
+			});
+			const key = keyOf(one.read.entry);
+			const marks = review.marks[key];
+			if (marks) {
+				for (const hunk of one.keys) delete marks[hunk];
+				if (Object.keys(marks).length === 0) delete review.marks[key];
+			}
+		}
+		saveReview();
+	}
+	/** Asks whether to revert the rejected hunks, and does it. Says how many were. */
+	async function applyReview() {
+		const reverts = await rejected();
+		const hunks = reverts.reduce((sum, one) => sum + one.keys.length, 0);
+		if (hunks === 0) return 0;
+		const gone = reverts.filter((one) => one.read.entry.untracked && one.keys.length === one.read.split.hunks.length);
+		const files = reverts.length;
+		const message = `${hunks} rejected ${hunks === 1 ? "change" : "changes"} in ${files} ${files === 1 ? "file" : "files"} will be reverted in the working tree. This cannot be undone.` + (gone.length > 0 ? ` ${gone.length === 1 ? "One new file" : `${gone.length} new files`} will be deleted: ${gone.map((one) => one.read.entry.path).slice(0, 5).join(", ")}.` : "");
+		if (!await lume.ui.confirm("Revert rejected changes?", message.slice(0, 1e3), {
+			confirm: "Revert",
+			danger: true
+		})) fail(FAILURES.declined, "Nothing was reverted.");
+		await revert(reverts);
+		return hunks;
+	}
+	var handlers = {
+		[CALLS.snapshot]: async () => {
+			if (tree === null && problem === null) await refresh();
+			return snapshot();
+		},
+		[CALLS.refresh]: async () => {
+			roots.clear();
+			known = await findRepositories();
+			await findAgents();
+			return changed();
+		},
+		[CALLS.useRepository]: async (args) => {
+			const found = await rootFor(args.root);
+			if (found === null) fail(FAILURES.noRepository, `${args.root} is not in a git repository.`);
+			pinned = true;
+			await use(found);
+			if (!known.includes(found)) known = [found, ...known];
+			return changed();
+		},
+		[CALLS.diff]: async (args) => {
+			const where = need();
+			if ("commit" in args) {
+				const ran = await commitDiffOf(where, args.commit, args.path);
+				const split = splitPatch(ran.stdout);
+				const truncated = ran.truncated || ran.stdout.length > PATCH_MAX;
+				return {
+					path: args.path,
+					staged: false,
+					patch: truncated ? "" : ran.stdout,
+					hunks: split.hunks.map(({ text: _text, ...hunk }) => hunk),
+					binary: split.binary,
+					truncated
+				};
+			}
+			const entry = entryOf(args.path, args.staged);
+			if (!entry) fail("not_found", `${args.path} has no such changes any more.`);
+			const key = keyOf(entry);
+			let read = reads.get(key);
+			if (!read) {
+				read = await readFile(entry);
+				reads.set(key, read);
+			}
+			return read.diff;
+		},
+		[CALLS.contents]: async (args) => {
+			const where = need();
+			if (args.commit !== void 0) return sidesOf((await commitDiffOf(where, args.commit, args.path, true)).stdout);
+			const entry = entryOf(args.path, args.staged);
+			if (!entry) fail("not_found", `${args.path} has no such changes any more.`);
+			const ran = await diffOf(where, entry, true);
+			if (ran.truncated) fail("too_large", `${args.path} is too large to show whole.`);
+			return sidesOf(ran.stdout);
+		},
+		[CALLS.show]: async (args, from) => {
+			shown = args.shown;
+			saveReview();
+			publish();
+			if (from.view !== VIEWS.review && shown.kind !== "none") await lume.ui.openView(VIEWS.review, { reuse: true });
+			return null;
+		},
+		[CALLS.stage]: async (args) => {
+			const where = need();
+			if (args.paths === "all") await git(where, ["add", "-A"]);
+			else if (args.paths.length > 0) await git(where, [
+				"add",
+				"-A",
+				"--",
+				...args.paths
+			]);
+			return changed();
+		},
+		[CALLS.unstage]: async (args) => {
+			const where = need();
+			const paths = args.paths === "all" ? [] : args.paths;
+			if (args.paths !== "all" && paths.length === 0) return snapshot();
+			if (tree?.repository.head === null) await git(where, [
+				"rm",
+				"--cached",
+				"-r",
+				"-q",
+				"--",
+				...paths.length > 0 ? paths : ["."]
+			]);
+			else await git(where, [
+				"reset",
+				"-q",
+				"HEAD",
+				"--",
+				...paths.length > 0 ? paths : ["."]
+			]);
+			return changed();
+		},
+		[CALLS.stageHunk]: (args) => hunkToIndex(args, false),
+		[CALLS.unstageHunk]: (args) => hunkToIndex(args, true),
+		[CALLS.mark]: (args) => {
+			const set = (key, hunks) => {
+				const marks = review.marks[key] ??= {};
+				for (const hunk of hunks) if (args.mark === null) delete marks[hunk];
+				else marks[hunk] = args.mark;
+				if (Object.keys(marks).length === 0) delete review.marks[key];
+			};
+			if (args.keys === "all") for (const [key, read] of reads) set(key, read.split.hunks.map((hunk) => hunk.key));
+			else if (args.path !== void 0) set(markKey(args.path, args.staged ?? false), args.keys);
+			saveReview();
+			publish();
+			return null;
+		},
+		[CALLS.note]: (args) => {
+			if (args.op === "add") {
+				const text = args.note.text.trim();
+				if (text === "") fail("invalid", "A note says something.");
+				review.notes.push({
+					...args.note,
+					text: text.slice(0, 4e3),
+					quote: args.note.quote.slice(0, 2e3),
+					id: `n${Date.now().toString(36)}${nextNote++}`,
+					sent: false,
+					resolved: false,
+					time: now()
+				});
+			} else if (args.op === "delete") review.notes = review.notes.filter((note) => note.id !== args.id);
+			else review.notes = review.notes.map((note) => {
+				if (note.id !== args.id) return note;
+				return args.op === "edit" ? {
+					...note,
+					text: args.text.trim().slice(0, 4e3),
+					kind: args.kind
+				} : {
+					...note,
+					resolved: args.resolved
+				};
+			});
+			saveReview();
+			publish();
+			return null;
+		},
+		[CALLS.apply]: async () => {
+			const reverted = await applyReview();
+			await changed();
+			return { reverted };
+		},
+		[CALLS.send]: async (args) => {
+			await findAgents();
+			const agent = agents.find((one) => one.pane === args.pane);
+			if (!agent) fail(FAILURES.noAgent, "That agent is not running any more.");
+			const pending = review.notes.filter((note) => !note.sent && !note.resolved);
+			const reverts = await rejected();
+			if (pending.length === 0 && reverts.length === 0) fail("invalid", "There is nothing to send: no pending notes and no rejected changes.");
+			const text = reviewText(tree?.repository ?? null, pending, reverts.map((one) => ({
+				path: one.read.entry.path,
+				hunks: one.read.split.hunks.filter((hunk) => one.keys.includes(hunk.key))
+			})));
+			await sendToAgent(agent.pane, text);
+			const sent = new Set(pending.map((note) => note.id));
+			review.notes = review.notes.map((note) => sent.has(note.id) ? {
+				...note,
+				sent: true,
+				sentTo: agent.program
+			} : note);
+			saveReview();
+			publish();
+			let reverted = 0;
+			if (reverts.length > 0) {
+				try {
+					reverted = await applyReview();
+				} catch (error) {
+					if (!(error instanceof lume.LumeError) || error.code !== FAILURES.declined) throw error;
+				}
+				await changed();
+			}
+			return {
+				notes: pending.length,
+				reverted
+			};
+		},
+		[CALLS.askToFix]: async (args) => {
+			await findAgents();
+			const agent = agents.find((one) => one.pane === args.pane);
+			if (!agent) fail(FAILURES.noAgent, "That agent is not running any more.");
+			const note = review.notes.find((one) => one.id === args.id);
+			if (!note) fail("not_found", "That note is gone.");
+			await sendToAgent(agent.pane, noteText(tree?.repository ?? null, note));
+			review.notes = review.notes.map((one) => one.id === note.id ? {
+				...one,
+				sent: true,
+				sentTo: agent.program
+			} : one);
+			saveReview();
+			publish();
+			return null;
+		},
+		[CALLS.commit]: async (args) => {
+			const where = need();
+			const message = args.message.trim();
+			const staged = (tree?.files ?? []).some((file) => file.staged);
+			if (message === "" && !args.amend) fail(FAILURES.nothingToCommit, "Write a message first.");
+			if (!staged && !args.amend) fail(FAILURES.nothingToCommit, "Nothing is staged to commit.");
+			const how = [
+				"commit",
+				"-q",
+				...args.amend ? ["--amend"] : []
+			];
+			if (message === "") await git(where, [...how, "--no-edit"]);
+			else await git(where, [
+				...how,
+				"-F",
+				"-"
+			], { stdin: `${message}\n` });
+			if (args.push) await pushNow(where, false);
+			return changed();
+		},
+		[CALLS.undoCommit]: async () => {
+			const where = need();
+			if (!await lume.ui.confirm("Undo the last commit?", "The commit is taken back and what it changed stays staged. If it was pushed already, the branch here will be behind the one on the server.", { confirm: "Undo commit" })) fail(FAILURES.declined, "The commit was kept.");
+			await git(where, [
+				"reset",
+				"--soft",
+				"HEAD~1"
+			]);
+			return changed();
+		},
+		[CALLS.push]: async (args) => {
+			const where = need();
+			if (args.force) {
+				if (!await lume.ui.confirm("Force push?", "The branch on the server is replaced by the one here, unless someone pushed to it since you last fetched.", {
+					confirm: "Force push",
+					danger: true
+				})) fail(FAILURES.declined, "Nothing was pushed.");
+			}
+			await pushNow(where, args.force === true);
+			return changed();
+		},
+		[CALLS.pull]: async () => {
+			await git(need(), ["pull", "--ff-only"], { remote: true });
+			return changed();
+		},
+		[CALLS.fetch]: async () => {
+			await git(need(), [
+				"fetch",
+				"--all",
+				"--prune",
+				"-q"
+			], { remote: true });
+			return changed();
+		},
+		[CALLS.branches]: () => branches(need()),
+		[CALLS.switchBranch]: async (args) => {
+			const where = need();
+			if (args.create) await git(where, [
+				"switch",
+				"-q",
+				"-c",
+				args.name
+			]);
+			else if (args.remote) await git(where, [
+				"switch",
+				"-q",
+				"--track",
+				args.name
+			]);
+			else await git(where, [
+				"switch",
+				"-q",
+				args.name
+			]);
+			return changed();
+		},
+		[CALLS.stash]: async (args) => {
+			const message = args.message?.trim() ?? "";
+			await git(need(), [
+				"stash",
+				"push",
+				"-q",
+				"--include-untracked",
+				...args.staged ? ["--staged"] : [],
+				...message === "" ? [] : ["-m", message]
+			]);
+			return changed();
+		},
+		[CALLS.stashAct]: async (args) => {
+			const where = need();
+			const ref = `stash@{${args.index}}`;
+			if (args.act === "drop") {
+				if (!await lume.ui.confirm("Drop this stash?", "What it holds is thrown away. This cannot be undone.", {
+					confirm: "Drop",
+					danger: true
+				})) fail(FAILURES.declined, "The stash was kept.");
+			}
+			await git(where, [
+				"stash",
+				args.act,
+				"-q",
+				ref
+			]);
+			return changed();
+		},
+		[CALLS.history]: (args) => history(need(), args.skip ?? 0, Math.min(args.limit ?? 200, 500)),
+		[CALLS.commitFiles]: (args) => commitFiles(need(), args.hash),
+		[CALLS.setDisplay]: (args) => {
+			display = {
+				...DISPLAY_DEFAULT,
+				...args.display
+			};
+			lume.kv.set("display", display).catch(() => void 0);
+			publish();
+			return null;
+		}
+	};
+	async function pushNow(where, force) {
+		const branch = tree?.repository.branch;
+		if (!branch) fail(FAILURES.failed, "There is no branch checked out to push.");
+		const args = [
+			"push",
+			"-q",
+			...force ? ["--force-with-lease"] : []
+		];
+		if (tree?.repository.upstream === null) args.push("-u", "origin", branch);
+		await git(where, args, { remote: true });
+	}
+	/** Stages some hunks of a file, or takes them out of what is staged. */
+	async function hunkToIndex(args, out) {
+		const where = need();
+		const entry = entryOf(args.path, args.staged);
+		if (!entry) fail("not_found", `${args.path} has no such changes any more.`);
+		if (entry.untracked) {
+			await git(where, [
+				"add",
+				"--",
+				entry.path
+			]);
+			return changed();
+		}
+		const patch = patchOf((reads.get(keyOf(entry)) ?? await readFile(entry)).split, new Set(args.keys));
+		if (patch === null) fail("not_found", "Those changes are not there any more.");
+		await git(where, [
+			"apply",
+			"--cached",
+			...out ? ["-R"] : [],
+			"--whitespace=nowarn",
+			"-"
+		], {
+			stdin: patch,
+			failure: FAILURES.patchRejected
+		});
+		return changed();
+	}
+	for (const [name, handler] of Object.entries(handlers)) {
+		const plain = handler;
+		if (!SLOW.includes(name)) {
+			lume.views.handle(name, plain);
+			continue;
+		}
+		lume.views.handle(name, (args, from) => {
+			const ticket = String(args?.ticket ?? "");
+			const tell = (outcome) => {
+				lume.views.post(from.instance, EVENTS.outcome, outcome).catch(() => void 0);
+			};
+			Promise.resolve().then(() => plain(args, from)).then((answer) => tell({
+				ticket,
+				ok: true,
+				answer: answer ?? null
+			}), (error) => tell({
+				ticket,
+				ok: false,
+				code: error instanceof lume.LumeError ? String(error.code) : "failed",
+				message: error instanceof Error ? error.message : String(error),
+				data: error instanceof lume.LumeError ? error.data : null
+			}));
+			return { started: true };
+		});
+	}
+	/** How many readings of the tree go by between looks for agents. */
+	var AGENTS_EVERY = 5;
+	var ticks = 0;
+	function tick() {
+		ticks += 1;
+		if (ticks % AGENTS_EVERY === 0) {
+			const before = JSON.stringify([canSend, agents]);
+			findAgents().then(() => {
+				if (JSON.stringify([canSend, agents]) !== before) publish();
+			});
+		}
+		refresh();
+	}
+	function following() {
+		if (open > 0 && poll === null) poll = lume.timers.setInterval(tick, POLL_MS);
+		else if (open === 0 && poll !== null) {
+			lume.timers.clearInterval(poll);
+			poll = null;
+		}
+	}
+	lume.views.onOpen(() => {
+		open += 1;
+		following();
+		findAgents().then(() => refresh());
+	});
+	lume.views.onClose(() => {
+		open = Math.max(0, open - 1);
+		following();
+	});
+	/** A terminal did something: what it did may have changed the tree. */
+	function soon() {
+		if (settle !== null) lume.timers.clearTimeout(settle);
+		settle = lume.timers.setTimeout(() => {
+			settle = null;
+			refresh();
+		}, SETTLE_MS);
+	}
+	lume.sessions.onEvent((report) => {
+		if (report.kind === "cwd") {
+			const details = report.details;
+			const folder = typeof details?.cwd === "string" ? details.cwd : null;
+			if (folder !== null) rootFor(folder).then(async (found) => {
+				if (found === null) return;
+				if (!known.includes(found)) known = [...known, found];
+				if (!pinned && found !== root) {
+					await use(found);
+					await refresh(true);
+				}
+			});
+		}
+		if (report.kind === "cwd" || report.kind === "command_finished") soon();
+	});
+	lume.workspace.onChange(() => {
+		pinned = false;
+		roots.clear();
+		root = null;
+		tree = null;
+		refresh(true);
+	});
+	lume.commands.register("open", async () => {
+		await lume.ui.openView(VIEWS.review, { reuse: true });
+	});
+	lume.commands.register("refresh", async () => {
+		await refresh(true);
+	});
+	(async () => {
+		const kept = await lume.kv.get("display").catch(() => null);
+		if (kept && typeof kept === "object") display = {
+			...DISPLAY_DEFAULT,
+			...kept
+		};
+		await refresh();
+	})();
+})();
+
+//# sourceMappingURL=host.js.map

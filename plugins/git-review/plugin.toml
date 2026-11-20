@@ -1,0 +1,77 @@
+# Git review: the changes of the repository you are working in, reviewed, staged and
+# committed without leaving the terminal. A button in the top bar counts what changed
+# and opens the review: the diff in a pane, and the changed files, the history, the
+# stashes and the commit box in a panel beside it.
+#
+# Everything it does to the repository is done by the git on this machine. It reads no
+# file itself and connects to nothing.
+schema = 1
+id = "addons.git-review"
+name = "Git review"
+version = "1.0.0"
+description = "Review, stage and commit changes: diffs with notes for your agents, history, stashes."
+icon = "icons/git.svg"
+license = "Apache-2.0"
+repository = "https://github.com/Relrin/lume-addons"
+api = "1"
+main = "dist/host.js"
+activation = [
+  "onView:git",
+  "onView:review",
+  "onView:changes",
+  "onCommand:open",
+  "onCommand:refresh",
+]
+
+[permissions]
+# Git does the work: status, diffs, staging, commits, pushes. Nothing else is run.
+"process.run" = ["git"]
+# Which folders the terminals are in, to find the repository, and when a command in
+# one of them has finished, to read it again.
+"workspace.read" = true
+# Sending a review to an agent goes through the agents plugin, where one is installed.
+"services.use" = ["addons.coding-agents"]
+
+[dependencies]
+"addons.coding-agents" = { version = "1", optional = true }
+
+[[contributes.images]]
+id = "git"
+file = "icons/git.svg"
+tint = true
+
+[[contributes.commands]]
+id = "open"
+title = "Open the Review"
+category = "Git"
+
+[[contributes.commands]]
+id = "refresh"
+title = "Read the Repository Again"
+category = "Git"
+
+# The button in the top bar: how many files changed. It opens the review.
+[[contributes.status]]
+id = "git"
+slot = "topbar.right"
+kind = "badge"
+icon = "git"
+label = "Git"
+tooltip = "Changes in this repository"
+command = "open"
+
+# The diff of the file that is chosen, with its notes and marks.
+[[contributes.pane-views]]
+id = "review"
+title = "Review"
+icon = "git"
+entry = "ui/review.html"
+
+# The changed files, the history, the stashes and the commit box.
+[[contributes.panels]]
+id = "changes"
+title = "Changes"
+kind = "frame"
+area = "right"
+icon = "git"
+entry = "ui/changes.html"

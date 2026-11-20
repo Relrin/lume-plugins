@@ -1,0 +1,25 @@
+Git review for Lume
+Licensed under the Apache License, Version 2.0 (see LICENSE at the top of the repository).
+
+dist/view.js bundles these works, each under its own licence:
+
+  @pierre/diffs 1.6.4, @pierre/theme 2.0.0, @pierre/theming 1.0.2, @pierre/highlights 0.4.0
+    Copyright The Pierre Computer Company. Apache License 2.0.
+    https://diffs.com
+
+  shiki 4.6.0, with the grammars of the languages listed in src/view/langs.ts
+    Copyright Pine Wu, Anthony Fu and contributors. MIT License.
+    https://shiki.style
+    The grammars are the work of their own authors, under the licences shiki lists for each.
+
+  react 19.3.1, react-dom 19.3.1
+    Copyright Meta Platforms, Inc. and affiliates. MIT License.
+
+  diff 9.0.0
+    Copyright Kevin Decker and contributors. BSD 3-Clause License.
+
+  lru_map 0.4.1
+    Copyright Rasmus Andersson. MIT License.
+
+  hast-util-to-html 9.0.5 and the packages it uses
+    Copyright Titus Wormer and contributors. MIT License.

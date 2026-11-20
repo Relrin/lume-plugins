@@ -1,0 +1,38 @@
+# Coding agents: knows which of the terminals run a coding agent, and types text into
+# one when another plugin asks, such as a review from Git review. It shows nothing
+# itself. Every send is shown to you first, word for word, and goes only if you agree.
+schema = 1
+id = "addons.coding-agents"
+name = "Coding agents"
+version = "1.0.0"
+description = "Finds the coding agents in your terminals and lets other plugins send them text, with your say each time."
+license = "Apache-2.0"
+repository = "https://github.com/Relrin/lume-addons"
+api = "1"
+main = "dist/host.js"
+activation = ["onService:list", "onService:send", "onService:outcome", "onSessionEvent:foreground"]
+
+[permissions]
+# Which terminals there are and what runs in each.
+"workspace.read" = true
+# Typing into a terminal, asked about before each use with the text shown.
+"panes.write" = { prompt = "each" }
+
+[[contributes.services]]
+name = "list"
+description = "The terminal panes that run a coding agent: their pane, program, title and folder."
+
+[[contributes.services]]
+name = "send"
+description = "Asks the user to let text be typed into an agent's pane, and gives a ticket for the outcome."
+
+[[contributes.services]]
+name = "outcome"
+description = "How a send stands, by its ticket: waiting for the user, sent, declined or failed."
+
+[[contributes.settings]]
+key = "programs"
+type = "string"
+default = "claude, codex, gemini, opencode, aider, qwen, amp, goose, cursor-agent, copilot"
+label = "Agent programs"
+help = "The programs that count as coding agents, by name, separated by commas."

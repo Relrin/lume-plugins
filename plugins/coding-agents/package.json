@@ -1,0 +1,18 @@
+{
+  "name": "@lume-addons/coding-agents",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Finds the coding agents running in Lume's terminals and lets other plugins send them text, with your say each time",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "package": "vite build && tar -czf coding-agents.tar.gz plugin.toml dist README.md"
+  },
+  "devDependencies": {
+    "@lume/plugin-api": "file:../../vendor/lume-plugin-api-1.0.0.tgz",
+    "typescript": "6.0.3",
+    "vite": "8.3.8"
+  }
+}
