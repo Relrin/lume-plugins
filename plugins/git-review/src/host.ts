@@ -153,6 +153,23 @@ function snapshot(): Snapshot {
   };
 }
 
+/** Whether the button in the top bar counts the changed files: the "notify" setting. */
+let notify = true;
+
+function readNotify(settings: Json): void {
+  const value = (settings as Record<string, Json> | null)?.["notify"];
+  const next = typeof value === "boolean" ? value : true;
+  if (next === notify) return;
+  notify = next;
+  publish();
+}
+
+lume.settings.onChange(readNotify);
+lume.settings
+  .get()
+  .then(readNotify)
+  .catch((error: unknown) => lume.log.error("the settings could not be read", error));
+
 /** Tells the open views, and the status item, what there is now. */
 function publish(): void {
   revision += 1;
@@ -161,7 +178,8 @@ function publish(): void {
   const where = tree?.repository;
   lume.status
     .set("git", {
-      text: where ? String(paths.size) : "",
+      // Nothing to count draws no mark on the button.
+      text: where && notify && paths.size > 0 ? String(paths.size) : "",
       tooltip: where
         ? `${where.name} on ${where.branch ?? where.head ?? "no branch"}: ${
             paths.size === 0 ? "nothing changed" : `${paths.size} changed`

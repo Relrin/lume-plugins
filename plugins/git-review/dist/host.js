@@ -832,6 +832,17 @@
 			shown
 		};
 	}
+	/** Whether the button in the top bar counts the changed files: the "notify" setting. */
+	var notify = true;
+	function readNotify(settings) {
+		const value = settings?.["notify"];
+		const next = typeof value === "boolean" ? value : true;
+		if (next === notify) return;
+		notify = next;
+		publish();
+	}
+	lume.settings.onChange(readNotify);
+	lume.settings.get().then(readNotify).catch((error) => lume.log.error("the settings could not be read", error));
 	/** Tells the open views, and the status item, what there is now. */
 	function publish() {
 		revision += 1;
@@ -839,7 +850,7 @@
 		const paths = new Set(files.map((file) => file.path));
 		const where = tree?.repository;
 		lume.status.set("git", {
-			text: where ? String(paths.size) : "",
+			text: where && notify && paths.size > 0 ? String(paths.size) : "",
 			tooltip: where ? `${where.name} on ${where.branch ?? where.head ?? "no branch"}: ${paths.size === 0 ? "nothing changed" : `${paths.size} changed`}` : "No git repository here"
 		}).catch(() => void 0);
 		if (open === 0) return;

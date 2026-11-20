@@ -2,7 +2,8 @@
 
 Review, stage and commit the changes of the repository you are working in, without leaving Lume.
 
-- A **Git** button in the top bar counts the files that changed and opens the review.
+- A **GitHub** button in the top bar opens the review. While the **Notifications** setting is on
+  (the default), it counts the files that changed in a small mark on its corner.
 - The **Review** opens in a pane: the diff of one file, stacked or side by side, coloured as code.
   Accept or reject each change, and leave notes on lines.
 - The **Changes** panel sits beside it: the changed files as a tree or a list, staged and not; the

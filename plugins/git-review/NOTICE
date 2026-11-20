@@ -1,6 +1,9 @@
 Git review for Lume
 Licensed under the Apache License, Version 2.0 (see LICENSE at the top of the repository).
 
+icons/github.svg is GitHub's mark as Simple Icons 16.38.0 draws it (CC0 1.0,
+https://simpleicons.org). The mark itself is GitHub's trademark.
+
 dist/view.js bundles these works, each under its own licence:
 
   @pierre/diffs 1.6.4, @pierre/theme 2.0.0, @pierre/theming 1.0.2, @pierre/highlights 0.4.0

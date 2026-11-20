@@ -1,7 +1,8 @@
 # Git review: the changes of the repository you are working in, reviewed, staged and
 # committed without leaving the terminal. A button in the top bar counts what changed
 # and opens the review: the diff in a pane, and the changed files, the history, the
-# stashes and the commit box in a panel beside it.
+# stashes and the commit box in a panel beside it. The button wears GitHub's mark, and
+# counts the changed files on it while the "Notifications" setting is on.
 #
 # Everything it does to the repository is done by the git on this machine. It reads no
 # file itself and connects to nothing.
@@ -40,6 +41,20 @@ id = "git"
 file = "icons/git.svg"
 tint = true
 
+# GitHub's mark, from Simple Icons (CC0). The button in the top bar wears it.
+[[contributes.images]]
+id = "github"
+file = "icons/github.svg"
+tint = true
+
+[[contributes.settings]]
+key = "notify"
+type = "boolean"
+default = true
+label = "Notifications"
+help = "Count the changed files on the GitHub button in the top bar."
+control = "switch"
+
 [[contributes.commands]]
 id = "open"
 title = "Open the Review"
@@ -50,12 +65,13 @@ id = "refresh"
 title = "Read the Repository Again"
 category = "Git"
 
-# The button in the top bar: how many files changed. It opens the review.
+# The button in the top bar: GitHub's mark, with how many files changed on it while
+# notifications are on. It opens the review.
 [[contributes.status]]
 id = "git"
 slot = "topbar.right"
 kind = "badge"
-icon = "git"
+icon = "github"
 label = "Git"
 tooltip = "Changes in this repository"
 command = "open"
