@@ -41,7 +41,7 @@ export const CALLS = {
   switchBranch: "switch-branch",
   stash: "stash",
   stashAct: "stash-act",
-  /** A page of the history: `HistoryPage`. */
+  /** A stretch of the history, as git writes it: a `HistoryStream`. */
   history: "history",
   /** The files a commit changed: `FileEntry[]`. */
   commitFiles: "commit-files",
@@ -299,14 +299,26 @@ export interface Commit {
   readonly author: string;
   /** Seconds since 1970. */
   readonly time: number;
-  /** The branches and tags at it, as git names them: `HEAD -> main`, `tag: v1`. */
+  /** The names at it, as git writes them: `HEAD -> refs/heads/main`, `tag: refs/tags/v1`. */
   readonly refs: readonly string[];
 }
 
-export interface HistoryPage {
-  readonly commits: readonly Commit[];
-  /** Whether there are more after these. */
-  readonly more: boolean;
+/** What parts the fields of a commit in git's log, and what ends the commit. */
+export const LOG_FIELD = String.fromCharCode(0x1f);
+export const LOG_RECORD = String.fromCharCode(0x1e);
+
+/**
+ * The format `git log` is given for the history: the commit, its parents, who wrote
+ * it and when, the names at it, and its subject last, since only that is free text.
+ */
+export const LOG_FORMAT = `${["%H", "%P", "%an", "%at", "%D", "%s"].join("%x1f")}%x1e`;
+
+/**
+ * A stretch of the history. The view opens the grant and reads git's own output from
+ * it (`LOG_FORMAT`), so the commits never pass through the plugin's code.
+ */
+export interface HistoryStream {
+  readonly grant: string;
 }
 
 export interface Branch {

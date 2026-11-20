@@ -4,7 +4,7 @@
  * is tested with plain text.
  */
 
-import type { Commit, FileEntry, FileSides, HunkInfo, Stash, StatusLetter } from "../shared.ts";
+import type { FileEntry, FileSides, HunkInfo, Stash, StatusLetter } from "../shared.ts";
 
 /** What `git status --porcelain=v2 --branch -z` says. */
 export interface Status {
@@ -129,6 +129,67 @@ export function parseNumstat(text: string): Map<string, Counts> {
     });
   }
   return counts;
+}
+
+/**
+ * Reads `git grep -c -z -e ''`: how many lines each file has, by its path. A file with
+ * no line, or one that is not text, is not in it.
+ */
+export function parseLineCounts(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  const each = /([^\0]+)\0(\d+)\n/g;
+  for (let found = each.exec(text); found !== null; found = each.exec(text)) {
+    counts.set(found[1] ?? "", Number(found[2]));
+  }
+  return counts;
+}
+
+/** Where each file's part of a patch begins. */
+const FILE_START = /^diff --/gm;
+const PLAIN_START = "diff --git a/";
+
+/** The path a file has now, from the lines its part of a patch begins with. */
+function pathOfPart(part: string): string | null {
+  if (!part.startsWith(PLAIN_START)) return null;
+  const hunk = part.indexOf("\n@@ ");
+  const head = (hunk === -1 ? part : part.slice(0, hunk)).split("\n");
+  let old: string | null = null;
+  for (const line of head) {
+    if (line.startsWith("rename to ")) return line.slice(10);
+    if (line.startsWith("copy to ")) return line.slice(8);
+    // A path with a space in it is followed by a tab.
+    if (line.startsWith("+++ b/")) return line.slice(6).replace(/\t$/, "");
+    if (line.startsWith("--- a/")) old = line.slice(6).replace(/\t$/, "");
+  }
+  if (old !== null) return old;
+  // No lines changed (a file that is not text, or only its mode): both names are in
+  // the first line, and they are the same.
+  const names = (head[0] ?? "").slice(PLAIN_START.length);
+  const length = (names.length - 3) / 2;
+  const path = names.slice(0, length);
+  return Number.isInteger(length) && names.slice(length) === ` b/${path}` ? path : null;
+}
+
+/**
+ * Cuts a patch of many files into each file's own, by the path the file has now, as
+ * `git diff` of that file alone would have written it. A file whose path cannot be
+ * told from its lines (git wrote it in quotes, or the file is in conflict) is left
+ * out, and so is the last one of a patch that was cut short.
+ */
+export function splitFiles(patch: string, cutShort = false): Map<string, string> {
+  const starts: number[] = [];
+  FILE_START.lastIndex = 0;
+  for (let found = FILE_START.exec(patch); found !== null; found = FILE_START.exec(patch)) {
+    starts.push(found.index);
+  }
+  const files = new Map<string, string>();
+  const whole = cutShort ? starts.length - 1 : starts.length;
+  for (let at = 0; at < whole; at++) {
+    const part = patch.slice(starts[at], starts[at + 1]);
+    const path = pathOfPart(part);
+    if (path !== null && path !== "" && !path.startsWith('"')) files.set(path, part);
+  }
+  return files;
 }
 
 /** A patch of one file, cut at its hunks. */
@@ -260,30 +321,6 @@ export function sidesOf(patch: string): FileSides {
 /** The separators the history and the stashes are asked for with. */
 export const FIELD = "\x1f";
 export const RECORD = "\x1e";
-
-/** The format `git log` is given, for `parseLog`. */
-export const LOG_FORMAT = ["%H", "%h", "%P", "%an", "%at", "%D", "%s"].join(FIELD) + RECORD;
-
-/** Reads `git log --format=<LOG_FORMAT>`. */
-export function parseLog(text: string): Commit[] {
-  const commits: Commit[] = [];
-  for (const record of text.split(RECORD)) {
-    const fields = record.replace(/^\n+/, "").split(FIELD);
-    if (fields.length < 7) continue;
-    const [hash = "", short = "", parents = "", author = "", time = "", refs = "", ...subject] =
-      fields;
-    commits.push({
-      hash,
-      short,
-      parents: parents === "" ? [] : parents.split(" "),
-      author,
-      time: Number(time) || 0,
-      refs: refs === "" ? [] : refs.split(", "),
-      subject: subject.join(FIELD),
-    });
-  }
-  return commits;
-}
 
 /** The format `git stash list` is given, for `parseStashes`. */
 export const STASH_FORMAT = ["%gd", "%at", "%gs"].join(FIELD) + RECORD;

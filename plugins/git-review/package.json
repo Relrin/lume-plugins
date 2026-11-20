@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "build": "vite build && vite build --config vite.view.config.ts",
+    "build": "vite build && vite build --config vite.view.config.ts --mode changes && vite build --config vite.view.config.ts --mode review",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.view.json",
     "package": "pnpm run build && tar -czf git-review.tar.gz plugin.toml dist ui icons README.md NOTICE",
     "test": "vitest run"

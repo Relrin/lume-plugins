@@ -1,10 +1,10 @@
 /**
  * What the views work out from a snapshot before they draw: how far a file's review
- * has got, how the changed files are grouped, where the commits of the history sit in
- * its graph. Nothing here touches the page, so all of it is tested with plain objects.
+ * has got, how the changed files are grouped, how times and names are written. Nothing
+ * here touches the page, so all of it is tested with plain objects.
  */
 
-import { type Commit, type FileEntry, type Mark, markKey, type Snapshot } from "../shared.ts";
+import { type FileEntry, type Mark, markKey, type Snapshot } from "../shared.ts";
 
 /** How far the review of a file has got. */
 export type FileState = "open" | "partial" | "accepted" | "rejected" | "mixed";
@@ -122,69 +122,6 @@ export function ago(time: number, now: number): string {
   if (days < 30) return `${Math.floor(days / 7)}w`;
   if (days < 365) return `${Math.floor(days / 30)}mo`;
   return `${Math.floor(days / 365)}y`;
-}
-
-/** One commit's place in the graph. */
-export interface GraphRow {
-  /** The lane its node is in. */
-  readonly lane: number;
-  /** The lanes that pass through the row from above to below, without stopping. */
-  readonly through: readonly number[];
-  /** The lanes that come in from above and end at the node. */
-  readonly into: readonly number[];
-  /** The lanes that leave the node downwards: one for each parent. */
-  readonly out: readonly number[];
-  /** How many lanes the row is wide. */
-  readonly width: number;
-}
-
-/**
- * Lays the commits out in lanes, newest first as git gives them. Each lane waits for
- * one commit; a commit takes the first lane that waits for it, its first parent keeps
- * that lane, and its other parents take lanes of their own.
- */
-export function graph(commits: readonly Commit[]): GraphRow[] {
-  /** The commit each lane waits for; null where a lane is free. */
-  let lanes: (string | null)[] = [];
-  const rows: GraphRow[] = [];
-  for (const commit of commits) {
-    const waiting = lanes.flatMap((hash, lane) => (hash === commit.hash ? [lane] : []));
-    let lane = waiting[0];
-    if (lane === undefined) {
-      const free = lanes.indexOf(null);
-      lane = free === -1 ? lanes.length : free;
-    }
-    const before = [...lanes];
-    const next = [...lanes];
-    for (const one of waiting) next[one] = null;
-    while (next.length <= lane) next.push(null);
-    const out: number[] = [];
-    commit.parents.forEach((parent, at) => {
-      // A parent another lane already waits for is joined there.
-      const held = next.indexOf(parent);
-      if (held !== -1) {
-        out.push(held);
-        return;
-      }
-      let to = at === 0 ? lane : next.indexOf(null);
-      if (to === -1 || to === undefined) to = next.length;
-      next[to] = parent;
-      out.push(to);
-    });
-    const through = before.flatMap((hash, at) =>
-      hash !== null && hash !== commit.hash && next[at] === hash ? [at] : [],
-    );
-    while (next.length > 0 && next[next.length - 1] === null) next.pop();
-    rows.push({
-      lane,
-      through,
-      into: waiting,
-      out,
-      width: Math.max(before.length, next.length, lane + 1),
-    });
-    lanes = next;
-  }
-  return rows;
 }
 
 /** What kind of name a ref of the history is, and the name to show. */

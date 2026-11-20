@@ -7,18 +7,17 @@
 
 import {
   type Branch,
-  type Commit,
   FAILURES,
   type FileEntry,
   type GitFailure,
-  type HistoryPage,
+  LOG_FORMAT,
   type RepositoryInfo,
   type Stash,
 } from "../shared.ts";
 import {
   baseName,
-  LOG_FORMAT,
-  parseLog,
+  type Counts,
+  parseLineCounts,
   parseNumstat,
   parseStashes,
   parseStatus,
@@ -33,8 +32,22 @@ const REMOTE_MS = 120_000;
 /** The most of a command's output that is kept. */
 const OUTPUT_MAX = 8 * 1024 * 1024;
 
-/** How many untracked files have their lines counted, each by a command of its own. */
-const UNTRACKED_COUNTED = 40;
+/**
+ * How many untracked files have their lines counted, and how long their paths may be
+ * together: one command is given them all.
+ */
+const UNTRACKED_COUNTED = 400;
+const UNTRACKED_PATHS_MAX = 16_000;
+
+/**
+ * The most that is kept of the patch of every changed file together. The plugin's code
+ * takes it in one piece, so it is kept to what is quickly taken; the files past it are
+ * read one by one.
+ */
+const TOGETHER_MAX = 2 * 1024 * 1024;
+
+/** How many of them are counted by a command of their own, where the one gave nothing. */
+const COUNTED_ALONE = 40;
 
 const ENV = {
   GIT_TERMINAL_PROMPT: "0",
@@ -59,6 +72,8 @@ export interface RunOptions {
   readonly remote?: boolean;
   /** The kind of failure a bad exit is; `git.failed` if left out. */
   readonly failure?: string;
+  /** The most of its output that is kept, where that is less than is kept otherwise. */
+  readonly maxOutput?: number;
 }
 
 function fail(code: string, message: string, data?: GitFailure): never {
@@ -86,7 +101,7 @@ export async function git(
     ran = await lume.process.run("git", [...FIXED, ...args], {
       cwd: folder,
       env: ENV,
-      maxOutput: OUTPUT_MAX,
+      maxOutput: Math.min(options.maxOutput ?? OUTPUT_MAX, OUTPUT_MAX),
       timeoutMs: options.remote ? REMOTE_MS : LOCAL_MS,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
     });
@@ -153,26 +168,84 @@ async function operation(root: string): Promise<string | null> {
   return at === -1 ? null : (heads[at]?.[1] ?? null);
 }
 
-/** Reads the tree: the branch, and every changed file with its counts. */
-export async function readTree(root: string): Promise<Tree> {
-  const [status, unstaged, staged] = await Promise.all([
-    git(root, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]),
-    git(root, ["diff", "--numstat", "-z", "-M"]),
-    git(root, ["diff", "--cached", "--numstat", "-z", "-M"]),
-  ]);
-  const read = parseStatus(status.stdout);
-  const counts = { false: parseNumstat(unstaged.stdout), true: parseNumstat(staged.stdout) };
-  const untracked = read.files.filter((file) => file.untracked).slice(0, UNTRACKED_COUNTED);
-  const counted = await Promise.all(
-    untracked.map((file) =>
-      git(root, ["diff", "--no-index", "--numstat", "-z", "--", ZERO_DEVICE, file.path], {
+/**
+ * How many lines each of some untracked files has. One command counts the lines of
+ * them all; a file it says nothing of has no lines or is not text, and which of the
+ * two is asked of a command of its own.
+ */
+async function countUntracked(root: string, paths: readonly string[]): Promise<(Counts | undefined)[]> {
+  if (paths.length === 0) return [];
+  const lines = await git(
+    root,
+    ["grep", "--untracked", "--no-color", "-c", "-I", "-z", "-e", "", "--", ...paths],
+    // No file with a line in it is no failure.
+    { accept: [1] },
+  ).then(
+    (ran) => parseLineCounts(ran.stdout),
+    () => new Map<string, number>(),
+  );
+  let alone = 0;
+  return Promise.all(
+    paths.map((path) => {
+      const found = lines.get(path);
+      if (found !== undefined) return { added: found, removed: 0, binary: false };
+      if (alone >= COUNTED_ALONE) return undefined;
+      alone += 1;
+      return git(root, ["diff", "--no-index", "--numstat", "-z", "--", ZERO_DEVICE, path], {
         accept: [1],
       }).then(
         (ran) => [...parseNumstat(ran.stdout).values()][0],
         () => undefined,
-      ),
-    ),
+      );
+    }),
   );
+}
+
+/**
+ * Reads the tree: the branch, and every changed file with its counts. `before` is the
+ * tree as it was last read: the lines of what is staged, or of what is not, are
+ * counted beside the status only where there was something of that kind, and after it
+ * where the status says there now is.
+ */
+export async function readTree(root: string, before: Tree | null = null): Promise<Tree> {
+  const numstat = (staged: boolean) =>
+    git(root, ["diff", ...(staged ? ["--cached"] : []), "--numstat", "-z", "-M"]);
+  const had = (staged: boolean) =>
+    before === null || before.files.some((file) => !file.untracked && file.staged === staged);
+  const early = { false: had(false) ? numstat(false) : null, true: had(true) ? numstat(true) : null };
+  // A count that fails is thrown where it is awaited below, not here.
+  early.false?.catch(() => undefined);
+  early.true?.catch(() => undefined);
+  const status = await git(root, [
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "-z",
+    "--untracked-files=all",
+  ]);
+  const read = parseStatus(status.stdout);
+  const has = (staged: boolean) =>
+    read.files.some((file) => !file.untracked && file.staged === staged);
+  const untracked: FileEntry[] = [];
+  let length = 0;
+  for (const file of read.files) {
+    if (!file.untracked) continue;
+    length += file.path.length + 1;
+    if (untracked.length >= UNTRACKED_COUNTED || length > UNTRACKED_PATHS_MAX) break;
+    untracked.push(file);
+  }
+  const [unstaged, staged, counted] = await Promise.all([
+    early.false ?? (has(false) ? numstat(false) : null),
+    early.true ?? (has(true) ? numstat(true) : null),
+    countUntracked(
+      root,
+      untracked.map((file) => file.path),
+    ),
+  ]);
+  const counts = {
+    false: parseNumstat(unstaged?.stdout ?? ""),
+    true: parseNumstat(staged?.stdout ?? ""),
+  };
   const ofUntracked = new Map(untracked.map((file, at) => [file.path, counted[at]]));
   const files = read.files.map((file): FileEntry => {
     const found = file.untracked
@@ -197,8 +270,8 @@ export async function readTree(root: string): Promise<Tree> {
     files,
     print: [
       status.stdout,
-      unstaged.stdout,
-      staged.stdout,
+      unstaged?.stdout ?? "",
+      staged?.stdout ?? "",
       counted.map((one) => one?.added).join(),
     ].join("\x01"),
   };
@@ -213,6 +286,18 @@ function diffArgs(
   if (file.untracked) return ["diff", "--no-index", ...shape, "--", ZERO_DEVICE, file.path];
   const paths = file.from === undefined ? [file.path] : [file.from, file.path];
   return ["diff", ...(file.staged ? ["--cached"] : []), ...shape, "--", ...paths];
+}
+
+/**
+ * The patch of every file git knows that changed, staged or not, in one piece: the
+ * same as each file's own patch, one after another.
+ */
+export function diffOfAll(root: string, staged: boolean): Promise<Ran> {
+  return git(
+    root,
+    ["diff", ...(staged ? ["--cached"] : []), "--no-color", "--no-ext-diff", "--patch", "-U3", "-M"],
+    { maxOutput: TOGETHER_MAX },
+  );
 }
 
 /** One file's patch, as git writes it. */
@@ -281,26 +366,29 @@ export async function stashes(root: string): Promise<Stash[]> {
   return parseStashes(ran.stdout);
 }
 
-export async function history(root: string, skip: number, limit: number): Promise<HistoryPage> {
-  const ran = await git(
-    root,
+/**
+ * Starts git writing a stretch of the history, newest first and no commit before its
+ * children, from every branch and tag. What it writes is read from the program's
+ * output as it comes.
+ */
+export function historyLog(root: string, skip: number, limit: number) {
+  return lume.process.spawn(
+    "git",
     [
+      ...FIXED,
       "log",
-      "--topo-order",
+      "--date-order",
       "--decorate=full",
       `--format=${LOG_FORMAT}`,
       `--skip=${skip}`,
-      `-n${limit + 1}`,
+      `-n${limit}`,
       "HEAD",
       "--branches",
       "--remotes",
       "--tags",
     ],
-    // A repository with no commit yet has no history, which is no failure.
-    { accept: [128] },
+    { cwd: root, env: ENV },
   );
-  const commits: Commit[] = ran.code === 0 ? parseLog(ran.stdout) : [];
-  return { commits: commits.slice(0, limit), more: commits.length > limit };
 }
 
 export async function branches(root: string): Promise<Branch[]> {

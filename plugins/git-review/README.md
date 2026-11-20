@@ -69,7 +69,7 @@ Reviews (marks and notes) are kept in the plugin's own data, by repository.
 
 ```sh
 pnpm install
-pnpm --filter @lume-addons/git-review build       # dist/host.js, dist/view.js, dist/view.css
+pnpm --filter @lume-addons/git-review build       # dist/host.js, dist/changes.js, dist/review.js, dist/view.css
 pnpm --filter @lume-addons/git-review typecheck
 pnpm --filter @lume-addons/git-review test
 lume plugin link plugins/git-review                # while working on it
@@ -87,4 +87,4 @@ The plugin defines its own failures (`git.failed`, `git.patch-rejected`, `git.no
 the rest, in `src/shared.ts`); Lume carries them to the views as they are.
 
 Diffs are drawn by [`@pierre/diffs`](https://diffs.com) and coloured by Shiki, both bundled into
-`dist/view.js` with a chosen set of languages (`src/view/langs.ts`). See `NOTICE`.
+`dist/review.js` with a chosen set of languages (`src/view/langs.ts`). See `NOTICE`.

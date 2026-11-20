@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { Commit, FileEntry } from "../src/shared.ts";
-import { ago, fileState, graph, matches, refOf, rowsOf, splitPath } from "../src/view/model.ts";
+import type { FileEntry } from "../src/shared.ts";
+import { ago, fileState, matches, refOf, rowsOf, splitPath } from "../src/view/model.ts";
 
 function file(path: string, staged = false): FileEntry {
   return {
@@ -14,10 +14,6 @@ function file(path: string, staged = false): FileEntry {
     removed: 0,
     binary: false,
   };
-}
-
-function commit(hash: string, parents: string[]): Commit {
-  return { hash, short: hash, parents, subject: hash, author: "a", time: 0, refs: [] };
 }
 
 describe("how far a file's review has got", () => {
@@ -61,30 +57,6 @@ describe("the list of changed files", () => {
     expect(matches("src/tax.rs", "docs")).toBe(false);
     expect(splitPath("a/b/c.rs")).toEqual({ dir: "a/b", name: "c.rs" });
     expect(splitPath("c.rs")).toEqual({ dir: "", name: "c.rs" });
-  });
-});
-
-describe("the graph of the history", () => {
-  it("keeps one line in one lane", () => {
-    const rows = graph([commit("c", ["b"]), commit("b", ["a"]), commit("a", [])]);
-    expect(rows.map((row) => row.lane)).toEqual([0, 0, 0]);
-    expect(rows[2]?.out).toEqual([]);
-  });
-
-  it("gives a merged branch a lane of its own until it joins again", () => {
-    // m merges x into the line a - b; x was made from a.
-    const rows = graph([
-      commit("m", ["b", "x"]),
-      commit("b", ["a"]),
-      commit("x", ["a"]),
-      commit("a", []),
-    ]);
-    expect(rows[0]).toMatchObject({ lane: 0, out: [0, 1] });
-    expect(rows[1]).toMatchObject({ lane: 0, through: [1] });
-    expect(rows[2]?.lane).toBe(1);
-    // Both lanes come into the commit they were made from.
-    expect(rows[3]).toMatchObject({ lane: 0, into: [0] });
-    expect(rows[2]?.out).toEqual([0]);
   });
 });
 

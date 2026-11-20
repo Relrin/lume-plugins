@@ -19,29 +19,8 @@ import {
 import { FileHunks } from "./Diff.tsx";
 import { Icon } from "./icons.tsx";
 import { count, keyFor, progress, splitPath, stateOf } from "./model.ts";
+import { StatusLetter } from "./StatusLetter.tsx";
 import { useReview } from "./store.tsx";
-
-const LETTERS: Record<string, string> = {
-  M: "Modified",
-  A: "Added",
-  D: "Deleted",
-  R: "Renamed",
-  C: "Copied",
-  U: "Conflicted",
-  T: "Type changed",
-  "?": "Untracked",
-};
-
-/** The one letter that says how a file differs. */
-export function StatusLetter({ file }: { file: Pick<FileEntry, "status" | "untracked"> }) {
-  const letter = file.untracked ? "U" : file.status;
-  const tone = file.untracked ? "untracked" : file.status === "U" ? "conflict" : file.status;
-  return (
-    <span className="rv-st" data-status={tone} title={LETTERS[file.untracked ? "?" : file.status]}>
-      {letter}
-    </span>
-  );
-}
 
 /** The small tile that says what kind of file it is, for the kinds that have one. */
 function FileTile({ path }: { path: string }) {

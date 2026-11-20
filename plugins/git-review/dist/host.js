@@ -42,7 +42,7 @@
 		switchBranch: "switch-branch",
 		stash: "stash",
 		stashAct: "stash-act",
-		/** A page of the history: `HistoryPage`. */
+		/** A stretch of the history, as git writes it: a `HistoryStream`. */
 		history: "history",
 		/** The files a commit changed: `FileEntry[]`. */
 		commitFiles: "commit-files",
@@ -108,6 +108,18 @@
 	function markKey(path, staged) {
 		return `${staged ? "s" : "w"}:${path}`;
 	}
+	/**
+	* The format `git log` is given for the history: the commit, its parents, who wrote
+	* it and when, the names at it, and its subject last, since only that is free text.
+	*/
+	var LOG_FORMAT = `${[
+		"%H",
+		"%P",
+		"%an",
+		"%at",
+		"%D",
+		"%s"
+	].join("%x1f")}%x1e`;
 	// src/host/patch.ts
 	function letter(code) {
 		return "MADRCUT".includes(code) ? code : "M";
@@ -212,6 +224,56 @@
 			});
 		}
 		return counts;
+	}
+	/**
+	* Reads `git grep -c -z -e ''`: how many lines each file has, by its path. A file with
+	* no line, or one that is not text, is not in it.
+	*/
+	function parseLineCounts(text) {
+		const counts = /* @__PURE__ */ new Map();
+		const each = /([^\0]+)\0(\d+)\n/g;
+		for (let found = each.exec(text); found !== null; found = each.exec(text)) counts.set(found[1] ?? "", Number(found[2]));
+		return counts;
+	}
+	/** Where each file's part of a patch begins. */
+	var FILE_START = /^diff --/gm;
+	var PLAIN_START = "diff --git a/";
+	/** The path a file has now, from the lines its part of a patch begins with. */
+	function pathOfPart(part) {
+		if (!part.startsWith(PLAIN_START)) return null;
+		const hunk = part.indexOf("\n@@ ");
+		const head = (hunk === -1 ? part : part.slice(0, hunk)).split("\n");
+		let old = null;
+		for (const line of head) {
+			if (line.startsWith("rename to ")) return line.slice(10);
+			if (line.startsWith("copy to ")) return line.slice(8);
+			if (line.startsWith("+++ b/")) return line.slice(6).replace(/\t$/, "");
+			if (line.startsWith("--- a/")) old = line.slice(6).replace(/\t$/, "");
+		}
+		if (old !== null) return old;
+		const names = (head[0] ?? "").slice(13);
+		const length = (names.length - 3) / 2;
+		const path = names.slice(0, length);
+		return Number.isInteger(length) && names.slice(length) === ` b/${path}` ? path : null;
+	}
+	/**
+	* Cuts a patch of many files into each file's own, by the path the file has now, as
+	* `git diff` of that file alone would have written it. A file whose path cannot be
+	* told from its lines (git wrote it in quotes, or the file is in conflict) is left
+	* out, and so is the last one of a patch that was cut short.
+	*/
+	function splitFiles(patch, cutShort = false) {
+		const starts = [];
+		FILE_START.lastIndex = 0;
+		for (let found = FILE_START.exec(patch); found !== null; found = FILE_START.exec(patch)) starts.push(found.index);
+		const files = /* @__PURE__ */ new Map();
+		const whole = cutShort ? starts.length - 1 : starts.length;
+		for (let at = 0; at < whole; at++) {
+			const part = patch.slice(starts[at], starts[at + 1]);
+			const path = pathOfPart(part);
+			if (path !== null && path !== "" && !path.startsWith("\"")) files.set(path, part);
+		}
+		return files;
 	}
 	/** A short name for some text: the same text always has the same one. */
 	function hash(text) {
@@ -329,35 +391,6 @@
 			new: deleted ? null : whole(now, newEnds)
 		};
 	}
-	/** The format `git log` is given, for `parseLog`. */
-	var LOG_FORMAT = [
-		"%H",
-		"%h",
-		"%P",
-		"%an",
-		"%at",
-		"%D",
-		"%s"
-	].join("") + "";
-	/** Reads `git log --format=<LOG_FORMAT>`. */
-	function parseLog(text) {
-		const commits = [];
-		for (const record of text.split("")) {
-			const fields = record.replace(/^\n+/, "").split("");
-			if (fields.length < 7) continue;
-			const [hash = "", short = "", parents = "", author = "", time = "", refs = "", ...subject] = fields;
-			commits.push({
-				hash,
-				short,
-				parents: parents === "" ? [] : parents.split(" "),
-				author,
-				time: Number(time) || 0,
-				refs: refs === "" ? [] : refs.split(", "),
-				subject: subject.join("")
-			});
-		}
-		return commits;
-	}
 	/** The format `git stash list` is given, for `parseStashes`. */
 	var STASH_FORMAT = [
 		"%gd",
@@ -402,8 +435,20 @@
 	var REMOTE_MS = 12e4;
 	/** The most of a command's output that is kept. */
 	var OUTPUT_MAX = 8388608;
-	/** How many untracked files have their lines counted, each by a command of its own. */
-	var UNTRACKED_COUNTED = 40;
+	/**
+	* How many untracked files have their lines counted, and how long their paths may be
+	* together: one command is given them all.
+	*/
+	var UNTRACKED_COUNTED = 400;
+	var UNTRACKED_PATHS_MAX = 16e3;
+	/**
+	* The most that is kept of the patch of every changed file together. The plugin's code
+	* takes it in one piece, so it is kept to what is quickly taken; the files past it are
+	* read one by one.
+	*/
+	var TOGETHER_MAX = 2097152;
+	/** How many of them are counted by a command of their own, where the one gave nothing. */
+	var COUNTED_ALONE = 40;
 	var ENV = {
 		GIT_TERMINAL_PROMPT: "0",
 		GIT_OPTIONAL_LOCKS: "0",
@@ -433,7 +478,7 @@
 			ran = await lume.process.run("git", [...FIXED, ...args], {
 				cwd: folder,
 				env: ENV,
-				maxOutput: OUTPUT_MAX,
+				maxOutput: Math.min(options.maxOutput ?? OUTPUT_MAX, OUTPUT_MAX),
 				timeoutMs: options.remote ? REMOTE_MS : LOCAL_MS,
 				...options.stdin === void 0 ? {} : { stdin: options.stdin }
 			});
@@ -488,45 +533,93 @@
 		], { accept: [1, 128] })))).findIndex((ran) => ran.code === 0);
 		return at === -1 ? null : heads[at]?.[1] ?? null;
 	}
-	/** Reads the tree: the branch, and every changed file with its counts. */
-	async function readTree(root) {
-		const [status, unstaged, staged] = await Promise.all([
-			git(root, [
-				"status",
-				"--porcelain=v2",
-				"--branch",
-				"-z",
-				"--untracked-files=all"
-			]),
-			git(root, [
+	/**
+	* How many lines each of some untracked files has. One command counts the lines of
+	* them all; a file it says nothing of has no lines or is not text, and which of the
+	* two is asked of a command of its own.
+	*/
+	async function countUntracked(root, paths) {
+		if (paths.length === 0) return [];
+		const lines = await git(root, [
+			"grep",
+			"--untracked",
+			"--no-color",
+			"-c",
+			"-I",
+			"-z",
+			"-e",
+			"",
+			"--",
+			...paths
+		], { accept: [1] }).then((ran) => parseLineCounts(ran.stdout), () => /* @__PURE__ */ new Map());
+		let alone = 0;
+		return Promise.all(paths.map((path) => {
+			const found = lines.get(path);
+			if (found !== void 0) return {
+				added: found,
+				removed: 0,
+				binary: false
+			};
+			if (alone >= COUNTED_ALONE) return void 0;
+			alone += 1;
+			return git(root, [
 				"diff",
+				"--no-index",
 				"--numstat",
 				"-z",
-				"-M"
-			]),
-			git(root, [
-				"diff",
-				"--cached",
-				"--numstat",
-				"-z",
-				"-M"
-			])
-		]);
-		const read = parseStatus(status.stdout);
-		const counts = {
-			false: parseNumstat(unstaged.stdout),
-			true: parseNumstat(staged.stdout)
-		};
-		const untracked = read.files.filter((file) => file.untracked).slice(0, UNTRACKED_COUNTED);
-		const counted = await Promise.all(untracked.map((file) => git(root, [
+				"--",
+				ZERO_DEVICE,
+				path
+			], { accept: [1] }).then((ran) => [...parseNumstat(ran.stdout).values()][0], () => void 0);
+		}));
+	}
+	/**
+	* Reads the tree: the branch, and every changed file with its counts. `before` is the
+	* tree as it was last read: the lines of what is staged, or of what is not, are
+	* counted beside the status only where there was something of that kind, and after it
+	* where the status says there now is.
+	*/
+	async function readTree(root, before = null) {
+		const numstat = (staged) => git(root, [
 			"diff",
-			"--no-index",
+			...staged ? ["--cached"] : [],
 			"--numstat",
 			"-z",
-			"--",
-			ZERO_DEVICE,
-			file.path
-		], { accept: [1] }).then((ran) => [...parseNumstat(ran.stdout).values()][0], () => void 0)));
+			"-M"
+		]);
+		const had = (staged) => before === null || before.files.some((file) => !file.untracked && file.staged === staged);
+		const early = {
+			false: had(false) ? numstat(false) : null,
+			true: had(true) ? numstat(true) : null
+		};
+		early.false?.catch(() => void 0);
+		early.true?.catch(() => void 0);
+		const status = await git(root, [
+			"status",
+			"--porcelain=v2",
+			"--branch",
+			"-z",
+			"--untracked-files=all"
+		]);
+		const read = parseStatus(status.stdout);
+		const has = (staged) => read.files.some((file) => !file.untracked && file.staged === staged);
+		const untracked = [];
+		let length = 0;
+		for (const file of read.files) {
+			if (!file.untracked) continue;
+			length += file.path.length + 1;
+			if (untracked.length >= UNTRACKED_COUNTED || length > UNTRACKED_PATHS_MAX) break;
+			untracked.push(file);
+		}
+		const [unstaged, staged, counted] = await Promise.all([
+			early.false ?? (has(false) ? numstat(false) : null),
+			early.true ?? (has(true) ? numstat(true) : null),
+			countUntracked(root, untracked.map((file) => file.path))
+		]);
+		const counts = {
+			false: parseNumstat(unstaged?.stdout ?? ""),
+			true: parseNumstat(staged?.stdout ?? "")
+		};
 		const ofUntracked = new Map(untracked.map((file, at) => [file.path, counted[at]]));
 		const files = read.files.map((file) => {
 			const found = file.untracked ? ofUntracked.get(file.path) : counts[String(file.staged)].get(file.path);
@@ -550,8 +643,8 @@
 			files,
 			print: [
 				status.stdout,
-				unstaged.stdout,
-				staged.stdout,
+				unstaged?.stdout ?? "",
+				staged?.stdout ?? "",
 				counted.map((one) => one?.added).join()
 			].join("")
 		};
@@ -581,6 +674,21 @@
 			"--",
 			...paths
 		];
+	}
+	/**
+	* The patch of every file git knows that changed, staged or not, in one piece: the
+	* same as each file's own patch, one after another.
+	*/
+	function diffOfAll(root, staged) {
+		return git(root, [
+			"diff",
+			...staged ? ["--cached"] : [],
+			"--no-color",
+			"--no-ext-diff",
+			"--patch",
+			"-U3",
+			"-M"
+		], { maxOutput: TOGETHER_MAX });
 	}
 	/** One file's patch, as git writes it. */
 	function diffOf(root, file, whole = false) {
@@ -649,24 +757,28 @@
 			`--format=${STASH_FORMAT}`
 		])).stdout);
 	}
-	async function history(root, skip, limit) {
-		const ran = await git(root, [
+	/**
+	* Starts git writing a stretch of the history, newest first and no commit before its
+	* children, from every branch and tag. What it writes is read from the program's
+	* output as it comes.
+	*/
+	function historyLog(root, skip, limit) {
+		return lume.process.spawn("git", [
+			...FIXED,
 			"log",
-			"--topo-order",
+			"--date-order",
 			"--decorate=full",
 			`--format=${LOG_FORMAT}`,
 			`--skip=${skip}`,
-			`-n${limit + 1}`,
+			`-n${limit}`,
 			"HEAD",
 			"--branches",
 			"--remotes",
 			"--tags"
-		], { accept: [128] });
-		const commits = ran.code === 0 ? parseLog(ran.stdout) : [];
-		return {
-			commits: commits.slice(0, limit),
-			more: commits.length > limit
-		};
+		], {
+			cwd: root,
+			env: ENV
+		});
 	}
 	async function branches(root) {
 		const ran = await git(root, [
@@ -757,9 +869,16 @@
 	var POLL_MS = 2e3;
 	/** How long after a session reported something the tree is read. */
 	var SETTLE_MS = 400;
-	/** How many files have their hunks read ahead, and how many at a time. */
+	/**
+	* How many files have their hunks read ahead. Those git knows are read from one patch
+	* of them all, so much of it in one go; the rest by a command each, so many at a time.
+	*/
 	var READ_AHEAD = 300;
 	var AT_ONCE = 4;
+	var CUT_AT_ONCE = 262144;
+	/** How many commits of the history a view is given at a time, and at most. */
+	var HISTORY_PAGE = 2e3;
+	var HISTORY_MAX = 2e4;
 	/** The most of a patch a view is sent. */
 	var PATCH_MAX = 921600;
 	var root = null;
@@ -907,10 +1026,10 @@
 	function entryOf(path, staged) {
 		return tree?.files.find((file) => file.path === path && file.staged === staged);
 	}
-	async function readFile(entry) {
-		const ran = await diffOf(need(), entry);
-		const split = splitPatch(ran.stdout);
-		const truncated = ran.truncated || ran.stdout.length > PATCH_MAX;
+	/** What is kept of a file's patch, as git wrote it. */
+	function readOf(entry, patch, cut) {
+		const split = splitPatch(patch);
+		const truncated = cut || patch.length > PATCH_MAX;
 		return {
 			entry,
 			split,
@@ -918,12 +1037,51 @@
 				path: entry.path,
 				...entry.from === void 0 ? {} : { from: entry.from },
 				staged: entry.staged,
-				patch: truncated ? "" : ran.stdout,
+				patch: truncated ? "" : patch,
 				hunks: split.hunks.map(({ text: _text, ...hunk }) => hunk),
 				binary: split.binary || entry.binary,
 				truncated
 			}
 		};
+	}
+	async function readFile(entry) {
+		const ran = await diffOf(need(), entry);
+		return readOf(entry, ran.stdout, ran.truncated);
+	}
+	/** Lets what else waits for the plugin's code have its turn. */
+	function pause() {
+		return new Promise((resolve) => {
+			lume.timers.setTimeout(() => resolve(), 0);
+		});
+	}
+	/**
+	* Reads the hunks of the files git knows from one patch of all that is staged, or of
+	* all that is not, in place of a command for each file.
+	*/
+	async function readTogether(waiting, of) {
+		for (const staged of [false, true]) {
+			const wanted = waiting.filter((file) => !file.untracked && file.staged === staged);
+			if (wanted.length < 2) continue;
+			let parts;
+			try {
+				const ran = await diffOfAll(need(), staged);
+				parts = splitFiles(ran.stdout, ran.truncated);
+			} catch {
+				continue;
+			}
+			let cut = 0;
+			for (const entry of wanted) {
+				if (of !== treeRevision) return;
+				const patch = parts.get(entry.path);
+				if (patch === void 0) continue;
+				reads.set(keyOf(entry), readOf(entry, patch, false));
+				cut += patch.length;
+				if (cut >= CUT_AT_ONCE) {
+					cut = 0;
+					await pause();
+				}
+			}
+		}
 	}
 	/** Takes away the marks of hunks and files that are not there any more. */
 	function pruneMarks() {
@@ -948,8 +1106,13 @@
 	}
 	/** Reads the hunks of the files that were not read yet, a few at a time. */
 	async function readAhead(of) {
-		const waiting = (tree?.files ?? []).filter((file) => !reads.has(keyOf(file))).slice(0, READ_AHEAD);
+		let waiting = (tree?.files ?? []).filter((file) => !reads.has(keyOf(file))).slice(0, READ_AHEAD);
 		if (waiting.length === 0) return;
+		const before = waiting.length;
+		await readTogether(waiting, of);
+		if (of !== treeRevision) return;
+		waiting = waiting.filter((file) => !reads.has(keyOf(file)));
+		if (waiting.length > 0 && waiting.length < before) publish();
 		let at = 0;
 		const worker = async () => {
 			while (at < waiting.length && of === treeRevision) {
@@ -977,7 +1140,7 @@
 				tree = null;
 				return;
 			}
-			const read = await readTree(root);
+			const read = await readTree(root, tree);
 			const changed = tree === null || read.print !== tree.print;
 			tree = read;
 			problem = null;
@@ -1429,7 +1592,20 @@
 			]);
 			return changed();
 		},
-		[CALLS.history]: (args) => history(need(), args.skip ?? 0, Math.min(args.limit ?? 200, 500)),
+		[CALLS.history]: async (args, from) => {
+			const skip = Math.max(0, Math.floor(args.skip ?? 0));
+			const limit = Math.min(Math.max(1, Math.floor(args.limit ?? HISTORY_PAGE)), HISTORY_MAX);
+			const child = await historyLog(need(), skip, limit);
+			lume.streams.close(child.stdin).catch(() => void 0);
+			lume.streams.close(child.stderr).catch(() => void 0);
+			lume.process.wait(child.process).catch(() => void 0);
+			try {
+				return { grant: await lume.streams.grantToView(from.instance, child.stdout) };
+			} catch (error) {
+				lume.process.kill(child.process).catch(() => void 0);
+				throw error;
+			}
+		},
 		[CALLS.commitFiles]: (args) => commitFiles(need(), args.hash),
 		[CALLS.setDisplay]: (args) => {
 			display = {

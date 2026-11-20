@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  LOG_FORMAT,
-  parseLog,
   parseNumstat,
   parseStashes,
   parseStatus,
@@ -136,43 +134,8 @@ new file mode 100644
   });
 });
 
-describe("the history and the stashes", () => {
-  it("are read from the formats they are asked for with", () => {
-    const fields = LOG_FORMAT.split("\x1f").length;
-    expect(fields).toBe(7);
-    const log =
-      [
-        "abc123",
-        "abc",
-        "p1 p2",
-        "Ada",
-        "1700000000",
-        "HEAD -> refs/heads/main, tag: refs/tags/v1",
-        "Merge it",
-      ].join("\x1f") +
-      "\x1e\n" +
-      ["def456", "def", "", "Bo", "1600000000", "", "First"].join("\x1f") +
-      "\x1e\n";
-    expect(parseLog(log)).toEqual([
-      {
-        hash: "abc123",
-        short: "abc",
-        parents: ["p1", "p2"],
-        author: "Ada",
-        time: 1700000000,
-        refs: ["HEAD -> refs/heads/main", "tag: refs/tags/v1"],
-        subject: "Merge it",
-      },
-      {
-        hash: "def456",
-        short: "def",
-        parents: [],
-        author: "Bo",
-        time: 1600000000,
-        refs: [],
-        subject: "First",
-      },
-    ]);
+describe("the stashes", () => {
+  it("are read from the format they are asked for with", () => {
     expect(STASH_FORMAT).toContain("%gd");
     expect(parseStashes("stash@{0}\x1f1700000000\x1fWIP on main: abc Add\x1e\n")).toEqual([
       { ref: "stash@{0}", index: 0, time: 1700000000, message: "WIP on main: abc Add" },

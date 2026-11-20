@@ -18,7 +18,7 @@ import {
 import { History } from "./History.tsx";
 import { Icon } from "./icons.tsx";
 import { ago, count, keyFor, matches, rowsOf, splitPath, stateOf, toReview } from "./model.ts";
-import { StatusLetter } from "./Review.tsx";
+import { StatusLetter } from "./StatusLetter.tsx";
 import { useReview } from "./store.tsx";
 
 /** A section's heading, which folds it away. */

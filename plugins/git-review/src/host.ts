@@ -21,6 +21,7 @@ import {
   type FileDiff,
   type FileEntry,
   type FileSides,
+  type HistoryStream,
   type Mark,
   markKey,
   type Note,
@@ -33,7 +34,14 @@ import {
 } from "./shared.ts";
 import * as gitio from "./host/git.ts";
 import { git, type Tree } from "./host/git.ts";
-import { patchOf, sidesOf, type SplitPatch, splitPatch, tidyPath } from "./host/patch.ts";
+import {
+  patchOf,
+  sidesOf,
+  splitFiles,
+  type SplitPatch,
+  splitPatch,
+  tidyPath,
+} from "./host/patch.ts";
 import { reviewText, noteText } from "./host/review.ts";
 
 /** The plugin that reaches agents, by the id its manifest gives it. */
@@ -45,9 +53,17 @@ const POLL_MS = 2000;
 /** How long after a session reported something the tree is read. */
 const SETTLE_MS = 400;
 
-/** How many files have their hunks read ahead, and how many at a time. */
+/**
+ * How many files have their hunks read ahead. Those git knows are read from one patch
+ * of them all, so much of it in one go; the rest by a command each, so many at a time.
+ */
 const READ_AHEAD = 300;
 const AT_ONCE = 4;
+const CUT_AT_ONCE = 256 * 1024;
+
+/** How many commits of the history a view is given at a time, and at most. */
+const HISTORY_PAGE = 2000;
+const HISTORY_MAX = 20_000;
 
 /** The most of a patch a view is sent. */
 const PATCH_MAX = 900 * 1024;
@@ -253,24 +269,66 @@ function entryOf(path: string, staged: boolean): FileEntry | undefined {
   return tree?.files.find((file) => file.path === path && file.staged === staged);
 }
 
-async function readFile(entry: FileEntry): Promise<Read> {
-  const ran = await gitio.diffOf(need(), entry);
-  const split = splitPatch(ran.stdout);
-  const truncated = ran.truncated || ran.stdout.length > PATCH_MAX;
-  const read: Read = {
+/** What is kept of a file's patch, as git wrote it. */
+function readOf(entry: FileEntry, patch: string, cut: boolean): Read {
+  const split = splitPatch(patch);
+  const truncated = cut || patch.length > PATCH_MAX;
+  return {
     entry,
     split,
     diff: {
       path: entry.path,
       ...(entry.from === undefined ? {} : { from: entry.from }),
       staged: entry.staged,
-      patch: truncated ? "" : ran.stdout,
+      patch: truncated ? "" : patch,
       hunks: split.hunks.map(({ text: _text, ...hunk }) => hunk),
       binary: split.binary || entry.binary,
       truncated,
     },
   };
-  return read;
+}
+
+async function readFile(entry: FileEntry): Promise<Read> {
+  const ran = await gitio.diffOf(need(), entry);
+  return readOf(entry, ran.stdout, ran.truncated);
+}
+
+/** Lets what else waits for the plugin's code have its turn. */
+function pause(): Promise<void> {
+  return new Promise((resolve) => {
+    lume.timers.setTimeout(() => resolve(), 0);
+  });
+}
+
+/**
+ * Reads the hunks of the files git knows from one patch of all that is staged, or of
+ * all that is not, in place of a command for each file.
+ */
+async function readTogether(waiting: readonly FileEntry[], of: number): Promise<void> {
+  for (const staged of [false, true]) {
+    const wanted = waiting.filter((file) => !file.untracked && file.staged === staged);
+    // One file is as quickly read on its own.
+    if (wanted.length < 2) continue;
+    let parts: Map<string, string>;
+    try {
+      const ran = await gitio.diffOfAll(need(), staged);
+      parts = splitFiles(ran.stdout, ran.truncated);
+    } catch {
+      continue;
+    }
+    let cut = 0;
+    for (const entry of wanted) {
+      if (of !== treeRevision) return;
+      const patch = parts.get(entry.path);
+      if (patch === undefined) continue;
+      reads.set(keyOf(entry), readOf(entry, patch, false));
+      cut += patch.length;
+      if (cut >= CUT_AT_ONCE) {
+        cut = 0;
+        await pause();
+      }
+    }
+  }
 }
 
 /** Takes away the marks of hunks and files that are not there any more. */
@@ -299,10 +357,16 @@ function pruneMarks(): boolean {
 
 /** Reads the hunks of the files that were not read yet, a few at a time. */
 async function readAhead(of: number): Promise<void> {
-  const waiting = (tree?.files ?? [])
+  let waiting = (tree?.files ?? [])
     .filter((file) => !reads.has(keyOf(file)))
     .slice(0, READ_AHEAD);
   if (waiting.length === 0) return;
+  const before = waiting.length;
+  await readTogether(waiting, of);
+  if (of !== treeRevision) return;
+  waiting = waiting.filter((file) => !reads.has(keyOf(file)));
+  // What was read together is shown while the rest is read one by one.
+  if (waiting.length > 0 && waiting.length < before) publish();
   let at = 0;
   const worker = async () => {
     while (at < waiting.length && of === treeRevision) {
@@ -330,7 +394,7 @@ async function readNow(force: boolean): Promise<void> {
       tree = null;
       return;
     }
-    const read = await gitio.readTree(root);
+    const read = await gitio.readTree(root, tree);
     const changed = tree === null || read.print !== tree.print;
     tree = read;
     problem = null;
@@ -813,8 +877,23 @@ const handlers: Record<string, Handler> = {
     return changed();
   },
 
-  [CALLS.history]: (args: Args["history"]) =>
-    gitio.history(need(), args.skip ?? 0, Math.min(args.limit ?? 200, 500)),
+  // Git writes the history straight to the view that asked: the commits are not read
+  // here, only handed on.
+  [CALLS.history]: async (args: Args["history"], from: From): Promise<HistoryStream> => {
+    const skip = Math.max(0, Math.floor(args.skip ?? 0));
+    const limit = Math.min(Math.max(1, Math.floor(args.limit ?? HISTORY_PAGE)), HISTORY_MAX);
+    const child = await gitio.historyLog(need(), skip, limit);
+    // Nothing is written to it, and what it complains of is not read.
+    lume.streams.close(child.stdin).catch(() => undefined);
+    lume.streams.close(child.stderr).catch(() => undefined);
+    lume.process.wait(child.process).catch(() => undefined);
+    try {
+      return { grant: await lume.streams.grantToView(from.instance, child.stdout) };
+    } catch (error) {
+      lume.process.kill(child.process).catch(() => undefined);
+      throw error;
+    }
+  },
 
   [CALLS.commitFiles]: (args: { hash: string }) => gitio.commitFiles(need(), args.hash),
 
