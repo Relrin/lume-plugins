@@ -885,6 +885,15 @@
 			this.started.clear();
 			this.ops.push({ o: "reset" });
 		}
+		/** Shows these blocks in place of whatever is shown: a copy that was kept. */
+		restore(blocks) {
+			this.reset();
+			for (const block of blocks) this.put(settled(block));
+			for (const block of blocks) {
+				const number = Number(/^b(\d+)$/.exec(block.id)?.[1] ?? 0);
+				if (number > this.serial) this.serial = number;
+			}
+		}
 		user(text, atts, now) {
 			this.finish(now);
 			this.put({
@@ -896,6 +905,8 @@
 		}
 		note(text, tone = "info", now = 0) {
 			this.finish(now);
+			const last = this.blocks[this.blocks.length - 1];
+			if (last?.t === "note" && last.text === text) return;
 			this.put({
 				id: this.id(),
 				t: "note",
@@ -1755,12 +1766,14 @@
 				} else if (!session && chat.fromTerminal) note = `${agent.label} cannot hand a conversation over from its terminal, so this one is new.`;
 				if (session && client.canLoad) {
 					chat.session = session;
+					const copy = chat.conv.blocks.slice();
 					chat.conv.reset();
 					try {
 						setup = await client.loadSession(session, cwd);
 					} catch (error) {
 						setup = null;
 						chat.session = void 0;
+						chat.conv.restore(copy);
 						note = `The earlier conversation could not be opened again (${messageOf$1(error)}), so this one is new.`;
 					}
 					chat.conv.endTurn(Date.now(), false);
@@ -2014,11 +2027,8 @@
 		const running = await terminalAgents().catch(() => []);
 		const next = /* @__PURE__ */ new Set();
 		for (const agent of running) if (defs.find((one) => plain(one.tui.program) === agent.program)?.acp) next.add(agent.pane);
-		for (const pane of next) if (!offered.has(pane)) await lume.status.set("to-ui", {
-			text: "Chat",
-			tooltip: "Show this agent as a chat"
-		}, pane).catch(() => {});
-		for (const pane of offered) if (!next.has(pane)) await lume.status.clear("to-ui", pane).catch(() => {});
+		for (const pane of next) if (!offered.has(pane)) await lume.status.set("view", { selected: "terminal" }, pane).catch(() => {});
+		for (const pane of offered) if (!next.has(pane) && ![...chatPanes.values()].includes(pane)) await lume.status.clear("view", pane).catch(() => {});
 		offered = next;
 	}
 	function offerSoon() {
@@ -2270,8 +2280,18 @@
 		const pane = paneArg(args);
 		const views = await lume.views.instances(VIEWS.chat);
 		const view = pane !== void 0 ? views.find((one) => one.pane === pane) : views.length === 1 ? views[0] : void 0;
-		if (!view) fail(ERRORS.noSession, "Use the switch in the chat's own header.");
+		if (!view) fail(ERRORS.noSession, "There is no agent's chat in that pane. Use Terminal in the header of the chat's pane.");
 		await toTerminal(view.instance, view.pane ?? void 0);
+		return null;
+	});
+	lume.commands.register("show-as", async (args) => {
+		const pane = paneArg(args);
+		const wanted = record(args)["value"];
+		if (pane === void 0 || wanted !== "ui" && wanted !== "terminal") fail("invalid", "The switch names a pane and one of its two forms.");
+		const view = (await lume.views.instances(VIEWS.chat)).find((one) => one.pane === pane);
+		if (wanted === "terminal") {
+			if (view) await toTerminal(view.instance, pane);
+		} else if (!view) await toUi(pane);
 		return null;
 	});
 	lume.commands.register("toggle", async (args) => {
@@ -2302,10 +2322,45 @@
 		});
 		return null;
 	});
+	/** The chat panes whose header holds the switch to the terminal and the settings. */
+	var chatPanes = /* @__PURE__ */ new Map();
+	/** Puts a chat's controls in the header of its pane, beside the pane's own buttons. */
+	function headerFor(instance, pane) {
+		if (pane === void 0) return;
+		chatPanes.set(instance, pane);
+		lume.status.set("view", { selected: "ui" }, pane).catch(() => {});
+		lume.status.set("agent-settings", { tooltip: "Agents, profiles and defaults" }, pane).catch(() => {});
+	}
 	lume.views.onClose((view) => {
-		if (view.view === VIEWS.chat) chats.closed(view.instance);
+		if (view.view !== VIEWS.chat) return;
+		chats.closed(view.instance);
+		const pane = chatPanes.get(view.instance) ?? view.pane;
+		chatPanes.delete(view.instance);
+		if (pane !== void 0) {
+			if (!offered.has(pane)) lume.status.clear("view", pane).catch(() => {});
+			lume.status.clear("agent-settings", pane).catch(() => {});
+		}
 	});
-	lume.views.handle(CALLS.open, (args, from) => chats.open(record(args), from.instance));
+	lume.views.handle(CALLS.open, (args, from) => {
+		headerFor(from.instance, from.pane);
+		return chats.open(record(args), from.instance);
+	});
+	/** The chat in a pane, for a command run from that pane's header or menu. */
+	async function chatIn(args) {
+		const pane = paneArg(args);
+		const views = await lume.views.instances(VIEWS.chat);
+		const view = pane !== void 0 ? views.find((one) => one.pane === pane) : views.length === 1 ? views[0] : void 0;
+		if (!view) fail(ERRORS.noSession, "There is no agent's chat in that pane.");
+		return view.instance;
+	}
+	lume.commands.register("new-conversation", async (args) => {
+		await chats.restart(await chatIn(args), true);
+		return null;
+	});
+	lume.commands.register("restart-agent", async (args) => {
+		await chats.restart(await chatIn(args), false);
+		return null;
+	});
 	lume.views.handle(CALLS.send, async (args, from) => {
 		await chats.send(from.instance, record(args));
 		return null;

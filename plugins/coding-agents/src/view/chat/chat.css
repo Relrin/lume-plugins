@@ -1,4 +1,4 @@
-/* The chat: a strip, the conversation, the message box. Sizes and motion follow the
+/* The chat: the conversation and the message box. Sizes and motion follow the
    design; colours are the window's. */
 
 .ca {
@@ -63,42 +63,6 @@
   --p-h4-font-size: 13.5px;
   --p-h4-line-height: 1.4;
   --p-h4-letter-spacing: 0;
-}
-
-/* ---------- the strip ---------- */
-.ca-strip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 0 8px 0 14px;
-  border-bottom: 1px solid var(--ca-line-soft);
-  flex-shrink: 0;
-  container: ca-strip / inline-size;
-}
-
-.ca-agent {
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.ca-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-}
-
-.ca-menu-anchor {
-  position: relative;
-}
-
-.ca-pop.ca-drop {
-  top: calc(100% + 4px);
-  bottom: auto;
-  right: 0;
-  transform-origin: calc(100% - 14px) 0;
 }
 
 /* ---------- the conversation ---------- */
@@ -1060,6 +1024,11 @@
   color: var(--lume-color-text);
 }
 
+.ca-ta:focus-visible,
+.ca-psearch input:focus-visible {
+  outline: none;
+}
+
 .ca-ta::placeholder {
   color: var(--lume-color-text-muted);
   opacity: 0.75;
@@ -1445,12 +1414,6 @@
 @container ca-card (max-width: 340px) {
   .ca-modelb {
     max-width: 96px;
-  }
-}
-
-@container ca-strip (max-width: 380px) {
-  .ca-title {
-    display: none;
   }
 }
 

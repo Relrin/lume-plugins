@@ -262,12 +262,13 @@ async function offerChat(): Promise<void> {
     if (def?.acp) next.add(agent.pane);
   }
   for (const pane of next) {
-    if (!offered.has(pane)) {
-      await lume.status.set("to-ui", { text: "Chat", tooltip: "Show this agent as a chat" }, pane).catch(() => {});
-    }
+    if (!offered.has(pane)) await lume.status.set("view", { selected: "terminal" }, pane).catch(() => {});
   }
   for (const pane of offered) {
-    if (!next.has(pane)) await lume.status.clear("to-ui", pane).catch(() => {});
+    // A pane that became a chat keeps the switch: the chat set it for itself.
+    if (!next.has(pane) && ![...chatPanes.values()].includes(pane)) {
+      await lume.status.clear("view", pane).catch(() => {});
+    }
   }
   offered = next;
 }
@@ -566,8 +567,24 @@ lume.commands.register("to-terminal", async (args) => {
   const pane = paneArg(args);
   const views = await lume.views.instances(VIEWS.chat);
   const view = pane !== undefined ? views.find((one) => one.pane === pane) : views.length === 1 ? views[0] : undefined;
-  if (!view) fail(ERRORS.noSession, "Use the switch in the chat's own header.");
+  if (!view) fail(ERRORS.noSession, "There is no agent's chat in that pane. Use Terminal in the header of the chat's pane.");
   await toTerminal(view.instance, view.pane ?? undefined);
+  return null;
+});
+
+// The switch in a pane's header: the part that was pressed is the form that is wanted.
+lume.commands.register("show-as", async (args) => {
+  const pane = paneArg(args);
+  const wanted = record(args)["value"];
+  if (pane === undefined || (wanted !== "ui" && wanted !== "terminal")) {
+    fail("invalid", "The switch names a pane and one of its two forms.");
+  }
+  const view = (await lume.views.instances(VIEWS.chat)).find((one) => one.pane === pane);
+  if (wanted === "terminal") {
+    if (view) await toTerminal(view.instance, pane);
+  } else if (!view) {
+    await toUi(pane);
+  }
   return null;
 });
 
@@ -601,11 +618,51 @@ lume.commands.register("settings", async () => {
 // What the views ask for
 // ---------------------------------------------------------------------------------
 
+/** The chat panes whose header holds the switch to the terminal and the settings. */
+const chatPanes = new Map<string, string>();
+
+/** Puts a chat's controls in the header of its pane, beside the pane's own buttons. */
+function headerFor(instance: string, pane: string | undefined): void {
+  if (pane === undefined) return;
+  chatPanes.set(instance, pane);
+  lume.status.set("view", { selected: "ui" }, pane).catch(() => {});
+  lume.status.set("agent-settings", { tooltip: "Agents, profiles and defaults" }, pane).catch(() => {});
+}
+
 lume.views.onClose((view) => {
-  if (view.view === VIEWS.chat) chats.closed(view.instance);
+  if (view.view !== VIEWS.chat) return;
+  chats.closed(view.instance);
+  const pane = chatPanes.get(view.instance) ?? view.pane;
+  chatPanes.delete(view.instance);
+  if (pane !== undefined) {
+    if (!offered.has(pane)) lume.status.clear("view", pane).catch(() => {});
+    lume.status.clear("agent-settings", pane).catch(() => {});
+  }
 });
 
-lume.views.handle(CALLS.open, (args, from) => chats.open(record(args) as ChatState, from.instance));
+lume.views.handle(CALLS.open, (args, from) => {
+  headerFor(from.instance, from.pane);
+  return chats.open(record(args) as ChatState, from.instance);
+});
+
+/** The chat in a pane, for a command run from that pane's header or menu. */
+async function chatIn(args: unknown): Promise<string> {
+  const pane = paneArg(args);
+  const views = await lume.views.instances(VIEWS.chat);
+  const view = pane !== undefined ? views.find((one) => one.pane === pane) : views.length === 1 ? views[0] : undefined;
+  if (!view) fail(ERRORS.noSession, "There is no agent's chat in that pane.");
+  return view.instance;
+}
+
+lume.commands.register("new-conversation", async (args) => {
+  await chats.restart(await chatIn(args), true);
+  return null;
+});
+
+lume.commands.register("restart-agent", async (args) => {
+  await chats.restart(await chatIn(args), false);
+  return null;
+});
 
 lume.views.handle(CALLS.send, async (args, from) => {
   await chats.send(from.instance, record(args) as unknown as SendArgs);

@@ -266,6 +266,26 @@ describe("a conversation that was kept", () => {
     expect(conv.blocks[0]).toMatchObject({ md: "Hello, world" });
   });
 
+  it("shows a kept copy again in place of what an agent began to give", () => {
+    const kept: Block[] = [
+      { id: "b1", t: "user", text: "hello" },
+      { id: "b2", t: "text", md: "an answer" },
+    ];
+    const conv = new Conversation(kept);
+    conv.drain();
+    // The agent starts to give the conversation again, and fails partway.
+    conv.reset();
+    conv.apply({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "hel" } }, 0);
+    conv.restore(kept);
+    let seen: readonly Block[] = kept;
+    for (const op of conv.drain()) seen = applyOp(seen, op);
+    expect(seen).toEqual(kept);
+    expect(conv.blocks).toEqual(kept);
+    // What comes next takes a name nothing had, the abandoned piece included.
+    conv.note("and on", "info", 0);
+    expect(conv.blocks.at(-1)?.id).toBe("b4");
+  });
+
   it("passes over what it does not know", () => {
     const conv = new Conversation();
     conv.apply({ sessionUpdate: "something_new", payload: 1 }, 0);

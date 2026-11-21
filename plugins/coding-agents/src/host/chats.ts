@@ -683,12 +683,15 @@ export class Chats {
       if (session && client.canLoad) {
         // The agent gives the conversation again from its start, in place of the copy.
         chat.session = session;
+        const copy = chat.conv.blocks.slice();
         chat.conv.reset();
         try {
           setup = await client.loadSession(session, cwd);
         } catch (error) {
           setup = null;
           chat.session = undefined;
+          // The agent did not give it again: what Lume kept of it is shown still.
+          chat.conv.restore(copy);
           note = `The earlier conversation could not be opened again (${messageOf(error)}), so this one is new.`;
         }
         chat.conv.endTurn(Date.now(), false);

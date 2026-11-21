@@ -194,6 +194,16 @@ export class Conversation {
     this.ops.push({ o: "reset" });
   }
 
+  /** Shows these blocks in place of whatever is shown: a copy that was kept. */
+  restore(blocks: readonly Block[]): void {
+    this.reset();
+    for (const block of blocks) this.put(settled(block));
+    for (const block of blocks) {
+      const number = Number(/^b(\d+)$/.exec(block.id)?.[1] ?? 0);
+      if (number > this.serial) this.serial = number;
+    }
+  }
+
   user(text: string, atts: readonly Attachment[] | undefined, now: number): void {
     this.finish(now);
     this.put({ id: this.id(), t: "user", text, ...(atts && atts.length > 0 ? { atts } : {}) });
@@ -201,6 +211,9 @@ export class Conversation {
 
   note(text: string, tone: "info" | "warn" | "error" = "info", now = 0): void {
     this.finish(now);
+    // Said once: the same note again right after itself tells nobody anything.
+    const last = this.blocks[this.blocks.length - 1];
+    if (last?.t === "note" && last.text === text) return;
     this.put({ id: this.id(), t: "note", text, tone });
   }
 

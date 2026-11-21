@@ -26,11 +26,15 @@ activation = [
   "onCommand:toggle",
   "onCommand:to-ui",
   "onCommand:to-terminal",
+  "onCommand:show-as",
   "onCommand:settings",
+  "onCommand:new-conversation",
+  "onCommand:restart-agent",
   "onService:list",
   "onService:send",
   "onService:outcome",
   "onSessionEvent:foreground",
+  "onSessionEvent:state",
 ]
 
 [permissions]
@@ -83,6 +87,21 @@ id = "chat"
 file = "icons/chat.svg"
 tint = true
 
+[[contributes.images]]
+id = "terminal"
+file = "icons/terminal.svg"
+tint = true
+
+[[contributes.images]]
+id = "window"
+file = "icons/window.svg"
+tint = true
+
+[[contributes.images]]
+id = "gear"
+file = "icons/gear.svg"
+tint = true
+
 [[contributes.services]]
 name = "list"
 description = "The terminal panes that run a coding agent: their pane, program, title and folder."
@@ -121,6 +140,21 @@ title = "Show This Agent as a Terminal"
 category = "Agents"
 
 [[contributes.commands]]
+id = "new-conversation"
+title = "Start a New Conversation in This Chat"
+category = "Agents"
+
+[[contributes.commands]]
+id = "restart-agent"
+title = "Start This Chat's Agent Again"
+category = "Agents"
+
+[[contributes.commands]]
+id = "show-as"
+title = "Show This Agent as a Terminal or as a Chat"
+category = "Agents"
+
+[[contributes.commands]]
 id = "settings"
 title = "Agents, Profiles and Defaults"
 category = "Agents"
@@ -135,20 +169,66 @@ label = "Agents"
 tooltip = "New agent session"
 command = "new-chat"
 
-# In the header of a terminal that runs an agent: shows the agent as a chat instead.
+# In the header of an agent's pane, with the pane's own buttons: which of its two forms
+# the agent is shown in, the one in use lit. Pressing the other switches the pane.
 [[contributes.status]]
-id = "to-ui"
+id = "view"
 slot = "pane.header"
-kind = "text"
-icon = "chat"
-label = "Chat"
-tooltip = "Show this agent as a chat"
-command = "to-ui"
+kind = "segmented"
+label = "Pane view"
+command = "show-as"
+choices = [
+  { value = "terminal", label = "Terminal", icon = "terminal" },
+  { value = "ui", label = "UI", icon = "window" },
+]
+
+# Beside it in a chat's header: the agents' settings.
+[[contributes.status]]
+id = "agent-settings"
+slot = "pane.header"
+kind = "icon"
+icon = "gear"
+label = "Agents"
+tooltip = "Agents, profiles and defaults"
+command = "settings"
+after = "view"
+
+# A pane's menu: everything that can be done with the agent in it.
+[[contributes.menus]]
+id = "pane-agent"
+location = "menu.pane"
+title = "Agent"
+submenu = true
 
 [[contributes.menus]]
 id = "pane-to-ui"
 location = "menu.pane"
+parent = "pane-agent"
 command = "to-ui"
+
+[[contributes.menus]]
+id = "pane-to-terminal"
+location = "menu.pane"
+parent = "pane-agent"
+command = "to-terminal"
+
+[[contributes.menus]]
+id = "pane-new-conversation"
+location = "menu.pane"
+parent = "pane-agent"
+command = "new-conversation"
+
+[[contributes.menus]]
+id = "pane-restart-agent"
+location = "menu.pane"
+parent = "pane-agent"
+command = "restart-agent"
+
+[[contributes.menus]]
+id = "pane-agent-settings"
+location = "menu.pane"
+parent = "pane-agent"
+command = "settings"
 
 # An agent's conversation, drawn for reading.
 [[contributes.pane-views]]
@@ -179,7 +259,7 @@ default = "ui"
 label = "Open agents as"
 help = "What a new agent session is shown as, unless a profile or the workspace says otherwise."
 control = "segmented"
-choices = [{ value = "ui", label = "Chat" }, { value = "terminal", label = "Terminal" }]
+choices = [{ value = "ui", label = "UI" }, { value = "terminal", label = "Terminal" }]
 group = "sessions"
 
 [[contributes.settings]]

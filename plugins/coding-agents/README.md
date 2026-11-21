@@ -8,7 +8,7 @@ each in a pane that shows it one of two ways:
   changes to files as diffs, Mermaid diagrams as drawings, notebooks as their cells, each tool the
   agent used as a card, and its questions as buttons.
 
-A switch in the pane's header goes from one to the other, in place. Where the agent can go on with
+A **Terminal | UI** switch in the pane's header goes from one to the other, in place. Where the agent can go on with
 a conversation by its id, the conversation goes with it.
 
 The plugin ships no agent and talks to no server. It runs the programs you have installed, in the
@@ -53,8 +53,10 @@ agent's sign-in.
   full the context is are shown when the agent says them.
 - When the agent asks before it changes or runs something, the question shows what it would do,
   and the number keys answer it.
-- **Terminal / Chat** in the chat's header, and **Chat** in the header of a terminal that runs an
-  agent, switch the pane. Switching ends the program on the side that is left. The conversation
+- **Terminal | UI** in the header of an agent's pane, with the pane's own buttons, shows which
+  form the agent is in and switches to the other. On a chat the gear beside it opens the
+  settings, and the pane's menu has the rest under **Agent**: a new conversation, starting the
+  agent again.
   is carried over where the agent can list or load its sessions (chat) and resume one by id
   (terminal); otherwise the other side starts a new one and says so.
 

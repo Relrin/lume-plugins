@@ -1,7 +1,8 @@
 /**
- * An agent's conversation in a pane: a strip that names the agent and switches it to
- * its own terminal, the conversation, and the message box. Where no agent is chosen
- * yet, or the chosen one cannot run, the choice is offered in the conversation's place.
+ * An agent's conversation in a pane: the conversation and the message box. The switch to
+ * the agent's own terminal and the settings are in the pane's header, with the pane's own
+ * buttons, where the plugin's code puts them. Where no agent is chosen yet, or the chosen
+ * one cannot run, the choice is offered in the conversation's place.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -11,90 +12,6 @@ import { cx, Icon } from "../common.tsx";
 import { Composer } from "./Composer.tsx";
 import { type Chat as ChatModel, type ChatActions, short, useChat } from "./store.ts";
 import { type BlockTools, Transcript } from "./Transcript.tsx";
-
-function Strip({ meta, actions }: { meta: Meta; actions: ChatActions }) {
-  const [menu, setMenu] = useState(false);
-  const canTerminal = meta.agent?.canTerminal === true;
-  return (
-    <div className="ca-strip">
-      <span className="ca-agent">{meta.agent?.label ?? "Agent"}</span>
-      {meta.title ? <span className="ca-title ca-muted">{meta.title}</span> : null}
-      <span className="ca-grow" />
-      <div className="ca-seg ca-skin" role="group" aria-label="Show the agent as">
-        <button
-          type="button"
-          aria-pressed={false}
-          disabled={!canTerminal || meta.phase === "working"}
-          onClick={actions.toTerminal}
-          title={
-            meta.phase === "working"
-              ? "Stop the agent, or wait for it, before switching"
-              : "Show this agent as its own terminal program, going on with this conversation where it can"
-          }
-        >
-          Terminal
-        </button>
-        <button type="button" aria-pressed={true}>
-          Chat
-        </button>
-      </div>
-      <div className="ca-menu-anchor">
-        <button type="button" className="ca-ibtn" aria-label="More" aria-expanded={menu} onClick={() => setMenu(!menu)}>
-          <Icon name="gear" size={14} />
-        </button>
-        {menu ? (
-          <div className="ca-pop ca-drop" role="menu" onMouseLeave={() => setMenu(false)}>
-            <button
-              type="button"
-              className="ca-mi"
-              role="menuitem"
-              disabled={meta.phase === "working" || !meta.agent}
-              onClick={() => {
-                setMenu(false);
-                actions.restart(true);
-              }}
-            >
-              <span className="ca-mic">
-                <Icon name="plus" />
-              </span>
-              New conversation
-            </button>
-            <button
-              type="button"
-              className="ca-mi"
-              role="menuitem"
-              disabled={!meta.agent}
-              onClick={() => {
-                setMenu(false);
-                actions.restart(false);
-              }}
-            >
-              <span className="ca-mic">
-                <Icon name="refresh" />
-              </span>
-              Start the agent again
-            </button>
-            <hr className="ca-hr" />
-            <button
-              type="button"
-              className="ca-mi"
-              role="menuitem"
-              onClick={() => {
-                setMenu(false);
-                actions.settings();
-              }}
-            >
-              <span className="ca-mic">
-                <Icon name="gear" />
-              </span>
-              Agents, profiles and defaults
-            </button>
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
 
 /** The agents and profiles a conversation can be started with. */
 function Choose({ choices, meta, actions }: { choices: Choices; meta: Meta; actions: ChatActions }) {
@@ -212,7 +129,6 @@ function Loaded({ chat, actions, copied, toast, draft, setDraft }: { chat: ChatM
   const choosing = meta.phase === "choose" || (meta.phase === "stopped" && meta.problem !== undefined);
   return (
     <div className="ca">
-      <Strip meta={meta} actions={actions} />
       {choosing && chat.blocks.length === 0 ? (
         <div className="ca-scroll-wrap">
           <div className="ca-scroll">
