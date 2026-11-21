@@ -1,18 +1,36 @@
 {
   "name": "@lume-addons/coding-agents",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Finds the coding agents running in Lume's terminals and lets other plugins send them text, with your say each time",
+  "description": "Your coding agents in Lume, as terminals or as chats with Markdown, diffs, diagrams and approvals",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "build": "vite build",
-    "typecheck": "tsc --noEmit",
-    "package": "vite build && tar -czf coding-agents.tar.gz plugin.toml dist README.md"
+    "build": "vite build && vite build --config vite.view.config.ts --mode chat && vite build --config vite.view.config.ts --mode settings",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.view.json",
+    "package": "pnpm run build && tar -czf coding-agents.tar.gz plugin.toml dist ui icons README.md NOTICE",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pierre/diffs": "1.6.4",
+    "@prose-ui/style": "2.0.8",
+    "beautiful-mermaid": "1.1.3",
+    "dompurify": "3.4.18",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
+    "remend": "1.5.0",
+    "shiki": "4.6.0"
   },
   "devDependencies": {
     "@lume/plugin-api": "file:../../vendor/lume-plugin-api-1.0.0.tgz",
+    "@lume/plugin-kit": "file:../../vendor/lume-plugin-kit-1.0.0.tgz",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
     "typescript": "6.0.3",
-    "vite": "8.3.8"
+    "vite": "8.3.8",
+    "vitest": "5.1.0"
   }
 }

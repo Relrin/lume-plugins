@@ -7,7 +7,7 @@ Plugins for the [Lume](https://github.com/Relrin/lume) terminal, one folder each
 |---|---|
 | [`plugins/metrics`](plugins/metrics) | Meters for the processor, memory, graphics card and network in the status bar or the top bar |
 | [`plugins/git-review`](plugins/git-review) | Review, stage and commit changes: diffs with accept and reject, notes for your agents, history, stashes |
-| [`plugins/coding-agents`](plugins/coding-agents) | Finds the coding agents in your terminals and lets other plugins send them text, with your say each time |
+| [`plugins/coding-agents`](plugins/coding-agents) | Your coding agents as terminals or as chats (Markdown, diffs, diagrams, approvals) with a switch between the two; also lets other plugins send an agent text, with your say each time |
 
 ## Working on a plugin
 

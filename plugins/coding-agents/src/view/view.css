@@ -1,0 +1,159 @@
+/* What both pages share: the page itself, and the small controls. Every colour is one
+   of the window's own, so the views follow its theme. */
+
+:root {
+  --ca-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --ca-mono: var(--lume-font-family), var(--lume-font-fallback), ui-monospace, monospace;
+  --ca-code-bg: color-mix(in srgb, var(--lume-color-surface) 86%, #000);
+  --ca-raise: color-mix(in srgb, var(--lume-color-surface) 92%, var(--lume-color-text));
+  --ca-line: var(--lume-color-border);
+  --ca-line-soft: color-mix(in srgb, var(--lume-color-border) 60%, transparent);
+  --ca-hover: color-mix(in srgb, var(--lume-color-text) 7%, transparent);
+  --ca-good: var(--lume-color-status-success);
+  --ca-bad: var(--lume-color-status-danger);
+  --ca-warn: var(--lume-color-status-warning);
+}
+
+:root[data-scheme="light"] {
+  --ca-code-bg: color-mix(in srgb, var(--lume-color-surface) 96%, #000);
+  --ca-raise: color-mix(in srgb, var(--lume-color-surface) 97%, #000);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--lume-color-surface);
+  color: var(--lume-color-text);
+  font-family: var(--lume-font-ui-family), system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow: hidden;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--lume-color-accent) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.ca-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.ca-grow {
+  flex: 1;
+}
+
+.ca-flex {
+  display: flex;
+}
+
+.ca-muted {
+  color: var(--lume-color-text-muted);
+}
+
+.ca-mono {
+  font: 12px var(--ca-mono);
+}
+
+.ca-kbd {
+  font: 11px var(--ca-mono);
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--ca-line);
+}
+
+.ca-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--lume-radius-control, 7px);
+  background: var(--ca-raise);
+  box-shadow: inset 0 0 0 1px var(--ca-line);
+  font-size: 12.5px;
+  white-space: nowrap;
+  transition: transform 140ms var(--ca-ease);
+}
+
+.ca-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.ca-btn.primary {
+  background: var(--lume-color-accent);
+  color: var(--lume-color-accent-text);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+.ca-btn.danger {
+  color: var(--ca-bad);
+}
+
+.ca-seg {
+  display: flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--ca-code-bg);
+  box-shadow: inset 0 0 0 1px var(--ca-line-soft);
+  flex-shrink: 0;
+}
+
+.ca-seg button {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--lume-color-text-muted);
+  transition: color 120ms ease;
+}
+
+.ca-seg button[aria-pressed="true"] {
+  background: var(--ca-raise);
+  color: var(--lume-color-text);
+  box-shadow: inset 0 0 0 1px var(--ca-line);
+}
+
+.ca-failed {
+  padding: 24px;
+  color: var(--lume-color-text-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ca-btn:hover:not(:disabled):not(.primary) {
+    background: color-mix(in srgb, var(--ca-raise) 85%, var(--lume-color-text));
+  }
+  .ca-seg button:hover:not([aria-pressed="true"]):not(:disabled) {
+    color: var(--lume-color-text);
+  }
+}

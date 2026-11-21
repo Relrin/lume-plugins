@@ -1,0 +1,504 @@
+/**
+ * A conversation as it is shown, built from what an agent says. It keeps the blocks
+ * and what the agent offers (modes, models, commands), and writes down each change as
+ * an op for the views, which apply the same ops to their own copy.
+ *
+ * Nothing here calls anything: it is given what happened and when.
+ */
+
+import type {
+  Attachment,
+  Block,
+  Mode,
+  Model,
+  Op,
+  PermOption,
+  SlashCommand,
+  ToolKind,
+  ToolPart,
+  ToolStatus,
+  Usage,
+} from "../shared.ts";
+import {
+  type ConfigOption,
+  type ContentBlock,
+  type PermissionRequest,
+  type SessionSetup,
+  type SessionUpdate,
+  type ToolCallContent,
+  type ToolCallFields,
+  valuesOf,
+} from "./acp.ts";
+
+const KINDS: readonly ToolKind[] = [
+  "read",
+  "edit",
+  "delete",
+  "move",
+  "search",
+  "execute",
+  "think",
+  "fetch",
+  "switch_mode",
+  "other",
+];
+
+/** The most of one tool's text that is kept; the rest is cut, and said to be. */
+const PART_MAX = 200_000;
+/** The most of what a tool was given that is kept to show. */
+const INPUT_MAX = 4_000;
+
+function kindOf(kind: string | null | undefined): ToolKind {
+  return KINDS.includes(kind as ToolKind) ? (kind as ToolKind) : "other";
+}
+
+function statusOf(status: ToolCallFields["status"]): ToolStatus {
+  if (status === "in_progress") return "run";
+  if (status === "completed") return "ok";
+  if (status === "failed") return "fail";
+  return "pending";
+}
+
+function cut(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}\n… ${text.length - max} more characters not shown` : text;
+}
+
+/** What a content block says, as Markdown. */
+export function textOf(content: ContentBlock | null | undefined): string {
+  if (!content || typeof content !== "object") return "";
+  switch (content.type) {
+    case "text":
+      return typeof content.text === "string" ? content.text : "";
+    case "resource_link":
+      return `[${content.title ?? content.name ?? content.uri}](${content.uri})`;
+    case "resource":
+      return typeof content.resource?.text === "string" ? content.resource.text : (content.resource?.uri ?? "");
+    case "image":
+      return "*(an image)*";
+    case "audio":
+      return "*(a recording)*";
+    default:
+      return "";
+  }
+}
+
+function partsOf(content: ToolCallContent[] | null | undefined): ToolPart[] {
+  const parts: ToolPart[] = [];
+  for (const piece of content ?? []) {
+    if (!piece || typeof piece !== "object") continue;
+    if (piece.type === "diff" && typeof piece.path === "string" && typeof piece.newText === "string") {
+      parts.push({
+        p: "diff",
+        path: piece.path,
+        oldText: typeof piece.oldText === "string" ? cut(piece.oldText, PART_MAX) : null,
+        newText: cut(piece.newText, PART_MAX),
+      });
+    } else if (piece.type === "terminal" && typeof piece.terminalId === "string") {
+      parts.push({ p: "terminal", id: piece.terminalId });
+    } else if (piece.type === "content" && piece.content) {
+      const inner = piece.content;
+      if (inner.type === "image" && typeof inner.data === "string") {
+        parts.push({ p: "image", data: inner.data, mime: inner.mimeType });
+      } else {
+        const text = textOf(inner);
+        if (text !== "") parts.push({ p: "text", text: cut(text, PART_MAX) });
+      }
+    }
+  }
+  return parts;
+}
+
+function inputOf(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === "string") return cut(raw, INPUT_MAX);
+  try {
+    const text = JSON.stringify(raw, null, 2);
+    return text === "{}" ? undefined : cut(text, INPUT_MAX);
+  } catch {
+    return undefined;
+  }
+}
+
+function locationsOf(locations: ToolCallFields["locations"]): { path: string; line?: number }[] {
+  return (locations ?? [])
+    .filter((place) => place && typeof place.path === "string")
+    .map((place) => (typeof place.line === "number" ? { path: place.path, line: place.line } : { path: place.path }));
+}
+
+/** What an agent offers and has chosen, which the composer shows. */
+export interface Offer {
+  modes: Mode[];
+  mode?: string;
+  models: Model[];
+  model?: string;
+  efforts: Mode[];
+  effort?: string;
+  commands: SlashCommand[];
+  usage?: Usage;
+  title?: string;
+}
+
+/** Which of the protocol's two ways a choice is set by. */
+export interface Sources {
+  /** The id of the agent's own option for it, where it offers the choice as one. */
+  mode?: string;
+  model?: string;
+  effort?: string;
+}
+
+export class Conversation {
+  blocks: Block[] = [];
+  offer: Offer = { modes: [], models: [], efforts: [], commands: [] };
+  sources: Sources = {};
+  /** Whether what the agent offers changed since it was last asked. */
+  offerChanged = false;
+
+  private ops: Op[] = [];
+  private serial = 0;
+  /** The block still being written, of each kind that is written in pieces. */
+  private writing: { id: string; t: "text" | "think" | "user"; since: number } | null = null;
+  private started = new Map<string, number>();
+
+  constructor(blocks: readonly Block[] = []) {
+    this.blocks = blocks.map((block) => settled(block));
+    for (const block of this.blocks) {
+      const number = Number(/^b(\d+)$/.exec(block.id)?.[1] ?? 0);
+      if (number > this.serial) this.serial = number;
+    }
+  }
+
+  /** The changes since the last time this was asked, with runs of text joined. */
+  drain(): Op[] {
+    const out: Op[] = [];
+    for (const op of this.ops) {
+      const last = out[out.length - 1];
+      if (op.o === "append" && last?.o === "append" && last.id === op.id) {
+        out[out.length - 1] = { o: "append", id: op.id, text: last.text + op.text };
+      } else {
+        out.push(op);
+      }
+    }
+    this.ops = [];
+    return out;
+  }
+
+  get pending(): boolean {
+    return this.ops.length > 0;
+  }
+
+  /** Forgets everything shown, as when the agent gives the conversation again. */
+  reset(): void {
+    this.blocks = [];
+    this.writing = null;
+    this.started.clear();
+    this.ops.push({ o: "reset" });
+  }
+
+  user(text: string, atts: readonly Attachment[] | undefined, now: number): void {
+    this.finish(now);
+    this.put({ id: this.id(), t: "user", text, ...(atts && atts.length > 0 ? { atts } : {}) });
+  }
+
+  note(text: string, tone: "info" | "warn" | "error" = "info", now = 0): void {
+    this.finish(now);
+    this.put({ id: this.id(), t: "note", text, tone });
+  }
+
+  /** What the agent offers when a session opens. */
+  setup(setup: SessionSetup): void {
+    if (setup.modes && Array.isArray(setup.modes.availableModes)) {
+      this.offer.modes = setup.modes.availableModes.map((mode) => ({
+        id: mode.id,
+        name: mode.name,
+        ...(mode.description ? { description: mode.description } : {}),
+      }));
+      this.offer.mode = setup.modes.currentModeId;
+      delete this.sources.mode;
+    }
+    if (setup.models && Array.isArray(setup.models.availableModels)) {
+      this.offer.models = setup.models.availableModels.map((model) => ({
+        id: model.modelId,
+        name: model.name,
+        ...(model.description ? { description: model.description } : {}),
+      }));
+      this.offer.model = setup.models.currentModelId;
+      delete this.sources.model;
+    }
+    if (Array.isArray(setup.configOptions)) this.config(setup.configOptions);
+    this.offerChanged = true;
+  }
+
+  /** The agent's own options: the ones for the mode, the model and the effort are shown. */
+  config(options: readonly ConfigOption[]): void {
+    for (const option of options) {
+      if (option.type !== "select" || typeof option.currentValue !== "string") continue;
+      const values = valuesOf(option).map((value) => ({
+        id: value.value,
+        name: value.name,
+        ...(value.description ? { description: value.description } : {}),
+      }));
+      if (option.category === "mode") {
+        this.offer.modes = values;
+        this.offer.mode = option.currentValue;
+        this.sources.mode = option.id;
+      } else if (option.category === "model") {
+        this.offer.models = values;
+        this.offer.model = option.currentValue;
+        this.sources.model = option.id;
+      } else if (option.category === "thought_level") {
+        this.offer.efforts = values;
+        this.offer.effort = option.currentValue;
+        this.sources.effort = option.id;
+      }
+    }
+    this.offerChanged = true;
+  }
+
+  /** Takes one thing the agent said. */
+  apply(update: SessionUpdate, now: number): void {
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk":
+        this.write("text", textOf((update as { content: ContentBlock }).content), now);
+        return;
+      case "agent_thought_chunk":
+        this.write("think", textOf((update as { content: ContentBlock }).content), now);
+        return;
+      case "user_message_chunk":
+        this.write("user", textOf((update as { content: ContentBlock }).content), now);
+        return;
+      case "tool_call":
+      case "tool_call_update":
+        this.tool(update as ToolCallFields, now);
+        return;
+      case "plan": {
+        const entries = ((update as { entries?: unknown }).entries as
+          | { content: string; priority?: string; status: "pending" | "in_progress" | "completed" }[]
+          | undefined) ?? [];
+        this.finish(now);
+        const block: Block = {
+          id: "plan",
+          t: "plan",
+          entries: entries
+            .filter((entry) => entry && typeof entry.content === "string")
+            .map((entry) => ({
+              content: entry.content,
+              status: entry.status,
+              ...(entry.priority ? { priority: entry.priority } : {}),
+            })),
+        };
+        // One plan is shown, where it first appeared, and kept up to date.
+        this.put(block);
+        return;
+      }
+      case "available_commands_update": {
+        const commands = (update as { availableCommands?: unknown }).availableCommands;
+        this.offer.commands = (Array.isArray(commands) ? commands : [])
+          .filter((command) => command && typeof command.name === "string")
+          .map((command: { name: string; description?: string; input?: { hint?: string } | null }) => ({
+            name: command.name,
+            ...(command.description ? { description: command.description } : {}),
+            ...(command.input?.hint ? { hint: command.input.hint } : {}),
+          }));
+        this.offerChanged = true;
+        return;
+      }
+      case "current_mode_update": {
+        const mode = (update as { currentModeId?: unknown }).currentModeId;
+        if (typeof mode === "string") {
+          this.offer.mode = mode;
+          this.offerChanged = true;
+        }
+        return;
+      }
+      case "config_option_update": {
+        const options = (update as { configOptions?: unknown }).configOptions;
+        if (Array.isArray(options)) this.config(options as ConfigOption[]);
+        return;
+      }
+      case "session_info_update": {
+        const title = (update as { title?: unknown }).title;
+        if (typeof title === "string" && title.trim() !== "") {
+          this.offer.title = title;
+          this.offerChanged = true;
+        }
+        return;
+      }
+      case "usage_update": {
+        const told = update as { used?: unknown; size?: unknown; cost?: { amount?: unknown; currency?: unknown } };
+        const usage: { used?: number; size?: number; cost?: string } = {};
+        if (typeof told.used === "number") usage.used = told.used;
+        if (typeof told.size === "number") usage.size = told.size;
+        if (typeof told.cost?.amount === "number") {
+          usage.cost = `${told.cost.amount.toFixed(2)} ${typeof told.cost.currency === "string" ? told.cost.currency : ""}`.trim();
+        }
+        this.offer.usage = usage;
+        this.offerChanged = true;
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /** A question of the agent's about a tool, as a block the user answers. */
+  permission(request: PermissionRequest, now: number): string {
+    this.finish(now);
+    const call = request.toolCall ?? { toolCallId: "" };
+    const known = this.find(`t:${call.toolCallId}`);
+    const tool = known?.t === "tool" ? known : null;
+    const parts = call.content ? partsOf(call.content) : (tool?.parts ?? []);
+    const options: PermOption[] = (request.options ?? [])
+      .filter((option) => option && typeof option.optionId === "string")
+      .map((option) => ({ id: option.optionId, name: option.name ?? option.optionId, kind: option.kind ?? "" }));
+    const id = this.id();
+    this.put({
+      id,
+      t: "perm",
+      title: call.title ?? tool?.title ?? "The agent asks to go on",
+      kind: kindOf(call.kind ?? tool?.kind),
+      parts,
+      locations: call.locations ? locationsOf(call.locations) : (tool?.locations ?? []),
+      options,
+    });
+    return id;
+  }
+
+  /** How a question was answered: with an option, or by the turn being stopped. */
+  resolve(id: string, chosen: string | null): void {
+    const block = this.find(id);
+    if (block?.t !== "perm" || block.chosen !== undefined || block.cancelled) return;
+    this.put(chosen === null ? { ...block, cancelled: true } : { ...block, chosen });
+  }
+
+  /** The questions nobody has answered yet. */
+  open(): string[] {
+    return this.blocks
+      .filter((block) => block.t === "perm" && block.chosen === undefined && !block.cancelled)
+      .map((block) => block.id);
+  }
+
+  /** The turn is over: nothing is being written any more, and nothing still runs. */
+  endTurn(now: number, stopped: boolean): void {
+    this.finish(now);
+    for (const block of this.blocks) {
+      if (block.t === "tool" && (block.status === "run" || block.status === "pending")) {
+        const since = this.started.get(block.id);
+        this.put({
+          ...block,
+          status: stopped ? "fail" : "ok",
+          ...(since !== undefined ? { ms: Math.max(0, now - since) } : {}),
+        });
+      }
+    }
+    for (const id of this.open()) this.resolve(id, null);
+    this.started.clear();
+  }
+
+  private id(): string {
+    this.serial += 1;
+    return `b${this.serial}`;
+  }
+
+  private find(id: string): Block | undefined {
+    return this.blocks.find((block) => block.id === id);
+  }
+
+  private put(block: Block): void {
+    const at = this.blocks.findIndex((one) => one.id === block.id);
+    if (at >= 0) this.blocks[at] = block;
+    else this.blocks.push(block);
+    this.ops.push({ o: "block", block });
+  }
+
+  /** Ends the block that is being written, if one is. */
+  private finish(now: number): void {
+    const writing = this.writing;
+    if (!writing) return;
+    this.writing = null;
+    const block = this.find(writing.id);
+    if (!block) return;
+    if (block.t === "text") this.put({ id: block.id, t: "text", md: block.md });
+    else if (block.t === "think") {
+      this.put({ id: block.id, t: "think", text: block.text, ms: Math.max(0, now - writing.since) });
+    }
+  }
+
+  private write(t: "text" | "think" | "user", text: string, now: number): void {
+    if (text === "") return;
+    if (this.writing?.t === t) {
+      const id = this.writing.id;
+      const at = this.blocks.findIndex((block) => block.id === id);
+      const block = this.blocks[at];
+      if (block?.t === "text") this.blocks[at] = { ...block, md: block.md + text };
+      else if (block?.t === "think") this.blocks[at] = { ...block, text: block.text + text };
+      else if (block?.t === "user") this.blocks[at] = { ...block, text: block.text + text };
+      this.ops.push({ o: "append", id, text });
+      return;
+    }
+    this.finish(now);
+    const id = this.id();
+    this.writing = { id, t, since: now };
+    if (t === "text") this.put({ id, t, md: text, streaming: true });
+    else if (t === "think") this.put({ id, t, text, streaming: true });
+    else this.put({ id, t, text });
+  }
+
+  private tool(fields: ToolCallFields, now: number): void {
+    if (typeof fields.toolCallId !== "string" || fields.toolCallId === "") return;
+    const id = `t:${fields.toolCallId}`;
+    const before = this.find(id);
+    const known = before?.t === "tool" ? before : null;
+    if (!known) this.finish(now);
+    const status = fields.status ? statusOf(fields.status) : (known?.status ?? "pending");
+    if (!this.started.has(id)) this.started.set(id, now);
+    const done = status === "ok" || status === "fail";
+    const since = this.started.get(id);
+    const input = fields.rawInput !== undefined ? inputOf(fields.rawInput) : known?.input;
+    const ms = done && since !== undefined ? Math.max(0, now - since) : known?.ms;
+    this.put({
+      id,
+      t: "tool",
+      title: (typeof fields.title === "string" && fields.title !== "" ? fields.title : known?.title) ?? "Tool",
+      kind: fields.kind ? kindOf(fields.kind) : (known?.kind ?? "other"),
+      status,
+      locations: fields.locations ? locationsOf(fields.locations) : (known?.locations ?? []),
+      parts: fields.content ? partsOf(fields.content) : (known?.parts ?? []),
+      ...(ms !== undefined ? { ms } : {}),
+      ...(input !== undefined ? { input } : {}),
+    });
+    if (done) this.started.delete(id);
+  }
+}
+
+/** A block as it is once nothing is happening any more: kept, or read back. */
+export function settled(block: Block): Block {
+  if (block.t === "text" && block.streaming) return { id: block.id, t: "text", md: block.md };
+  if (block.t === "think" && block.streaming) {
+    return { id: block.id, t: "think", text: block.text, ...(block.ms !== undefined ? { ms: block.ms } : {}) };
+  }
+  if (block.t === "tool" && (block.status === "run" || block.status === "pending")) return { ...block, status: "fail" };
+  if (block.t === "perm" && block.chosen === undefined && !block.cancelled) return { ...block, cancelled: true };
+  return block;
+}
+
+/** Applies a change to a copy of a conversation's blocks, as a view does. */
+export function applyOp(blocks: readonly Block[], op: Op): readonly Block[] {
+  if (op.o === "reset") return [];
+  if (op.o === "block") {
+    const at = blocks.findIndex((block) => block.id === op.block.id);
+    if (at < 0) return [...blocks, op.block];
+    const next = blocks.slice();
+    next[at] = op.block;
+    return next;
+  }
+  if (op.o === "append") {
+    const at = blocks.findIndex((block) => block.id === op.id);
+    const block = blocks[at];
+    if (!block) return blocks;
+    const next = blocks.slice();
+    if (block.t === "text") next[at] = { ...block, md: block.md + op.text };
+    else if (block.t === "think" || block.t === "user") next[at] = { ...block, text: block.text + op.text };
+    return next;
+  }
+  return blocks;
+}

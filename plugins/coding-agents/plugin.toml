@@ -1,22 +1,87 @@
-# Coding agents: knows which of the terminals run a coding agent, and types text into
-# one when another plugin asks, such as a review from Git review. It shows nothing
-# itself. Every send is shown to you first, word for word, and goes only if you agree.
+# Coding agents: the agents you already have (Claude Code, Codex, Pi, Gemini CLI and
+# others), each in a pane of its own that shows it one of two ways. As a terminal, it is
+# the agent's own program, untouched. As a chat, the same agent's work is drawn for
+# reading: Markdown, code with colours, diffs, diagrams, notebooks, and its questions as
+# buttons. A switch in the pane's header goes from one to the other.
+#
+# The plugin runs the agents' programs and nothing else. It talks to no server; what
+# an agent sends anywhere is the agent's own doing, as it is in a terminal. It also
+# still does what it did before: tells other plugins which terminals run an agent, and
+# types text into one when they ask, with your say each time.
 schema = 1
 id = "addons.coding-agents"
 name = "Coding agents"
-version = "1.0.0"
-description = "Finds the coding agents in your terminals and lets other plugins send them text, with your say each time."
+version = "1.1.0"
+description = "Your coding agents as terminals or as chats: Markdown, diffs, diagrams and approvals, with a switch between the two."
+icon = "icons/agents.svg"
 license = "Apache-2.0"
 repository = "https://github.com/Relrin/lume-addons"
 api = "1"
 main = "dist/host.js"
-activation = ["onService:list", "onService:send", "onService:outcome", "onSessionEvent:foreground"]
+activation = [
+  "onView:chat",
+  "onView:settings",
+  "onCommand:new-chat",
+  "onCommand:new-chat-with",
+  "onCommand:toggle",
+  "onCommand:to-ui",
+  "onCommand:to-terminal",
+  "onCommand:settings",
+  "onService:list",
+  "onService:send",
+  "onService:outcome",
+  "onSessionEvent:foreground",
+]
 
 [permissions]
-# Which terminals there are and what runs in each.
+# Which terminals there are, what runs in each and in which folder.
 "workspace.read" = true
-# Typing into a terminal, asked about before each use with the text shown.
+# Typing into a terminal for another plugin, asked about before each use with the text
+# shown.
 "panes.write" = { prompt = "each" }
+# Putting a chat where a terminal was and the other way round, and opening chats.
+"layout.write" = true
+# Opening a terminal that runs an agent's own program.
+"sessions.spawn" = true
+# The copy buttons of a chat.
+"clipboard.write" = true
+# The agents' programs, and the small programs that speak for some of them. On Windows
+# a program installed with npm is a batch file, which `cmd` runs.
+"process.run" = [
+  "claude",
+  "claude-agent-acp",
+  "claude-code-acp",
+  "codex",
+  "codex-acp",
+  "pi",
+  "pi-acp",
+  "gemini",
+  "opencode",
+  "agy",
+  "copilot",
+  "cursor-agent",
+  "goose",
+  "qwen",
+  "cmd",
+]
+# The names of the workspace's files, to mention one in a message, and the plugin's
+# own folder, where conversations are kept.
+"fs.read" = ["${workspace}/**", "${plugin-data}/**"]
+"fs.write" = ["${plugin-data}/**"]
+
+[permissions.optional]
+# The program of an agent you add yourself, asked for when you add it.
+"process.run" = true
+
+[[contributes.images]]
+id = "agents"
+file = "icons/agents.svg"
+tint = true
+
+[[contributes.images]]
+id = "chat"
+file = "icons/chat.svg"
+tint = true
 
 [[contributes.services]]
 name = "list"
@@ -30,9 +95,114 @@ description = "Asks the user to let text be typed into an agent's pane, and give
 name = "outcome"
 description = "How a send stands, by its ticket: waiting for the user, sent, declined or failed."
 
+[[contributes.commands]]
+id = "new-chat"
+title = "New Agent Session"
+category = "Agents"
+
+[[contributes.commands]]
+id = "new-chat-with"
+title = "New Agent Session With…"
+category = "Agents"
+
+[[contributes.commands]]
+id = "toggle"
+title = "Switch Between Terminal and Chat"
+category = "Agents"
+
+[[contributes.commands]]
+id = "to-ui"
+title = "Show This Agent as a Chat"
+category = "Agents"
+
+[[contributes.commands]]
+id = "to-terminal"
+title = "Show This Agent as a Terminal"
+category = "Agents"
+
+[[contributes.commands]]
+id = "settings"
+title = "Agents, Profiles and Defaults"
+category = "Agents"
+
+# A new session with the default agent, from the top bar.
+[[contributes.status]]
+id = "new"
+slot = "topbar.right"
+kind = "icon"
+icon = "agents"
+label = "Agents"
+tooltip = "New agent session"
+command = "new-chat"
+
+# In the header of a terminal that runs an agent: shows the agent as a chat instead.
+[[contributes.status]]
+id = "to-ui"
+slot = "pane.header"
+kind = "text"
+icon = "chat"
+label = "Chat"
+tooltip = "Show this agent as a chat"
+command = "to-ui"
+
+[[contributes.menus]]
+id = "pane-to-ui"
+location = "menu.pane"
+command = "to-ui"
+
+# An agent's conversation, drawn for reading.
+[[contributes.pane-views]]
+id = "chat"
+title = "Agent"
+icon = "agents"
+entry = "ui/chat.html"
+
+# The agents on this machine, the profiles and the defaults.
+[[contributes.pane-views]]
+id = "settings"
+title = "Agents"
+icon = "agents"
+entry = "ui/settings.html"
+
+[[contributes.setting-groups]]
+id = "sessions"
+title = "New sessions"
+
+[[contributes.setting-groups]]
+id = "chat"
+title = "Chat"
+
+[[contributes.settings]]
+key = "default-view"
+type = "string"
+default = "ui"
+label = "Open agents as"
+help = "What a new agent session is shown as, unless a profile or the workspace says otherwise."
+control = "segmented"
+choices = [{ value = "ui", label = "Chat" }, { value = "terminal", label = "Terminal" }]
+group = "sessions"
+
+[[contributes.settings]]
+key = "diff-layout"
+type = "string"
+default = "unified"
+label = "Diffs"
+help = "How an agent's changes to a file are laid out."
+control = "segmented"
+choices = [{ value = "unified", label = "Unified" }, { value = "split", label = "Split" }]
+group = "chat"
+
+[[contributes.settings]]
+key = "show-thinking"
+type = "boolean"
+default = false
+label = "Show thinking opened"
+help = "An agent's thinking is folded away unless this is on."
+group = "chat"
+
 [[contributes.settings]]
 key = "programs"
 type = "string"
-default = "claude, codex, gemini, opencode, aider, qwen, amp, goose, cursor-agent, copilot"
+default = "claude, codex, pi, gemini, opencode, agy, aider, qwen, amp, goose, cursor-agent, copilot"
 label = "Agent programs"
-help = "The programs that count as coding agents, by name, separated by commas."
+help = "The programs that count as coding agents in a terminal, by name, separated by commas. Agents added in the plugin's own settings count too."

@@ -1,0 +1,60 @@
+Coding agents for Lume
+Licensed under the Apache License, Version 2.0 (see LICENSE at the top of the repository).
+
+icons/agents.svg and icons/chat.svg are drawn after Lucide's "sparkles" and
+"message-square" (ISC License, https://lucide.dev).
+
+dist/chat.js and dist/chat.css bundle these works, each under its own licence:
+
+  @pierre/diffs 1.6.4, @pierre/theme 2.0.0, @pierre/theming 1.0.2, @pierre/highlights 0.4.0
+    Copyright The Pierre Computer Company. Apache License 2.0.
+    https://diffs.com
+
+  shiki 4.6.0, with the grammars of the languages listed in src/view/langs.ts
+    Copyright Pine Wu, Anthony Fu and contributors. MIT License.
+    https://shiki.style
+    The grammars are the work of their own authors, under the licences shiki lists for each.
+
+  react 19.3.1, react-dom 19.3.1
+    Copyright Meta Platforms, Inc. and affiliates. MIT License.
+
+  react-markdown 10.1.0
+    Copyright Espen Hovlandsdal. MIT License.
+
+  remark-gfm 4.0.1, unified 11.0.5, remark-parse 11.0.0, remark-rehype 11.1.2, micromark 4.0.3,
+  mdast-util-from-markdown 2.1.0, hast-util-to-jsx-runtime 2.3.7, hast-util-to-html 9.0.5 and the
+  packages they use
+    Copyright Titus Wormer and contributors. MIT License.
+
+  remend 1.5.0
+    Copyright Vercel, Inc. Apache License 2.0.
+
+  @prose-ui/style 2.0.8 (the stylesheet prose-ui.css)
+    Copyright Valdemaras Repsys and contributors. MIT License.
+    https://prose-ui.com
+
+  beautiful-mermaid 1.1.3
+    Copyright Craft Docs. MIT License.
+
+  elkjs 0.11.1 (used by beautiful-mermaid to lay diagrams out)
+    Copyright Kiel University and others. Eclipse Public License 2.0.
+    Bundled as published, unchanged. Its source: https://github.com/kieler/elkjs
+
+  entities 7.0.1
+    Copyright Felix Böhm. BSD 2-Clause License.
+
+  dompurify 3.4.18
+    Copyright Cure53 and other contributors. Apache License 2.0 (offered under MPL 2.0 or
+    Apache 2.0; used here under Apache 2.0).
+
+  diff 9.0.0
+    Copyright Kevin Decker and contributors. BSD 3-Clause License.
+
+  lru_map 0.4.1
+    Copyright Rasmus Andersson. MIT License.
+
+dist/settings.js bundles react and react-dom, as above.
+
+"Claude Code", "Codex", "Gemini", "GitHub Copilot", "Cursor" and the other agents' names are
+their owners'. This plugin runs those programs where you have installed them; it ships none of
+them and is not affiliated with their makers.

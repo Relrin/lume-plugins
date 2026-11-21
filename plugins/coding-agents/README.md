@@ -1,17 +1,105 @@
 # Coding agents
 
-Knows which of Lume's terminals run a coding agent (Claude Code, Codex, Gemini CLI, OpenCode,
-Aider and others), and types text into one when another plugin asks. Git review uses it to send a
-review to the agent that made the changes.
+Your coding agents (Claude Code, Codex, Pi, Gemini CLI, OpenCode, Antigravity and others) in Lume,
+each in a pane that shows it one of two ways:
 
-It shows nothing of its own.
+- **Terminal.** The agent's own program, in a real terminal, exactly as it is anywhere else.
+- **Chat.** The same agent's work drawn for reading: Markdown, code with its language coloured,
+  changes to files as diffs, Mermaid diagrams as drawings, notebooks as their cells, each tool the
+  agent used as a card, and its questions as buttons.
 
-- **You are asked every time.** Before anything is typed into a terminal, Lume shows you the text,
-  word for word, and types it only if you agree.
-- **Only into agents.** Text is sent only to a pane that runs one of the programs listed under
-  **Agent programs** in the plugin's settings, never into a shell.
+A switch in the pane's header goes from one to the other, in place. Where the agent can go on with
+a conversation by its id, the conversation goes with it.
 
-## Services
+The plugin ships no agent and talks to no server. It runs the programs you have installed, in the
+folder you are working in; whatever an agent sends anywhere is the agent's own doing, as it is in a
+terminal.
+
+## What you need
+
+An agent is two things to this plugin: the program you run in a terminal (`claude`, `codex`, `pi`),
+and a way to talk to it without its terminal interface, the
+[Agent Client Protocol](https://agentclientprotocol.com). Some agents speak it themselves; others
+have a small program beside them that does.
+
+| Agent          | In a terminal    | As a chat                                                           |
+| -------------- | ---------------- | ------------------------------------------------------------------- |
+| Claude Code    | `claude`         | `claude-agent-acp` (`npm install -g @agentclientprotocol/claude-agent-acp`) |
+| Codex          | `codex`          | `codex-acp` (`npm install -g @agentclientprotocol/codex-acp`)       |
+| Pi             | `pi`             | `pi-acp` (`npm install -g pi-acp`)                                  |
+| Gemini CLI     | `gemini`         | `gemini --acp`                                                      |
+| OpenCode       | `opencode`       | `opencode acp`                                                      |
+| Antigravity    | `agy`            | `agy acp`                                                           |
+| GitHub Copilot | `copilot`        | `copilot --acp`                                                     |
+| Cursor         | `cursor-agent`   | `cursor-agent acp`                                                  |
+| Goose          | `goose session`  | `goose acp`                                                         |
+| Qwen Code      | `qwen`           | `qwen --acp`                                                        |
+
+These are the commands as the plugin ships them. Agents change theirs from time to time: each can
+be corrected under **Agents, Profiles and Defaults**, where the plugin also says which it found on
+this machine. An agent whose chat program is missing still works as a terminal.
+
+Sign in to an agent once in its terminal before using it as a chat: the chat cannot show an
+agent's sign-in.
+
+## Using it
+
+- **New Agent Session** (the sparkle in the top bar, or the palette) starts the
+  default agent. **New Agent Session With…** offers every agent and profile, as a chat or a
+  terminal.
+- In a chat: `Enter` sends, `Shift+Enter` breaks the line, `Shift+Tab` goes through the agent's
+  modes, `Esc` stops the agent. `@` mentions a file of the workspace; `/` lists the agent's own
+  commands; a picture can be pasted where the agent takes pictures. The model, the effort and how
+  full the context is are shown when the agent says them.
+- When the agent asks before it changes or runs something, the question shows what it would do,
+  and the number keys answer it.
+- **Terminal / Chat** in the chat's header, and **Chat** in the header of a terminal that runs an
+  agent, switch the pane. Switching ends the program on the side that is left. The conversation
+  is carried over where the agent can list or load its sessions (chat) and resume one by id
+  (terminal); otherwise the other side starts a new one and says so.
+
+A chat's conversation is kept in the plugin's data folder, so it is there again after a restart
+even with an agent that cannot give it again itself.
+
+## Agents, profiles and defaults
+
+The plugin's own settings view (**Agents, Profiles and Defaults** in the palette, or the gear in a
+chat) holds:
+
+- **Agents**: which are on, the commands for each, and agents of your own. An agent you add is run
+  only after you allow its program.
+- **Profiles**: an agent with a model, a mode and a way of showing it, under a name.
+- **Defaults**: the agent or profile a new session uses, and whether it opens as a chat or a
+  terminal.
+
+**For you / This workspace** at the top chooses whose they are. A workspace can set its own
+defaults and turn agents on or off for itself, over yours; what it leaves alone follows yours. A
+workspace is known by its folder.
+
+Three plain settings are in Lume's settings window, on the plugin's page: what agents open as when
+nothing else says, how diffs are laid out, and whether thinking is shown opened. Like any plugin's
+settings, a workspace's own configuration file can set them too.
+
+## What it may do
+
+| Permission        | For                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| `process.run`     | The agents' programs listed above, and `cmd`, which runs programs installed with npm on Windows. Programs of agents you add are asked for one by one. |
+| `sessions.spawn`  | Opening a terminal that runs an agent's own program.                                 |
+| `layout.write`    | Opening chats, and putting a chat where a terminal was and the other way round.      |
+| `workspace.read`  | Which terminals there are, what runs in each, and the workspace's folder.            |
+| `fs.read`         | The names of the workspace's files, for `@`; and the plugin's own folder.            |
+| `fs.write`        | The plugin's own folder, where conversations are kept.                               |
+| `clipboard.write` | The copy buttons.                                                                    |
+| `panes.write`     | Typing into an agent's terminal for another plugin, asked about every time.          |
+
+The plugin gives an agent neither Lume's files nor a terminal of Lume's: an agent reads, writes and
+runs by itself, as its own settings and your answers allow.
+
+## For other plugins
+
+As before, the plugin tells other plugins which terminals run an agent, and types text into one
+when they ask. Git review uses it to send a review to the agent that made the changes.
 
 | Service   | Arguments        | Answer                                                          |
 | --------- | ---------------- | --------------------------------------------------------------- |
@@ -21,9 +109,23 @@ It shows nothing of its own.
 
 `send` answers at once, because you may take longer to read the text than one plugin may wait for
 another. `outcome` holds the question open for some twenty seconds and answers `waiting` if you
-have not decided by then; ask again until it says otherwise.
-
-`send` fails as `agents.not-running` when no agent runs in the pane.
+have not decided by then; ask again until it says otherwise. `send` fails as `agents.not-running`
+when no agent runs in the pane.
 
 A plugin that uses them lists this one under `[dependencies]` and asks for
 `"services.use" = ["addons.coding-agents"]`.
+
+## Trying it without an agent
+
+`test/fixtures/stand-in-agent.mjs` is a stand-in that speaks the protocol and plays a scripted turn
+with everything a chat draws. Add it as an agent of your own: in a terminal `node` with the
+arguments `<path>/stand-in-agent.mjs --tui`, as a chat `node <path>/stand-in-agent.mjs`, and
+`--resume {session}` to go on with a conversation.
+
+## Not here yet
+
+- Only one side of an agent is live at a time: a chat and the agent's terminal do not show the
+  same conversation at once.
+- Files dragged from the system onto a chat are not taken; mention a file with `@`.
+- An agent's own terminal commands and file reads are the agent's: the chat shows what the agent
+  reports of them.

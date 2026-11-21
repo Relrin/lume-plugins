@@ -4,5 +4,5 @@
     "allowImportingTsExtensions": true,
     "types": ["@lume/plugin-api"]
   },
-  "include": ["src"]
+  "include": ["src/host.ts", "src/host", "src/shared.ts"]
 }
