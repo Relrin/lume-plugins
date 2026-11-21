@@ -173,7 +173,10 @@ async function operation(root: string): Promise<string | null> {
  * them all; a file it says nothing of has no lines or is not text, and which of the
  * two is asked of a command of its own.
  */
-async function countUntracked(root: string, paths: readonly string[]): Promise<(Counts | undefined)[]> {
+async function countUntracked(
+  root: string,
+  paths: readonly string[],
+): Promise<(Counts | undefined)[]> {
   if (paths.length === 0) return [];
   const lines = await git(
     root,
@@ -212,7 +215,10 @@ export async function readTree(root: string, before: Tree | null = null): Promis
     git(root, ["diff", ...(staged ? ["--cached"] : []), "--numstat", "-z", "-M"]);
   const had = (staged: boolean) =>
     before === null || before.files.some((file) => !file.untracked && file.staged === staged);
-  const early = { false: had(false) ? numstat(false) : null, true: had(true) ? numstat(true) : null };
+  const early = {
+    false: had(false) ? numstat(false) : null,
+    true: had(true) ? numstat(true) : null,
+  };
   // A count that fails is thrown where it is awaited below, not here.
   early.false?.catch(() => undefined);
   early.true?.catch(() => undefined);
@@ -295,7 +301,15 @@ function diffArgs(
 export function diffOfAll(root: string, staged: boolean): Promise<Ran> {
   return git(
     root,
-    ["diff", ...(staged ? ["--cached"] : []), "--no-color", "--no-ext-diff", "--patch", "-U3", "-M"],
+    [
+      "diff",
+      ...(staged ? ["--cached"] : []),
+      "--no-color",
+      "--no-ext-diff",
+      "--patch",
+      "-U3",
+      "-M",
+    ],
     { maxOutput: TOGETHER_MAX },
   );
 }

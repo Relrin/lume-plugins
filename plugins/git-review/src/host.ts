@@ -357,9 +357,7 @@ function pruneMarks(): boolean {
 
 /** Reads the hunks of the files that were not read yet, a few at a time. */
 async function readAhead(of: number): Promise<void> {
-  let waiting = (tree?.files ?? [])
-    .filter((file) => !reads.has(keyOf(file)))
-    .slice(0, READ_AHEAD);
+  let waiting = (tree?.files ?? []).filter((file) => !reads.has(keyOf(file))).slice(0, READ_AHEAD);
   if (waiting.length === 0) return;
   const before = waiting.length;
   await readTogether(waiting, of);

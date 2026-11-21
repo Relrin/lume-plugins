@@ -91,7 +91,10 @@ describe("where commits sit in the graph", () => {
   });
 
   it("leaves a line open while its parent was not read", () => {
-    const graph = laid([["c", "b"], ["b", "a"]]);
+    const graph = laid([
+      ["c", "b"],
+      ["b", "a"],
+    ]);
     expect(graph.edge(1)).toMatchObject({ childRow: 1, parentRow: OPEN, parentLane: OPEN });
     graph.add("a", []);
     expect(graph.edge(1)).toMatchObject({ parentRow: 2, parentLane: 0 });
