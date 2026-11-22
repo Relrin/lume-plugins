@@ -30,6 +30,7 @@ import {
 import type { AuthMethod, ContentBlock, PermissionOutcome } from "./acp.ts";
 import { agentsOf, canResume, enabled } from "./agents.ts";
 import { Conversation, settled } from "./conversation.ts";
+import { chatLaunch, chatSettings, type Skipped, skippedNote } from "./launch.ts";
 import { type Link, LinkFailure, openLink } from "./link.ts";
 import { openSession } from "./opening.ts";
 import { CLOSED, RpcFailure } from "./rpc.ts";
@@ -43,6 +44,15 @@ export interface Env {
   prefs(): Promise<Prefs>;
   /** A folder to work in when neither the view nor the workspace names one. */
   folder(): Promise<string | undefined>;
+  /** A running agent said what it offers, for the provider it was started with. */
+  offered(agent: string, provider: string, offer: Offer): void;
+}
+
+/** What a running agent offers, as it is kept for choosing from when none runs. */
+export interface Offer {
+  readonly models: readonly { readonly id: string; readonly name: string }[];
+  readonly modes: readonly string[];
+  readonly efforts: readonly string[];
 }
 
 /** How often changes are sent on to the views. */
@@ -86,6 +96,8 @@ interface Chat {
   signIn: { program: string; methods: AuthMethod[]; shown: SignInMethod[] } | null;
   /** The way to sign in the user picked, for the next start. */
   signInWith: string | undefined;
+  /** The profile's instructions have yet to be sent, with the session's first message. */
+  notesDue: boolean;
   views: Set<string>;
   answers: Map<string, (outcome: PermissionOutcome) => void>;
   /** The meta the views were last sent, to send it only when it changed. */
@@ -102,6 +114,7 @@ interface Kept {
   cwd?: string;
   session?: string;
   title?: string;
+  notesDue?: boolean;
   blocks: Block[];
 }
 
@@ -203,6 +216,11 @@ export class Chats {
     const atts = Array.isArray(args.atts) ? args.atts.slice(0, 20) : [];
     if (text.trim() === "" && atts.length === 0) return;
     const prompt: ContentBlock[] = [];
+    // A profile's instructions go before the first thing the user says, once.
+    const notes = chat.notesDue ? chat.profile?.notes : undefined;
+    chat.notesDue = false;
+    // Kept apart from what follows: some agents join the pieces of a message end to end.
+    if (notes) prompt.push({ type: "text", text: `${notes.trimEnd()}\n\n` });
     if (text !== "") prompt.push({ type: "text", text });
     for (const att of atts) {
       if (att.kind === "image" && typeof att.data === "string" && typeof att.mime === "string") {
@@ -218,6 +236,7 @@ export class Chats {
       ...(att.meta ? { meta: att.meta } : {}),
     }));
     const now = Date.now();
+    if (notes) chat.conv.note(`The instructions of the profile ${chat.profile?.name ?? ""} go with this message.`, "info", now);
     chat.conv.user(text, shownAtts, now);
     chat.phase = "working";
     chat.since = now;
@@ -293,6 +312,7 @@ export class Chats {
     chat.conv.offer[what] = value;
     chat.conv.offerChanged = true;
     this.touch(chat);
+    this.tellOffer(chat);
   }
 
   /** Another agent or profile for the view: the conversation starts over with it. */
@@ -309,6 +329,7 @@ export class Chats {
     chat.signIn = null;
     chat.signInWith = undefined;
     chat.session = undefined;
+    chat.notesDue = false;
     chat.fromTerminal = false;
     chat.conv = new Conversation();
     chat.conv.reset();
@@ -419,7 +440,9 @@ export class Chats {
    * Lets go of a conversation's program so that the agent's own terminal can take the
    * conversation over, and says what that needs.
    */
-  async release(instance: string): Promise<{ chat: string; agent: AgentDef; cwd: string; session?: string }> {
+  async release(
+    instance: string,
+  ): Promise<{ chat: string; agent: AgentDef; profile: Profile | null; cwd: string; session?: string }> {
     const chat = this.of(instance);
     if (!chat.agent || !chat.cwd) fail(ERRORS.notRunning, "There is no agent to show in a terminal.");
     if (chat.phase === "working") fail(ERRORS.busy, "The agent is working. Stop it first, or wait.");
@@ -430,8 +453,13 @@ export class Chats {
     return {
       chat: chat.id,
       agent: chat.agent,
+      profile: chat.profile,
       cwd: chat.cwd,
-      ...(chat.session && canResume(chat.agent) ? { session: chat.session } : {}),
+      // An agent keeps a conversation once something was said in it: one that is still
+      // empty is not there for the terminal to go on with, and is started anew.
+      ...(chat.session && canResume(chat.agent) && chat.conv.blocks.some((block) => block.t === "user")
+        ? { session: chat.session }
+        : {}),
     };
   }
 
@@ -468,6 +496,7 @@ export class Chats {
       run: 0,
       signIn: null,
       signInWith: undefined,
+      notesDue: false,
       views: new Set(),
       answers: new Map(),
       sent: "",
@@ -507,6 +536,7 @@ export class Chats {
     chat.cwd = state.cwd ?? kept?.cwd ?? workspace.root ?? (await this.env.folder());
     chat.session = state.session ?? kept?.session;
     chat.fromTerminal = state.fromTerminal === true;
+    chat.notesDue = kept?.notesDue === true;
     if (kept && Array.isArray(kept.blocks)) chat.conv = new Conversation(kept.blocks);
     if (kept?.title) chat.conv.offer.title = kept.title;
     chat.loaded = true;
@@ -531,6 +561,7 @@ export class Chats {
         ...(chat.cwd ? { cwd: chat.cwd } : {}),
         ...(chat.session ? { session: chat.session } : {}),
         ...(chat.conv.offer.title ? { title: chat.conv.offer.title } : {}),
+        ...(chat.notesDue ? { notesDue: true } : {}),
         blocks,
       };
       text = JSON.stringify(kept);
@@ -664,6 +695,7 @@ export class Chats {
     this.stop(chat, why);
     if (fresh) {
       chat.session = undefined;
+      chat.notesDue = false;
       chat.fromTerminal = false;
       chat.conv = new Conversation();
       chat.conv.reset();
@@ -681,7 +713,9 @@ export class Chats {
     chat.phase = "starting";
     chat.problem = undefined;
     this.touch(chat);
-    const command = agent.acp;
+    // The profile's provider is chosen as the program starts: by what it is started with.
+    const launch = chatLaunch(agent, chat.profile);
+    const command = launch.command;
     if (!command) {
       this.broken(
         chat,
@@ -708,7 +742,7 @@ export class Chats {
 
     let link: Link;
     try {
-      link = await openLink(agent, cwd, agent.env ?? {}, {
+      link = await openLink({ ...agent, acp: command }, cwd, launch.env, {
         update: (session, update) => {
           if (chat.run !== run || (chat.session !== undefined && session !== chat.session)) return;
           chat.conv.apply(update, Date.now());
@@ -802,9 +836,12 @@ export class Chats {
       chat.conv.setup(opened.setup);
       if (link.init.agentInfo?.title && !chat.conv.offer.title) chat.conv.offerChanged = true;
       if (opened.note) chat.conv.note(opened.note, "info", Date.now());
+      // Instructions are for a session that begins: one that goes on has had them.
+      if (opened.how === "new") chat.notesDue = Boolean(chat.profile?.notes);
       chat.phase = "ready";
       this.touch(chat);
-      await this.applyProfile(chat);
+      await this.applyProfile(chat, launch.skipped, opened.how === "new");
+      if (chat.run === run) this.tellOffer(chat);
     } catch (error) {
       if (chat.run !== run) return;
       const said = link.stderr();
@@ -836,23 +873,63 @@ export class Chats {
     );
   }
 
-  /** The mode and model a profile names, where the agent offers them. */
-  private async applyProfile(chat: Chat): Promise<void> {
+  /**
+   * What a profile names is set on the agent, each thing where the agent offers it.
+   * What it does not take is said in the conversation, once, when the session begins.
+   */
+  private async applyProfile(chat: Chat, before: readonly Skipped[], say: boolean): Promise<void> {
     const profile = chat.profile;
-    if (!profile) return;
+    const agent = chat.agent;
+    if (!profile || !agent) return;
     const [instance] = chat.views;
     if (instance === undefined) return;
+    const run = chat.run;
     const offer = chat.conv.offer;
-    for (const what of ["mode", "model"] as const) {
-      const value = profile[what];
-      const list = what === "mode" ? offer.modes : offer.models;
-      if (value === undefined || offer[what] === value || !list.some((one) => one.id === value)) continue;
+    const wanted = chatSettings(agent, profile, {
+      models: offer.models.map((one) => one.id),
+      modes: offer.modes.map((one) => one.id),
+      efforts: offer.efforts.map((one) => one.id),
+    });
+    const skipped: Skipped[] = [...before, ...wanted.skipped];
+    // The model goes last: an agent may change it itself when its mode or effort is set
+    // to something the model that was chosen does not have.
+    const failed = new Set<string>();
+    for (const what of ["mode", "effort", "model"] as const) {
+      const value = wanted[what];
+      if (value === undefined || chat.conv.offer[what] === value) continue;
       try {
         await this.set(instance, what, value);
       } catch (error) {
-        lume.log.warn(`the profile's ${what} was not taken: ${messageOf(error)}`);
+        if (chat.run !== run) return;
+        failed.add(what);
+        skipped.push({ part: what, value, why: `the agent did not take it (${messageOf(error)})` });
       }
     }
+    // What the agent changed back as something else was set is said too.
+    for (const what of ["mode", "effort", "model"] as const) {
+      const value = wanted[what];
+      const now = chat.conv.offer[what];
+      if (value !== undefined && now !== value && !failed.has(what)) {
+        skipped.push({ part: what, value, why: `the agent uses ${now ?? "its own"} with the rest of these settings` });
+      }
+    }
+    if (chat.run !== run || !say) return;
+    const note = skippedNote(profile, skipped);
+    if (note !== undefined) {
+      chat.conv.note(note, "warn", Date.now());
+      this.touch(chat);
+    }
+  }
+
+  /** What the running agent offers is kept, for choosing a profile's settings from. */
+  private tellOffer(chat: Chat): void {
+    if (!chat.agent || !chat.running) return;
+    const offer = chat.conv.offer;
+    this.env.offered(chat.agent.id, chat.profile?.provider ?? "", {
+      models: offer.models.map((one) => ({ id: one.id, name: one.name })),
+      modes: offer.modes.map((one) => one.id),
+      efforts: offer.efforts.map((one) => one.id),
+    });
   }
 
   private ended(chat: Chat, run: number, code: number | null, said: string): void {

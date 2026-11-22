@@ -7,18 +7,24 @@
 
 import {
   agentsOf,
+  agentState,
   BUILT_IN,
   canResume,
   cleanConfig,
+  defaultsFor,
   enabled,
+  type FromFile,
   GRANTED,
   plain,
   resolve,
-  tuiArgs,
   validProgram,
+  withFile,
+  withoutFile,
   workspaceKey,
 } from "./host/agents.ts";
-import { Chats } from "./host/chats.ts";
+import { catalogueOf, pictureOf, PROVIDERS } from "./host/catalogue.ts";
+import { Chats, type Offer } from "./host/chats.ts";
+import { OFFER_MODELS_MAX, type Offers, onWindows, profileLists, skippedNote, terminalLaunch } from "./host/launch.ts";
 import {
   type AgentDef,
   type AgentRow,
@@ -30,6 +36,7 @@ import {
   type FileHit,
   type Found,
   type Prefs,
+  type Profile,
   type SendArgs,
   type SettingsSnapshot,
   type ViewKind,
@@ -57,13 +64,27 @@ function record(value: unknown): Record<string, unknown> {
 // ---------------------------------------------------------------------------------
 
 const CONFIG_KEY = "config";
-let config: Config | null = null;
+/** What the user set up in the plugin's own view, as it is kept. */
+let stored: Config | null = null;
+/** That, with the profiles and jobs of the configuration file laid over it. */
+let merged: FromFile | null = null;
+
+async function storedConfig(): Promise<Config> {
+  if (stored === null) stored = cleanConfig(await lume.kv.get(CONFIG_KEY).catch(() => null));
+  return stored;
+}
+
+async function fromFile(): Promise<FromFile> {
+  if (merged === null) {
+    const kept = await storedConfig();
+    const settings = record(await lume.settings.get().catch(() => null));
+    merged = withFile(kept, settings["profiles"], settings["jobs"]);
+  }
+  return merged;
+}
 
 async function readConfig(): Promise<Config> {
-  if (config === null) {
-    config = cleanConfig(await lume.kv.get(CONFIG_KEY).catch(() => null));
-  }
-  return config;
+  return (await fromFile()).config;
 }
 
 async function workspace(): Promise<{ key: string; name: string; root?: string }> {
@@ -88,43 +109,78 @@ async function fallbackView(): Promise<ViewKind> {
   return view === "terminal" ? "terminal" : "ui";
 }
 
-/** Whether each program was found, and when that was looked at. */
-const looked = new Map<string, { at: number; found: boolean | null }>();
+/** Whether each program was found, what it said its version is, and when that was looked at. */
+const looked = new Map<string, { at: number; found: boolean | null; version?: string }>();
 const LOOK_AGAIN_MS = 2 * 60_000;
 
+/** The first line a program answered `--version` with, where it is short enough to be one. */
+function versionOf(said: string): string | undefined {
+  const line = said.trim().split(/\r?\n/)[0]?.trim() ?? "";
+  return line !== "" && line.length <= 60 ? line : undefined;
+}
+
 /** Whether a program is on this machine: null when the plugin may not run it. */
-async function onMachine(program: string): Promise<boolean | null> {
+async function onMachine(program: string): Promise<{ found: boolean | null; version?: string }> {
   const known = looked.get(program);
-  if (known && Date.now() - known.at < LOOK_AGAIN_MS) return known.found;
+  if (known && Date.now() - known.at < LOOK_AGAIN_MS) return known;
   let found: boolean | null;
+  let version: string | undefined;
   try {
     // Whatever it answers, it is there; one that only waits for input is stopped.
-    await lume.process.run(program, ["--version"], { timeoutMs: 4_000, stdin: "", maxOutput: 4_096 });
+    const answered = await lume.process.run(program, ["--version"], { timeoutMs: 4_000, stdin: "", maxOutput: 4_096 });
     found = true;
+    version = versionOf(String(record(answered)["stdout"] ?? ""));
   } catch (error) {
     const code = codeOf(error);
     found = code === "not_found" ? false : code === "denied" ? null : true;
   }
-  looked.set(program, { at: Date.now(), found });
-  return found;
+  const seen = { at: Date.now(), found, ...(version !== undefined ? { version } : {}) };
+  looked.set(program, seen);
+  return seen;
 }
 
 async function foundOf(agent: AgentDef): Promise<Found> {
   const tui = await onMachine(agent.tui.program);
   let acp: boolean | null = false;
   for (const program of agent.acp ? [agent.acp.program, ...(agent.acpFallbacks ?? [])] : []) {
-    acp = program === agent.tui.program ? tui : await onMachine(program);
+    acp = program === agent.tui.program ? tui.found : (await onMachine(program)).found;
     if (acp !== false) break;
   }
   return {
-    tui: tui === true,
+    tui: tui.found === true,
     acp: acp === true,
-    ...(tui === null || acp === null ? { unknown: true } : {}),
+    ...(tui.found === null || acp === null ? { unknown: true } : {}),
+    ...(tui.version !== undefined ? { version: tui.version } : {}),
   };
 }
 
+const OFFERS_KEY = "offers";
+let offers: Record<string, Offers[string]> | null = null;
+
+async function readOffers(): Promise<Record<string, Offers[string]>> {
+  if (offers === null) offers = record(await lume.kv.get(OFFERS_KEY).catch(() => null)) as Record<string, Offers[string]>;
+  return offers;
+}
+
+/** A running agent said what it offers: kept, for choosing a profile's settings from. */
+async function keepOffer(agent: string, provider: string, offer: Offer): Promise<void> {
+  const all = await readOffers();
+  const key = `${agent}|${provider}`;
+  const next = {
+    models: offer.models.slice(0, OFFER_MODELS_MAX),
+    modes: [...offer.modes],
+    efforts: [...offer.efforts],
+  };
+  const before = all[key];
+  if (before && JSON.stringify({ ...before, at: 0 }) === JSON.stringify({ at: 0, ...next })) return;
+  all[key] = { at: Date.now(), ...next };
+  await lume.kv.set(OFFERS_KEY, all as unknown as never);
+  await postSettings();
+}
+
 async function settingsSnapshot(): Promise<SettingsSnapshot> {
-  const current = await readConfig();
+  const file = await fromFile();
+  const current = file.config;
   const here = await workspace();
   const agents = agentsOf(current);
   const found = await Promise.all(agents.map(foundOf));
@@ -132,19 +188,27 @@ async function settingsSnapshot(): Promise<SettingsSnapshot> {
     const original = BUILT_IN.find((one) => one.id === agent.id);
     const changed = original !== undefined && JSON.stringify(original) !== JSON.stringify(agent);
     const hereOn = current.workspaces[here.key]?.enabled?.[agent.id];
+    const known = catalogueOf(agent.id);
+    const state = agentState(found[index] as Found);
     return {
       agent,
       ...(changed ? { original } : {}),
       enabled: current.agents[agent.id]?.enabled !== false,
       ...(hereOn !== undefined ? { enabledHere: hereOn } : {}),
       found: found[index] as Found,
+      state,
+      ...(state === "limited" && agent.acp
+        ? { needs: { bin: agent.acp.program, ...(agent.install ? { install: agent.install } : {}) } }
+        : {}),
+      ...(known?.installTui ? { installTui: known.installTui } : {}),
+      providers: known?.providers ?? [],
     };
   });
   const usable = (agent: AgentDef) => {
     const row = rows.find((one) => one.agent.id === agent.id);
     return row !== undefined && (row.found.acp || row.found.tui);
   };
-  const resolved = resolve(current, here.key, await fallbackView(), usable);
+  const resolved = resolve(current, here.key, await fallbackView(), "sessions", usable);
   return {
     config: current,
     agents: rows,
@@ -154,6 +218,10 @@ async function settingsSnapshot(): Promise<SettingsSnapshot> {
       ...(resolved.profile ? { profile: resolved.profile.id } : {}),
       view: resolved.view,
     },
+    providers: PROVIDERS,
+    lists: profileLists(agents, await readOffers()),
+    fileJobs: file.jobs,
+    problems: file.problems,
   };
 }
 
@@ -169,6 +237,9 @@ const chats = new Chats({
   found: foundOf,
   prefs,
   folder: someFolder,
+  offered: (agent, provider, offer) => {
+    void keepOffer(agent, provider, offer).catch(() => {});
+  },
 });
 
 lume.onDeactivate(() => chats.shutdown());
@@ -183,6 +254,8 @@ interface TerminalAgent {
   readonly program: string;
   readonly title: string;
   readonly cwd?: string;
+  /** Which of the agents the plugin knows it is, where it is one. */
+  readonly agent?: string;
 }
 
 /** The program in the front of each session, as the sessions last reported it. */
@@ -207,87 +280,211 @@ async function programNames(): Promise<string[]> {
   return [...new Set([...listed, ...own])];
 }
 
+/**
+ * What is known of a pane the plugin put an agent in, by the pane: which agent, in
+ * which of its two forms, and what the other form needs to go on from there. A terminal
+ * the plugin opened is known by this and not by its program's name, which for an agent
+ * installed as a script is the name of whatever runs the script.
+ */
+interface PaneRecord {
+  readonly form: "terminal" | "ui";
+  readonly agent?: string;
+  readonly profile?: string;
+  readonly chat?: string;
+  readonly cwd?: string;
+  /** The agent's own name for the conversation. */
+  readonly session?: string;
+  /** The terminal's session, for a terminal: its end is the agent's. */
+  readonly term?: string;
+}
+
+const PANES_KEY = "panes";
+let records: Map<string, PaneRecord> | null = null;
+
+async function paneRecords(): Promise<Map<string, PaneRecord>> {
+  if (records === null) {
+    const kept = record(await lume.kv.get(PANES_KEY).catch(() => null));
+    const read = new Map<string, PaneRecord>();
+    for (const [pane, value] of Object.entries(kept)) {
+      const one = record(value);
+      const text = (key: string) => (typeof one[key] === "string" ? { [key]: one[key] as string } : {});
+      read.set(pane, {
+        // Records were once kept of terminals alone, and did not say so.
+        form: one["form"] === "ui" ? "ui" : "terminal",
+        ...text("agent"),
+        ...text("profile"),
+        ...text("chat"),
+        ...text("cwd"),
+        ...text("session"),
+        ...text("term"),
+      });
+    }
+    records ??= read;
+  }
+  return records;
+}
+
+async function setRecord(pane: string, value: PaneRecord | null): Promise<void> {
+  const all = await paneRecords();
+  if (value === null) {
+    if (!all.delete(pane)) return;
+  } else {
+    if (JSON.stringify(all.get(pane)) === JSON.stringify(value)) return;
+    all.set(pane, value);
+  }
+  await lume.kv.set(PANES_KEY, Object.fromEntries(all) as unknown as never).catch(() => {});
+}
+
 async function terminalAgents(): Promise<TerminalAgent[]> {
   const names = await programNames();
+  const defs = agentsOf(await readConfig());
+  const all = await paneRecords();
   const sessions = await lume.sessions.list();
+  /** The panes with a session, and whether its program still runs. */
+  const live = new Map<string, boolean>();
   const found: TerminalAgent[] = [];
   for (const session of sessions) {
-    if (session.exited || !session.pane) continue;
+    if (!session.pane) continue;
+    live.set(session.pane, !session.exited || live.get(session.pane) === true);
+    if (session.exited) continue;
+    const known = all.get(session.pane);
+    // The terminal's session is known from here on: when it is gone, so is the agent.
+    if (known?.form === "terminal" && known.term !== session.session) {
+      await setRecord(session.pane, { ...known, term: session.session });
+    }
+    const def = known?.form === "terminal" ? defs.find((one) => one.id === known.agent) : undefined;
     // What runs in front, if the session said; otherwise what the terminal started.
     const running = [front.get(session.session), session.program]
       .filter((program): program is string => typeof program === "string")
       .map(plain);
-    const program = running.find((name) => names.includes(name));
+    const program = def ? plain(def.tui.program) : running.find((name) => names.includes(name));
     if (program === undefined) continue;
+    const agent = def ?? defs.find((one) => plain(one.tui.program) === program);
     found.push({
       pane: session.pane,
       program,
       title: session.title ?? program,
       ...(session.cwd ? { cwd: session.cwd } : {}),
+      ...(agent ? { agent: agent.id } : {}),
     });
+  }
+  for (const [pane, known] of [...all]) {
+    if (known.form !== "terminal" || live.get(pane) === true) continue;
+    // A terminal whose program ended, or whose session is gone, runs no agent any more.
+    let gone = live.get(pane) === false || known.term !== undefined;
+    if (!gone) {
+      // A terminal that was just opened has no session until its pane is laid out. It is
+      // gone only if its pane is: asked of the layout, which alone knows the panes.
+      gone = await showPicture(pane, known.agent).then(
+        () => false,
+        () => true,
+      );
+    }
+    if (gone) await setRecord(pane, null);
   }
   return found;
 }
 
-/** What is known of a terminal the plugin opened for a conversation, by its pane. */
-interface FromChat {
-  readonly chat: string;
-  readonly agent: string;
-  readonly cwd: string;
-  readonly session?: string;
+/** The picture a pane is known by, in its header, its tab and the corner: the agent's. */
+function showPicture(pane: string, agent: string | undefined): Promise<unknown> {
+  return lume.layout.apply({ type: "pane_icon", pane, icon: pictureOf(agent) });
 }
 
-const PANES_KEY = "panes";
+const HEADERS_KEY = "headers";
+/** What the header of each agent's pane shows now, by pane. */
+let headers: Map<string, string> | null = null;
 
-async function paneRecords(): Promise<Record<string, FromChat>> {
-  return record(await lume.kv.get(PANES_KEY).catch(() => null)) as Record<string, FromChat>;
+/**
+ * Shows the plugin's things in the header of an agent's pane: the switch between its
+ * two forms with the one in use lit, where the agent has both, and the settings.
+ */
+async function showHeader(pane: string, form: "terminal" | "ui", both: boolean): Promise<void> {
+  headers ??= new Map();
+  const shown = `${form}:${both}`;
+  if (headers.get(pane) === shown) return;
+  headers.set(pane, shown);
+  if (both) await lume.status.set("view", { selected: form }, pane).catch(() => {});
+  else await lume.status.clear("view", pane).catch(() => {});
+  await lume.status.set("agent-settings", { tooltip: "Agents, profiles and defaults" }, pane).catch(() => {});
 }
 
-async function setPaneRecord(pane: string, value: FromChat | null): Promise<void> {
-  const records = { ...(await paneRecords()) };
-  // Records of panes that are gone go, where the panes there are can be told.
-  const sessions = await lume.sessions.list().catch(() => null);
-  if (sessions !== null) {
-    const open = new Set(sessions.map((one) => one.pane));
-    for (const key of Object.keys(records)) if (!open.has(key) && key !== pane) delete records[key];
+let syncing: Promise<void> = Promise.resolve();
+let syncSoon: number | null = null;
+
+/**
+ * Brings the headers in line with the panes that hold an agent now: every one of them
+ * has the switch and the settings, in a terminal and in a chat alike, and a pane that
+ * holds an agent no more has neither.
+ */
+async function syncHeadersNow(): Promise<void> {
+  if (headers === null) {
+    // What an earlier run of the plugin's code showed is looked at again.
+    const kept = await lume.kv.get(HEADERS_KEY).catch(() => null);
+    headers ??= new Map((Array.isArray(kept) ? kept : []).filter((pane) => typeof pane === "string").map((pane) => [pane as string, ""]));
   }
-  if (value === null) delete records[pane];
-  else records[pane] = value;
-  await lume.kv.set(PANES_KEY, records as unknown as never);
-}
-
-/** The panes whose header offers the chat now. */
-let offered = new Set<string>();
-let offering: number | null = null;
-
-/** Shows the chat button in the header of each terminal that runs an agent. */
-async function offerChat(): Promise<void> {
-  const current = await readConfig();
-  const defs = agentsOf(current);
+  const before = [...headers.keys()].sort().join(" ");
+  const defs = agentsOf(await readConfig());
   const running = await terminalAgents().catch(() => []);
-  const next = new Set<string>();
+  const want = new Map<string, { form: "terminal" | "ui"; both: boolean }>();
   for (const agent of running) {
-    const def = defs.find((one) => plain(one.tui.program) === agent.program);
-    if (def?.acp) next.add(agent.pane);
+    const def = defs.find((one) => one.id === agent.agent);
+    if (def) want.set(agent.pane, { form: "terminal", both: def.acp !== null });
   }
-  for (const pane of next) {
-    if (!offered.has(pane)) await lume.status.set("view", { selected: "terminal" }, pane).catch(() => {});
-  }
-  for (const pane of offered) {
-    // A pane that became a chat keeps the switch: the chat set it for itself.
-    if (!next.has(pane) && ![...chatPanes.values()].includes(pane)) {
-      await lume.status.clear("view", pane).catch(() => {});
+  for (const [pane, known] of await paneRecords()) {
+    if (known.form === "ui") {
+      want.set(pane, { form: "ui", both: known.agent !== undefined });
+    } else if (!want.has(pane)) {
+      // A terminal the plugin opened, whose program has yet to start.
+      const def = defs.find((one) => one.id === known.agent);
+      if (def) want.set(pane, { form: "terminal", both: def.acp !== null });
     }
   }
-  offered = next;
+  for (const [pane, shown] of want) await showHeader(pane, shown.form, shown.both);
+  for (const pane of [...headers.keys()]) {
+    if (want.has(pane)) continue;
+    headers.delete(pane);
+    await lume.status.clear("view", pane).catch(() => {});
+    await lume.status.clear("agent-settings", pane).catch(() => {});
+  }
+  const after = [...headers.keys()].sort();
+  if (after.join(" ") !== before) await lume.kv.set(HEADERS_KEY, after as unknown as never).catch(() => {});
+}
+
+function syncHeaders(): Promise<void> {
+  syncing = syncing.then(syncHeadersNow).catch((error: unknown) => {
+    lume.log.warn(`the panes' headers were not brought up to date: ${messageOf(error)}`);
+  });
+  return syncing;
 }
 
 function offerSoon(): void {
-  if (offering !== null) return;
-  offering = lume.timers.setTimeout(() => {
-    offering = null;
-    void offerChat();
+  if (syncSoon !== null) return;
+  syncSoon = lume.timers.setTimeout(() => {
+    syncSoon = null;
+    void syncHeaders();
   }, 300);
+}
+
+/**
+ * A chat's view went. Its pane may only be out of sight, where the view is let go of
+ * after a while and comes back with the pane: then everything stays as it is. If the
+ * pane itself is gone, so is what was known of it.
+ */
+function chatViewGone(pane: string): void {
+  lume.timers.setTimeout(() => {
+    void (async () => {
+      const known = (await paneRecords()).get(pane);
+      if (known?.form !== "ui") return;
+      if ((await lume.views.instances(VIEWS.chat)).some((one) => one.pane === pane)) return;
+      try {
+        // Asked of the layout, which alone knows the panes there are.
+        await showPicture(pane, known.agent);
+      } catch {
+        await setRecord(pane, null);
+        await syncHeaders();
+      }
+    })().catch(() => {});
+  }, 600);
 }
 
 lume.sessions.onEvent((report) => {
@@ -314,7 +511,16 @@ lume.sessions.onEvent((report) => {
     offerSoon();
   }
 });
-offerSoon();
+
+// What was shown before the plugin's code last stopped is looked at again as it starts:
+// chats whose panes went meanwhile are forgotten, and the headers brought up to date.
+void (async () => {
+  const open = await lume.views.instances(VIEWS.chat).catch(() => []);
+  for (const [pane, known] of [...(await paneRecords())]) {
+    if (known.form === "ui" && !open.some((one) => one.pane === pane)) chatViewGone(pane);
+  }
+  offerSoon();
+})();
 
 lume.services.export("list", () => terminalAgents());
 
@@ -397,18 +603,28 @@ async function folderForNew(): Promise<string> {
   return folder;
 }
 
-/** Opens a terminal that runs an agent's own program, beside a pane or in a tab. */
-async function openTerminal(agent: AgentDef, cwd: string, session: string | undefined, beside?: string): Promise<string> {
+/**
+ * Opens a terminal that runs an agent's own program, beside a pane or in a tab, started
+ * as a profile says where one is given. The pane is called by the agent's name and
+ * known by its picture, and what of the profile the program was not given is said.
+ */
+async function openTerminal(
+  agent: AgentDef,
+  cwd: string,
+  with_: { profile?: Profile | null; session?: string; chat?: string; beside?: string },
+): Promise<string> {
+  const profile = with_.profile ?? null;
+  const launch = terminalLaunch(agent, profile, with_.session, onWindows(cwd));
+  let opened: Awaited<ReturnType<typeof lume.sessions.spawn>>;
   try {
-    const opened = await lume.sessions.spawn(undefined, {
+    opened = await lume.sessions.spawn(undefined, {
       program: agent.tui.program,
-      args: tuiArgs(agent, session),
+      args: launch.args,
       cwd,
-      ...(agent.env && Object.keys(agent.env).length > 0 ? { env: { ...agent.env } } : {}),
-      place: beside === undefined ? "tab" : "right",
-      ...(beside === undefined ? {} : { pane: beside }),
+      ...(Object.keys(launch.env).length > 0 ? { env: launch.env } : {}),
+      place: with_.beside === undefined ? "tab" : "right",
+      ...(with_.beside === undefined ? {} : { pane: with_.beside }),
     });
-    return opened.pane;
   } catch (error) {
     const code = codeOf(error);
     if (code === "not_found") {
@@ -419,29 +635,53 @@ async function openTerminal(agent: AgentDef, cwd: string, session: string | unde
     }
     throw error;
   }
+  await setRecord(opened.pane, {
+    form: "terminal",
+    agent: agent.id,
+    cwd,
+    ...(profile ? { profile: profile.id } : {}),
+    ...(with_.chat ? { chat: with_.chat } : {}),
+    ...(with_.session ? { session: with_.session } : {}),
+    ...(typeof opened.session === "string" ? { term: opened.session } : {}),
+  });
+  await showHeader(opened.pane, "terminal", agent.acp !== null);
+  lume.layout.apply({ type: "pane_rename", pane: opened.pane, title: agent.label }).catch(() => {});
+  showPicture(opened.pane, agent.id).catch(() => {});
+  const note = profile ? skippedNote(profile, launch.skipped) : undefined;
+  if (note !== undefined) lume.ui.toast(note, "warning").catch(() => {});
+  return opened.pane;
 }
 
 async function openChat(state: ChatState, title: string): Promise<void> {
   await lume.ui.openView(VIEWS.chat, { state: state as unknown as never, place: "tab", title });
 }
 
+/**
+ * Opens a new session: with an agent or a profile that was asked for, or else with what
+ * new sessions use here, in the form that was asked for or that those say.
+ */
 async function newSession(agentId?: string, profileId?: string, view?: ViewKind): Promise<void> {
   const current = await readConfig();
   const here = await workspace();
   const defs = agentsOf(current).filter((agent) => enabled(current, here.key, agent.id));
-  const picked = resolve(current, here.key, await fallbackView());
-  const profile = profileId !== undefined ? (current.profiles.find((one) => one.id === profileId) ?? null) : agentId === undefined ? picked.profile : null;
+  const fallback = await fallbackView();
+  let picked = resolve(current, here.key, fallback);
+  if (agentId === undefined && profileId === undefined && !picked.profile && !defaultsFor(current, here.key).agent) {
+    // Nothing was chosen for new sessions: the first agent that is on the machine.
+    const found = await Promise.all(defs.map(foundOf));
+    const usable = (agent: AgentDef) => {
+      const at = defs.findIndex((one) => one.id === agent.id);
+      return at >= 0 && Boolean(found[at]?.acp || found[at]?.tui);
+    };
+    picked = resolve(current, here.key, fallback, "sessions", usable);
+  }
+  const profile =
+    profileId !== undefined ? (current.profiles.find((one) => one.id === profileId) ?? null) : agentId === undefined ? picked.profile : null;
+  if (profileId !== undefined && profile === null) fail(ERRORS.noProfile, `There is no profile called ${profileId}.`);
   const wanted = profile?.agent ?? agentId ?? picked.agent?.id;
-  let agent = defs.find((one) => one.id === wanted) ?? null;
-  if (agent === null && agentId === undefined && profileId === undefined) {
-    // No default was chosen: the first agent that is on the machine.
-    for (const def of defs) {
-      const found = await foundOf(def);
-      if (found.acp || found.tui) {
-        agent = def;
-        break;
-      }
-    }
+  const agent = defs.find((one) => one.id === wanted) ?? null;
+  if (profile !== null && agent === null) {
+    fail(ERRORS.noProfile, `The agent of the profile ${profile.name} is turned off or is not there.`);
   }
   const shown = view ?? profile?.view ?? picked.view;
   if (agent === null) {
@@ -451,7 +691,7 @@ async function newSession(agentId?: string, profileId?: string, view?: ViewKind)
   }
   if (shown === "terminal") {
     const cwd = await folderForNew();
-    await openTerminal(agent, cwd, undefined);
+    await openTerminal(agent, cwd, { profile });
     return;
   }
   await openChat({ agent: agent.id, ...(profile ? { profile: profile.id } : {}) }, agent.label);
@@ -467,8 +707,8 @@ async function swapIn(old: string, made: string): Promise<void> {
 /** A terminal that runs an agent becomes that agent's chat, where the terminal was. */
 async function toUi(pane: string): Promise<void> {
   const current = await readConfig();
-  const records = await paneRecords();
-  const known = records[pane];
+  const before = (await paneRecords()).get(pane);
+  const known = before?.form === "terminal" ? before : undefined;
   const running = (await terminalAgents()).find((one) => one.pane === pane);
   const defs = agentsOf(current);
   const agent = defs.find((one) => one.id === known?.agent) ?? defs.find((one) => running && plain(one.tui.program) === running.program);
@@ -486,8 +726,9 @@ async function toUi(pane: string): Promise<void> {
   );
   if (!ok) return;
   const state: ChatState = {
-    ...(known ? { chat: known.chat } : {}),
+    ...(known?.chat ? { chat: known.chat } : {}),
     agent: agent.id,
+    ...(known?.profile ? { profile: known.profile } : {}),
     cwd,
     ...(known?.session ? { session: known.session } : {}),
     fromTerminal: true,
@@ -503,9 +744,19 @@ async function toUi(pane: string): Promise<void> {
   );
   const made = record(applied["created"])["pane"];
   if (typeof made !== "string") fail("failed", "The chat's pane was not made.");
-  await swapIn(pane, made);
+  // The new pane has its header, name and picture before it takes the terminal's place.
+  await setRecord(made, {
+    form: "ui",
+    agent: agent.id,
+    cwd,
+    ...(known?.chat ? { chat: known.chat } : {}),
+    ...(known?.profile ? { profile: known.profile } : {}),
+  });
+  await showHeader(made, "ui", true);
   await lume.layout.apply({ type: "pane_rename", pane: made, title: agent.label }).catch(() => {});
-  await setPaneRecord(pane, null);
+  await showPicture(made, agent.id).catch(() => {});
+  await swapIn(pane, made);
+  await setRecord(pane, null);
   offerSoon();
 }
 
@@ -515,19 +766,19 @@ async function toTerminal(instance: string, pane: string | undefined): Promise<v
   const released = await chats.release(instance);
   let made: string;
   try {
-    made = await openTerminal(released.agent, released.cwd, released.session, pane);
+    made = await openTerminal(released.agent, released.cwd, {
+      profile: released.profile,
+      chat: released.chat,
+      beside: pane,
+      ...(released.session ? { session: released.session } : {}),
+    });
   } catch (error) {
     // The terminal did not open: the chat goes on as it was.
     await chats.restart(instance, false).catch(() => {});
     throw error;
   }
-  await setPaneRecord(made, {
-    chat: released.chat,
-    agent: released.agent.id,
-    cwd: released.cwd,
-    ...(released.session ? { session: released.session } : {}),
-  });
   await swapIn(pane, made);
+  await setRecord(pane, null);
   offerSoon();
 }
 
@@ -557,7 +808,10 @@ lume.commands.register("new-chat-with", async () => {
       .map((profile) => ({
         id: `profile:${profile.id}`,
         label: profile.name,
-        detail: `Profile · ${defs.find((agent) => agent.id === profile.agent)?.label ?? profile.agent}${profile.notes ? ` · ${profile.notes}` : ""}`.slice(0, 200),
+        detail: ["Profile", defs.find((agent) => agent.id === profile.agent)?.label ?? profile.agent, profile.model ?? ""]
+          .filter((part) => part !== "")
+          .join(" · ")
+          .slice(0, 200),
       })),
     ...defs.flatMap((agent) => [
       { id: `ui:${agent.id}`, label: agent.label, detail: "As a chat" },
@@ -636,31 +890,40 @@ lume.commands.register("settings", async () => {
 // What the views ask for
 // ---------------------------------------------------------------------------------
 
-/** The chat panes whose header holds the switch to the terminal and the settings. */
-const chatPanes = new Map<string, string>();
-
-/** Puts a chat's controls in the header of its pane, beside the pane's own buttons. */
-function headerFor(instance: string, pane: string | undefined): void {
+/**
+ * A chat is in a pane: the pane is known for it, with the agent's name and picture, and
+ * has the switch and the settings in its header.
+ */
+async function chatShown(instance: string, pane: string | undefined): Promise<void> {
   if (pane === undefined) return;
-  chatPanes.set(instance, pane);
-  lume.status.set("view", { selected: "ui" }, pane).catch(() => {});
-  lume.status.set("agent-settings", { tooltip: "Agents, profiles and defaults" }, pane).catch(() => {});
+  const chat = chats.of(instance);
+  const before = (await paneRecords()).get(pane);
+  await setRecord(pane, {
+    form: "ui",
+    chat: chat.id,
+    ...(chat.agent ? { agent: chat.agent.id } : {}),
+    ...(chat.profile ? { profile: chat.profile.id } : {}),
+    ...(chat.cwd ? { cwd: chat.cwd } : {}),
+  });
+  await showHeader(pane, "ui", chat.agent !== null);
+  // Only as the agent changes: the user may have called the pane something since.
+  if (chat.agent && before?.agent !== chat.agent.id) {
+    lume.layout.apply({ type: "pane_rename", pane, title: chat.agent.label }).catch(() => {});
+  }
+  showPicture(pane, chat.agent?.id).catch(() => {});
 }
 
 lume.views.onClose((view) => {
   if (view.view !== VIEWS.chat) return;
   chats.closed(view.instance);
-  const pane = chatPanes.get(view.instance) ?? view.pane;
-  chatPanes.delete(view.instance);
-  if (pane !== undefined) {
-    if (!offered.has(pane)) lume.status.clear("view", pane).catch(() => {});
-    lume.status.clear("agent-settings", pane).catch(() => {});
-  }
+  // The header stays: the pane may only be out of sight for a while.
+  if (view.pane !== undefined) chatViewGone(view.pane);
 });
 
-lume.views.handle(CALLS.open, (args, from) => {
-  headerFor(from.instance, from.pane);
-  return chats.open(record(args) as ChatState, from.instance);
+lume.views.handle(CALLS.open, async (args, from) => {
+  const snapshot = await chats.open(record(args) as ChatState, from.instance);
+  await chatShown(from.instance, from.pane).catch(() => {});
+  return snapshot;
 });
 
 /** The chat in a pane, for a command run from that pane's header or menu. */
@@ -756,6 +1019,7 @@ lume.views.handle(CALLS.signIn, async (args, from) => {
 lume.views.handle(CALLS.choose, async (args, from) => {
   const { agent, profile } = record(args);
   await chats.choose(from.instance, typeof agent === "string" ? agent : undefined, typeof profile === "string" ? profile : undefined);
+  await chatShown(from.instance, from.pane).catch(() => {});
   return null;
 });
 
@@ -849,16 +1113,25 @@ lume.views.handle(CALLS.settingsGet, async (args) => {
   return settingsSnapshot();
 });
 
-async function settingsChanged(): Promise<void> {
+/** Tells the settings view how things stand now, if it is open. */
+async function postSettings(): Promise<void> {
+  if ((await lume.views.instances(VIEWS.settings).catch(() => [])).length === 0) return;
   const snapshot = await settingsSnapshot();
   await lume.views.post(VIEWS.settings, EVENTS.settings, snapshot as unknown as never).catch(() => {});
+}
+
+async function settingsChanged(): Promise<void> {
+  await postSettings();
   await chats.choicesChanged();
   offerSoon();
 }
 
 lume.views.handle(CALLS.settingsSet, async (args) => {
-  const next = cleanConfig(record(args)["config"]);
-  config = next;
+  const sent = cleanConfig(record(args)["config"]);
+  // What the configuration file added is the file's: it is not kept a second time here.
+  const next = withoutFile(sent, await storedConfig(), (await fromFile()).jobs);
+  stored = next;
+  merged = null;
   await lume.kv.set(CONFIG_KEY, next as unknown as never);
   await settingsChanged();
   return null;
@@ -878,8 +1151,9 @@ lume.views.handle(CALLS.allow, async (args) => {
 });
 
 lume.settings.onChange(() => {
-  void chats.choicesChanged();
-  offerSoon();
+  // The profiles and jobs written in the configuration file are read again.
+  merged = null;
+  void settingsChanged();
 });
 
 lume.workspace.onChange(() => {

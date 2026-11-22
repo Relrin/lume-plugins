@@ -4,98 +4,29 @@
  * workspace over that. Nothing here calls anything.
  */
 
-import type {
-  AgentDef,
-  AgentOverride,
-  Command,
-  Config,
-  Defaults,
-  Profile,
-  ViewKind,
-  WorkspaceConfig,
+import {
+  AGENT_MODES,
+  type AgentDef,
+  type AgentMode,
+  type AgentOverride,
+  type AgentState,
+  type Command,
+  type Config,
+  type Defaults,
+  type Effort,
+  EFFORTS,
+  type Found,
+  type Job,
+  JOBS,
+  NOTES_MAX,
+  type Profile,
+  type Uses,
+  type ViewKind,
+  type WorkspaceConfig,
 } from "../shared.ts";
+import { BUILT_IN, modeFromWord } from "./catalogue.ts";
 
-/**
- * The agents built in. An agent's terminal program is what the user installed; the
- * program that speaks the protocol is either the same one with an argument, or a small
- * program installed beside it. All of it can be changed in the settings.
- */
-export const BUILT_IN: readonly AgentDef[] = [
-  {
-    id: "claude",
-    label: "Claude Code",
-    tui: { program: "claude", args: [] },
-    acp: { program: "claude-agent-acp", args: [] },
-    acpFallbacks: ["claude-code-acp"],
-    resume: ["--resume", "{session}"],
-    install: "npm install -g @agentclientprotocol/claude-agent-acp",
-  },
-  {
-    id: "codex",
-    label: "Codex",
-    tui: { program: "codex", args: [] },
-    acp: { program: "codex-acp", args: [] },
-    resume: ["resume", "{session}"],
-    install: "npm install -g @agentclientprotocol/codex-acp",
-  },
-  {
-    id: "pi",
-    label: "Pi",
-    tui: { program: "pi", args: [] },
-    acp: { program: "pi-acp", args: [] },
-    resume: ["--session", "{session}"],
-    install: "npm install -g pi-acp",
-  },
-  {
-    id: "gemini",
-    label: "Gemini CLI",
-    tui: { program: "gemini", args: [] },
-    acp: { program: "gemini", args: ["--acp"] },
-    resume: ["--resume", "{session}"],
-  },
-  {
-    id: "opencode",
-    label: "OpenCode",
-    tui: { program: "opencode", args: [] },
-    acp: { program: "opencode", args: ["acp"] },
-    resume: ["--session", "{session}"],
-  },
-  {
-    id: "antigravity",
-    label: "Antigravity",
-    tui: { program: "agy", args: [] },
-    acp: { program: "agy", args: ["acp"] },
-    resume: [],
-  },
-  {
-    id: "copilot",
-    label: "GitHub Copilot",
-    tui: { program: "copilot", args: [] },
-    acp: { program: "copilot", args: ["--acp"] },
-    resume: ["--resume", "{session}"],
-  },
-  {
-    id: "cursor",
-    label: "Cursor",
-    tui: { program: "cursor-agent", args: [] },
-    acp: { program: "cursor-agent", args: ["acp"] },
-    resume: ["--resume", "{session}"],
-  },
-  {
-    id: "goose",
-    label: "Goose",
-    tui: { program: "goose", args: ["session"] },
-    acp: { program: "goose", args: ["acp"] },
-    resume: [],
-  },
-  {
-    id: "qwen",
-    label: "Qwen Code",
-    tui: { program: "qwen", args: [] },
-    acp: { program: "qwen", args: ["--acp"] },
-    resume: [],
-  },
-];
+export { BUILT_IN };
 
 /** The programs the plugin's manifest lets it run without asking the user again. */
 export const GRANTED: readonly string[] = [
@@ -154,6 +85,14 @@ export function defaultsFor(config: Config, workspace: string): Defaults {
   return { ...config.defaults, ...own };
 }
 
+/** The profile each kind of work uses in a workspace: its own choices, over the user's. */
+export function usesFor(config: Config, workspace: string): Uses {
+  const uses: Uses = { ...config.uses, ...(config.workspaces[workspace]?.uses ?? {}) };
+  // A workspace turns a kind of work off by naming no profile for it.
+  for (const job of JOBS) if (uses[job] === "") delete uses[job];
+  return uses;
+}
+
 export interface Resolved {
   readonly agent: AgentDef | null;
   readonly profile: Profile | null;
@@ -161,29 +100,43 @@ export interface Resolved {
 }
 
 /**
- * What a new conversation uses in a workspace. A profile, if one is the default and its
- * agent can be used, decides the agent; else the default agent; else the first agent
- * that is turned on and, where that is known, found on the machine.
+ * What a kind of work uses in a workspace. The profile chosen for it decides, if it is
+ * there and its agent is turned on and, where that is known, found on the machine.
+ * Without one, a new session is with the default agent, or else the first agent that
+ * can be used; any other kind of work is not done.
  */
 export function resolve(
   config: Config,
   workspace: string,
   fallbackView: ViewKind,
+  job: Job = "sessions",
   found?: (agent: AgentDef) => boolean,
 ): Resolved {
   const defaults = defaultsFor(config, workspace);
   const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id));
   const byId = (id: string | undefined) => agents.find((agent) => agent.id === id) ?? null;
-  const profile = config.profiles.find((one) => one.id === defaults.profile) ?? null;
-  const fromProfile = profile ? byId(profile.agent) : null;
-  if (profile && fromProfile) {
-    return { agent: fromProfile, profile, view: profile.view ?? defaults.view ?? fallbackView };
-  }
-  const chosen = byId(defaults.agent);
   const view = defaults.view ?? fallbackView;
+  const profile = config.profiles.find((one) => one.id === usesFor(config, workspace)[job]) ?? null;
+  const fromProfile = profile ? byId(profile.agent) : null;
+  if (profile && fromProfile && (!found || found(fromProfile))) {
+    return { agent: fromProfile, profile, view: profile.view ?? view };
+  }
+  if (job !== "sessions") return { agent: null, profile: null, view };
+  const chosen = byId(defaults.agent);
   if (chosen) return { agent: chosen, profile: null, view };
   const first = (found ? agents.find(found) : undefined) ?? agents[0] ?? null;
   return { agent: first, profile: null, view };
+}
+
+/**
+ * Whether an agent can be used, from which of its programs were found: as a terminal
+ * and a chat, as a terminal only, or not at all; not known where the plugin may not
+ * run one of them to see.
+ */
+export function agentState(found: Found): AgentState {
+  if (found.tui && found.acp) return "ready";
+  if (found.unknown) return "unknown";
+  return found.tui ? "limited" : "missing";
 }
 
 /** The arguments a terminal program is started with, to go on with a conversation or not. */
@@ -270,12 +223,155 @@ function defaultsOf(value: unknown): Defaults {
   const view = viewKind(given["view"]);
   return {
     ...(typeof given["agent"] === "string" ? { agent: given["agent"] } : {}),
-    ...(typeof given["profile"] === "string" ? { profile: given["profile"] } : {}),
     ...(view ? { view } : {}),
   };
 }
 
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+/** Whether a word can name a profile or an agent the user adds. */
+export function validId(id: string): boolean {
+  return ID.test(id);
+}
+
+/**
+ * The profiles kinds of work use, from whatever was stored. `orNone` keeps a kind that
+ * names no profile, which is how a workspace turns one off. Defaults once named the
+ * profile of new sessions themselves: `before` is such defaults, read where the kind
+ * is not set.
+ */
+function usesOf(value: unknown, orNone: boolean, before?: unknown): Uses {
+  const given = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const uses: Uses = {};
+  for (const job of JOBS) {
+    const id = given[job];
+    if (typeof id === "string" && (ID.test(id) || (orNone && id === ""))) uses[job] = id;
+  }
+  const old = (typeof before === "object" && before !== null ? before : {}) as Record<string, unknown>;
+  if (uses.sessions === undefined && typeof old["profile"] === "string" && ID.test(old["profile"])) {
+    uses.sessions = old["profile"];
+  }
+  return uses;
+}
+
+/**
+ * A profile from whatever was stored, sent or written in the configuration file, or
+ * nothing where it has no agent or no usable name. `slug` names one that is kept under
+ * its name, as the file keeps them. What is not what it should be is left out.
+ */
+export function cleanProfile(value: unknown, slug?: string): Profile | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const profile = value as Record<string, unknown>;
+  const id = slug ?? profile["id"];
+  const agent = profile["agent"];
+  if (typeof id !== "string" || !ID.test(id) || typeof agent !== "string" || agent === "") return null;
+  const named = typeof profile["name"] === "string" ? profile["name"].trim() : "";
+  // One written in the file may go by its slug alone.
+  if (named === "" && slug === undefined) return null;
+  const text = (key: string, max: number, pattern?: RegExp): string | undefined => {
+    const given = profile[key];
+    return typeof given === "string" && given !== "" && given.length <= max && (!pattern || pattern.test(given))
+      ? given
+      : undefined;
+  };
+  const provider = text("provider", 40, /^[a-z0-9][a-z0-9-]*$/);
+  const model = text("model", 200);
+  const effort = EFFORTS.find((one) => one === profile["effort"]) as Effort | undefined;
+  const word = profile["mode"];
+  const mode: AgentMode | undefined =
+    AGENT_MODES.find((one) => one === word) ?? (typeof word === "string" ? modeFromWord(agent, word) : undefined);
+  const view = viewKind(profile["view"]);
+  const notes = typeof profile["notes"] === "string" ? profile["notes"] : profile["instructions"];
+  return {
+    id,
+    name: (named === "" ? id : named).slice(0, 60),
+    agent,
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(mode ? { mode } : {}),
+    ...(view ? { view } : {}),
+    ...(typeof notes === "string" && notes !== "" ? { notes: notes.slice(0, NOTES_MAX) } : {}),
+  };
+}
+
+/** What the configuration file adds to what the user set up in the plugin's own view. */
+export interface FromFile {
+  readonly config: Config;
+  /** The kinds of work whose profile the file names. */
+  readonly jobs: readonly Job[];
+  /** What is wrong with what the file says, each as a line to show. */
+  readonly problems: readonly string[];
+}
+
+/**
+ * The configuration with the profiles and jobs of the configuration file laid over it.
+ * A profile of the file takes the place of one of the same name, and is marked as the
+ * file's. A job the file names uses the profile it names.
+ */
+export function withFile(config: Config, profiles: unknown, jobs: unknown): FromFile {
+  const problems: string[] = [];
+  const table = (value: unknown): Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  const agents = agentsOf(config);
+  const written: Profile[] = [];
+  for (const [slug, raw] of Object.entries(table(profiles))) {
+    if (!ID.test(slug)) {
+      problems.push(`profiles.${slug}: a profile is named in lower-case letters, digits and hyphens, 40 at most.`);
+      continue;
+    }
+    const profile = cleanProfile(raw, slug);
+    if (!profile) {
+      problems.push(`profiles.${slug}: it needs an agent.`);
+      continue;
+    }
+    const given = table(raw);
+    if (!agents.some((agent) => agent.id === profile.agent)) {
+      problems.push(`profiles.${slug}: there is no agent called ${profile.agent}.`);
+    }
+    for (const [key, allowed] of [
+      ["effort", EFFORTS.join(", ")],
+      ["mode", AGENT_MODES.join(", ")],
+      ["view", "ui, terminal"],
+    ] as const) {
+      if (given[key] !== undefined && profile[key] === undefined) {
+        problems.push(`profiles.${slug}.${key}: it is one of ${allowed}.`);
+      }
+    }
+    written.push({ ...profile, fromFile: true });
+  }
+  const all = [...written, ...config.profiles.filter((one) => !written.some((other) => other.id === one.id))];
+  const uses: Uses = { ...config.uses };
+  const named: Job[] = [];
+  for (const [key, id] of Object.entries(table(jobs))) {
+    const job = JOBS.find((one) => one === key);
+    if (!job) {
+      problems.push(`jobs.${key}: the kinds of work are ${JOBS.join(", ")}.`);
+    } else if (typeof id !== "string" || (id !== "" && !all.some((one) => one.id === id))) {
+      problems.push(`jobs.${key}: there is no profile called ${String(id)}.`);
+    } else {
+      if (id === "") delete uses[job];
+      else uses[job] = id;
+      named.push(job);
+    }
+  }
+  return { config: { ...config, profiles: all, uses }, jobs: named, problems };
+}
+
+/**
+ * What is kept of a configuration a view sent: nothing of what the file added. The
+ * profiles of the file are the file's to keep, and a job the file names keeps what the
+ * user had chosen for it before, for when the file names it no more.
+ */
+export function withoutFile(sent: Config, kept: Config, jobs: readonly Job[]): Config {
+  const uses: Uses = { ...sent.uses };
+  for (const job of jobs) {
+    const before = kept.uses[job];
+    if (before === undefined) delete uses[job];
+    else uses[job] = before;
+  }
+  return { ...sent, uses };
+}
 
 /**
  * A configuration as it is kept, from whatever was stored or sent: everything that is
@@ -316,23 +412,10 @@ export function cleanConfig(value: unknown): Config {
   }
   const profiles: Profile[] = [];
   for (const raw of Array.isArray(given["profiles"]) ? given["profiles"] : []) {
-    const profile = raw as Record<string, unknown> | null;
-    if (typeof profile !== "object" || profile === null) continue;
-    const { id, name, agent } = profile;
-    if (typeof id !== "string" || !ID.test(id) || profiles.some((one) => one.id === id)) continue;
-    if (typeof name !== "string" || name.trim() === "" || typeof agent !== "string") continue;
-    const view = viewKind(profile["view"]);
-    profiles.push({
-      id,
-      name: name.slice(0, 60),
-      agent,
-      ...(typeof profile["model"] === "string" && profile["model"] !== "" ? { model: profile["model"] } : {}),
-      ...(typeof profile["mode"] === "string" && profile["mode"] !== "" ? { mode: profile["mode"] } : {}),
-      ...(view ? { view } : {}),
-      ...(typeof profile["notes"] === "string" && profile["notes"] !== ""
-        ? { notes: profile["notes"].slice(0, 500) }
-        : {}),
-    });
+    // One the configuration file added is the file's to keep.
+    if ((raw as { fromFile?: unknown } | null)?.fromFile === true) continue;
+    const profile = cleanProfile(raw);
+    if (profile && !profiles.some((one) => one.id === profile.id)) profiles.push(profile);
   }
   const workspaces: Record<string, WorkspaceConfig> = {};
   for (const [key, raw] of Object.entries((given["workspaces"] as Record<string, unknown> | undefined) ?? {})) {
@@ -343,11 +426,20 @@ export function cleanConfig(value: unknown): Config {
       if (typeof value === "boolean") on[id] = value;
     }
     const defaults = defaultsOf(workspace["defaults"]);
-    if (Object.keys(defaults).length === 0 && Object.keys(on).length === 0) continue;
+    const uses = usesOf(workspace["uses"], true, workspace["defaults"]);
+    if (Object.keys(defaults).length === 0 && Object.keys(on).length === 0 && Object.keys(uses).length === 0) continue;
     workspaces[key] = {
       ...(Object.keys(defaults).length > 0 ? { defaults } : {}),
       ...(Object.keys(on).length > 0 ? { enabled: on } : {}),
+      ...(Object.keys(uses).length > 0 ? { uses } : {}),
     };
   }
-  return { agents, custom, profiles, defaults: defaultsOf(given["defaults"]), workspaces };
+  return {
+    agents,
+    custom,
+    profiles,
+    defaults: defaultsOf(given["defaults"]),
+    uses: usesOf(given["uses"], false, given["defaults"]),
+    workspaces,
+  };
 }

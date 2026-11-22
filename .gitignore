@@ -1,5 +1,7 @@
 node_modules/
 dist/
+vendor/
+
 # Plugins are installed from this repository as they are, so their built files are kept.
 !plugins/*/dist/
 *.tar.gz

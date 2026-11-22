@@ -11,7 +11,7 @@
 schema = 1
 id = "addons.coding-agents"
 name = "Coding agents"
-version = "1.1.0"
+version = "1.2.0"
 description = "Your coding agents as terminals or as chats: Markdown, diffs, diagrams and approvals, with a switch between the two."
 icon = "icons/agents.svg"
 license = "Apache-2.0"
@@ -102,6 +102,25 @@ id = "gear"
 file = "icons/gear.svg"
 tint = true
 
+# The marks of the agents the application has no tile for, which their panes are known
+# by. Those with colours of their own are shown as they are.
+[[contributes.images]]
+id = "codex"
+file = "icons/brands/codex.svg"
+
+[[contributes.images]]
+id = "goose"
+file = "icons/brands/goose.svg"
+tint = true
+
+[[contributes.images]]
+id = "antigravity"
+file = "icons/brands/antigravity.svg"
+
+[[contributes.images]]
+id = "pi"
+file = "icons/pi.svg"
+
 [[contributes.services]]
 name = "list"
 description = "The terminal panes that run a coding agent: their pane, program, title and folder."
@@ -159,15 +178,17 @@ id = "settings"
 title = "Agents, Profiles and Defaults"
 category = "Agents"
 
-# A new session with the default agent, from the top bar.
+# A new session from the top bar, with the profile new sessions use or else the default
+# agent. It stands last of the plugins' things there, beside the bar's own tools.
 [[contributes.status]]
 id = "new"
 slot = "topbar.right"
 kind = "icon"
-icon = "agents"
-label = "Agents"
+icon = "bot"
+label = "New agent session"
 tooltip = "New agent session"
 command = "new-chat"
+order = 1000
 
 # In the header of an agent's pane, with the pane's own buttons: which of its two forms
 # the agent is shown in, the one in use lit. Pressing the other switches the pane.
@@ -182,7 +203,8 @@ choices = [
   { value = "ui", label = "UI", icon = "window" },
 ]
 
-# Beside it in a chat's header: the agents' settings.
+# Beside it, in a terminal and in a chat alike: the agents' settings. A rule after it
+# sets the agent's things apart from the pane's own buttons.
 [[contributes.status]]
 id = "agent-settings"
 slot = "pane.header"
@@ -192,6 +214,7 @@ label = "Agents"
 tooltip = "Agents, profiles and defaults"
 command = "settings"
 after = "view"
+separator = true
 
 # A pane's menu: everything that can be done with the agent in it.
 [[contributes.menus]]
@@ -286,3 +309,30 @@ type = "string"
 default = "claude, codex, pi, gemini, opencode, agy, aider, qwen, amp, goose, cursor-agent, copilot"
 label = "Agent programs"
 help = "The programs that count as coding agents in a terminal, by name, separated by commas. Agents added in the plugin's own settings count too."
+
+# Profiles written in the configuration file, one table each by name, beside those made
+# in the plugin's own view:
+#
+#   [plugins."addons.coding-agents".profiles.code-review]
+#   agent = "claude"
+#   provider = "anthropic"
+#   model = "opus"
+#   effort = "high"
+#   mode = "read"
+#   notes = """Review for correctness first, then style."""
+[[contributes.settings]]
+key = "profiles"
+type = "table"
+default = {}
+help = "One table for each profile, by name: agent, and any of provider, model, effort (low, medium, high, max), mode (ask, auto, read), view (ui, terminal), name and notes."
+
+# The profile each kind of work uses, by the profile's name:
+#
+#   [plugins."addons.coding-agents".jobs]
+#   sessions = "everyday"
+#   review = "code-review"
+[[contributes.settings]]
+key = "jobs"
+type = "table"
+default = {}
+help = "The profile each kind of work uses: sessions, review, commit, pr."

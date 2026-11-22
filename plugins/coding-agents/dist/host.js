@@ -1,359 +1,4 @@
 (function() {
-	// src/host/agents.ts
-	/**
-	* The agents built in. An agent's terminal program is what the user installed; the
-	* program that speaks the protocol is either the same one with an argument, or a small
-	* program installed beside it. All of it can be changed in the settings.
-	*/
-	var BUILT_IN = [
-		{
-			id: "claude",
-			label: "Claude Code",
-			tui: {
-				program: "claude",
-				args: []
-			},
-			acp: {
-				program: "claude-agent-acp",
-				args: []
-			},
-			acpFallbacks: ["claude-code-acp"],
-			resume: ["--resume", "{session}"],
-			install: "npm install -g @agentclientprotocol/claude-agent-acp"
-		},
-		{
-			id: "codex",
-			label: "Codex",
-			tui: {
-				program: "codex",
-				args: []
-			},
-			acp: {
-				program: "codex-acp",
-				args: []
-			},
-			resume: ["resume", "{session}"],
-			install: "npm install -g @agentclientprotocol/codex-acp"
-		},
-		{
-			id: "pi",
-			label: "Pi",
-			tui: {
-				program: "pi",
-				args: []
-			},
-			acp: {
-				program: "pi-acp",
-				args: []
-			},
-			resume: ["--session", "{session}"],
-			install: "npm install -g pi-acp"
-		},
-		{
-			id: "gemini",
-			label: "Gemini CLI",
-			tui: {
-				program: "gemini",
-				args: []
-			},
-			acp: {
-				program: "gemini",
-				args: ["--acp"]
-			},
-			resume: ["--resume", "{session}"]
-		},
-		{
-			id: "opencode",
-			label: "OpenCode",
-			tui: {
-				program: "opencode",
-				args: []
-			},
-			acp: {
-				program: "opencode",
-				args: ["acp"]
-			},
-			resume: ["--session", "{session}"]
-		},
-		{
-			id: "antigravity",
-			label: "Antigravity",
-			tui: {
-				program: "agy",
-				args: []
-			},
-			acp: {
-				program: "agy",
-				args: ["acp"]
-			},
-			resume: []
-		},
-		{
-			id: "copilot",
-			label: "GitHub Copilot",
-			tui: {
-				program: "copilot",
-				args: []
-			},
-			acp: {
-				program: "copilot",
-				args: ["--acp"]
-			},
-			resume: ["--resume", "{session}"]
-		},
-		{
-			id: "cursor",
-			label: "Cursor",
-			tui: {
-				program: "cursor-agent",
-				args: []
-			},
-			acp: {
-				program: "cursor-agent",
-				args: ["acp"]
-			},
-			resume: ["--resume", "{session}"]
-		},
-		{
-			id: "goose",
-			label: "Goose",
-			tui: {
-				program: "goose",
-				args: ["session"]
-			},
-			acp: {
-				program: "goose",
-				args: ["acp"]
-			},
-			resume: []
-		},
-		{
-			id: "qwen",
-			label: "Qwen Code",
-			tui: {
-				program: "qwen",
-				args: []
-			},
-			acp: {
-				program: "qwen",
-				args: ["--acp"]
-			},
-			resume: []
-		}
-	];
-	/** The programs the plugin's manifest lets it run without asking the user again. */
-	var GRANTED = [...new Set(BUILT_IN.flatMap((agent) => [
-		agent.tui.program,
-		agent.acp?.program ?? "",
-		...agent.acpFallbacks ?? []
-	]))].filter((name) => name !== "");
-	/** A program's name without its folder and its ending: `C:\x\Claude.EXE` is `claude`. */
-	function plain(program) {
-		return (program.replace(/\\/g, "/").split("/").pop() ?? program).replace(/\.(exe|cmd|bat|ps1|sh|js|mjs)$/i, "").toLowerCase();
-	}
-	/** Whether a program is named as the application takes it: a name alone, never a path. */
-	function validProgram(name) {
-		return /^[A-Za-z0-9._+-]{1,64}$/.test(name);
-	}
-	function withOverride(agent, override) {
-		if (!override) return agent;
-		return {
-			...agent,
-			...override.tui ? { tui: override.tui } : {},
-			...override.acp !== void 0 ? { acp: override.acp } : {},
-			...override.resume ? { resume: override.resume } : {},
-			...override.env ? { env: override.env } : {}
-		};
-	}
-	/** Every agent, built in and added, as the user set it up. */
-	function agentsOf(config) {
-		const built = BUILT_IN.map((agent) => withOverride(agent, config.agents[agent.id]));
-		const ids = new Set(built.map((agent) => agent.id));
-		const custom = config.custom.filter((agent) => !ids.has(agent.id)).map((agent) => ({
-			...agent,
-			custom: true
-		}));
-		return [...built, ...custom];
-	}
-	/** Whether an agent is turned on, for the user and then for the workspace. */
-	function enabled(config, workspace, id) {
-		const here = config.workspaces[workspace]?.enabled?.[id];
-		if (here !== void 0) return here;
-		return config.agents[id]?.enabled !== false;
-	}
-	/** The key a workspace's own choices are kept under: its root folder, or its name. */
-	function workspaceKey(workspace) {
-		const root = workspace.root?.trim();
-		if (root) return root.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-		return `name:${workspace.name}`;
-	}
-	/** The defaults in force in a workspace: its own, over the user's. */
-	function defaultsFor(config, workspace) {
-		const own = config.workspaces[workspace]?.defaults ?? {};
-		return {
-			...config.defaults,
-			...own
-		};
-	}
-	/**
-	* What a new conversation uses in a workspace. A profile, if one is the default and its
-	* agent can be used, decides the agent; else the default agent; else the first agent
-	* that is turned on and, where that is known, found on the machine.
-	*/
-	function resolve(config, workspace, fallbackView, found) {
-		const defaults = defaultsFor(config, workspace);
-		const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id));
-		const byId = (id) => agents.find((agent) => agent.id === id) ?? null;
-		const profile = config.profiles.find((one) => one.id === defaults.profile) ?? null;
-		const fromProfile = profile ? byId(profile.agent) : null;
-		if (profile && fromProfile) return {
-			agent: fromProfile,
-			profile,
-			view: profile.view ?? defaults.view ?? fallbackView
-		};
-		const chosen = byId(defaults.agent);
-		const view = defaults.view ?? fallbackView;
-		if (chosen) return {
-			agent: chosen,
-			profile: null,
-			view
-		};
-		return {
-			agent: (found ? agents.find(found) : void 0) ?? agents[0] ?? null,
-			profile: null,
-			view
-		};
-	}
-	/** The arguments a terminal program is started with, to go on with a conversation or not. */
-	function tuiArgs(agent, session) {
-		const args = [...agent.tui.args];
-		if (session && agent.resume.length > 0 && /^[A-Za-z0-9._:-]{1,128}$/.test(session)) args.push(...agent.resume.map((part) => part.replace("{session}", session)));
-		return args;
-	}
-	/** Whether an agent's terminal program can go on with a conversation by its id. */
-	function canResume(agent) {
-		return agent.resume.some((part) => part.includes("{session}"));
-	}
-	/** A command as one line, for a field, and back. Arguments with spaces are quoted. */
-	function commandLine(command) {
-		if (!command) return "";
-		return [command.program, ...command.args].map((part) => /[\s"]/.test(part) || part === "" ? `"${part.replace(/"/g, "\\\"")}"` : part).join(" ");
-	}
-	function isCommand(value) {
-		const command = value;
-		return typeof command === "object" && command !== null && typeof command.program === "string" && validProgram(command.program) && Array.isArray(command.args) && command.args.every((arg) => typeof arg === "string");
-	}
-	function strings(value) {
-		return Array.isArray(value) ? value.filter((one) => typeof one === "string") : [];
-	}
-	/** The most variables kept for one agent, and the most of one's value. */
-	var ENV_MAX = 32;
-	var ENV_VALUE_MAX = 2e3;
-	/**
-	* The variables an agent's programs are given, from whatever was stored: names as a
-	* shell takes them, and nothing if none is left.
-	*/
-	function cleanEnv(value) {
-		if (typeof value !== "object" || value === null || Array.isArray(value)) return void 0;
-		const env = {};
-		let kept = 0;
-		for (const [name, text] of Object.entries(value)) {
-			if (kept >= ENV_MAX) break;
-			if (typeof text !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
-			env[name] = text.slice(0, ENV_VALUE_MAX);
-			kept += 1;
-		}
-		return kept > 0 ? env : void 0;
-	}
-	function viewKind(value) {
-		return value === "ui" || value === "terminal" ? value : void 0;
-	}
-	function defaultsOf(value) {
-		const given = typeof value === "object" && value !== null ? value : {};
-		const view = viewKind(given["view"]);
-		return {
-			...typeof given["agent"] === "string" ? { agent: given["agent"] } : {},
-			...typeof given["profile"] === "string" ? { profile: given["profile"] } : {},
-			...view ? { view } : {}
-		};
-	}
-	var ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
-	/**
-	* A configuration as it is kept, from whatever was stored or sent: everything that is
-	* not what it should be is left out, so that what is read back can be trusted.
-	*/
-	function cleanConfig(value) {
-		const given = typeof value === "object" && value !== null ? value : {};
-		const agents = {};
-		for (const [id, raw] of Object.entries(given["agents"] ?? {})) {
-			if (!BUILT_IN.some((agent) => agent.id === id) || typeof raw !== "object" || raw === null) continue;
-			const override = raw;
-			const env = cleanEnv(override["env"]);
-			agents[id] = {
-				...env ? { env } : {},
-				...typeof override["enabled"] === "boolean" ? { enabled: override["enabled"] } : {},
-				...isCommand(override["tui"]) ? { tui: override["tui"] } : {},
-				...override["acp"] === null ? { acp: null } : isCommand(override["acp"]) ? { acp: override["acp"] } : {},
-				...Array.isArray(override["resume"]) ? { resume: strings(override["resume"]) } : {}
-			};
-		}
-		const custom = [];
-		for (const raw of Array.isArray(given["custom"]) ? given["custom"] : []) {
-			const agent = raw;
-			if (typeof agent !== "object" || agent === null) continue;
-			const id = agent["id"];
-			if (typeof id !== "string" || !ID.test(id) || BUILT_IN.some((one) => one.id === id)) continue;
-			if (custom.some((one) => one.id === id) || !isCommand(agent["tui"])) continue;
-			const env = cleanEnv(agent["env"]);
-			custom.push({
-				...env ? { env } : {},
-				id,
-				label: typeof agent["label"] === "string" && agent["label"].trim() !== "" ? agent["label"].slice(0, 60) : id,
-				tui: agent["tui"],
-				acp: isCommand(agent["acp"]) ? agent["acp"] : null,
-				resume: strings(agent["resume"]),
-				custom: true
-			});
-		}
-		const profiles = [];
-		for (const raw of Array.isArray(given["profiles"]) ? given["profiles"] : []) {
-			const profile = raw;
-			if (typeof profile !== "object" || profile === null) continue;
-			const { id, name, agent } = profile;
-			if (typeof id !== "string" || !ID.test(id) || profiles.some((one) => one.id === id)) continue;
-			if (typeof name !== "string" || name.trim() === "" || typeof agent !== "string") continue;
-			const view = viewKind(profile["view"]);
-			profiles.push({
-				id,
-				name: name.slice(0, 60),
-				agent,
-				...typeof profile["model"] === "string" && profile["model"] !== "" ? { model: profile["model"] } : {},
-				...typeof profile["mode"] === "string" && profile["mode"] !== "" ? { mode: profile["mode"] } : {},
-				...view ? { view } : {},
-				...typeof profile["notes"] === "string" && profile["notes"] !== "" ? { notes: profile["notes"].slice(0, 500) } : {}
-			});
-		}
-		const workspaces = {};
-		for (const [key, raw] of Object.entries(given["workspaces"] ?? {})) {
-			if (typeof raw !== "object" || raw === null) continue;
-			const workspace = raw;
-			const on = {};
-			for (const [id, value] of Object.entries(workspace["enabled"] ?? {})) if (typeof value === "boolean") on[id] = value;
-			const defaults = defaultsOf(workspace["defaults"]);
-			if (Object.keys(defaults).length === 0 && Object.keys(on).length === 0) continue;
-			workspaces[key] = {
-				...Object.keys(defaults).length > 0 ? { defaults } : {},
-				...Object.keys(on).length > 0 ? { enabled: on } : {}
-			};
-		}
-		return {
-			agents,
-			custom,
-			profiles,
-			defaults: defaultsOf(given["defaults"]),
-			workspaces
-		};
-	}
 	// src/shared.ts
 	/**
 	* What the plugin's code and its views share: the names they call each other by, the
@@ -417,8 +62,885 @@
 		noFolder: "agents.no-folder",
 		/** The agent wants the user to sign in to it first. */
 		signIn: "agents.sign-in",
+		/** No profile was chosen for that kind of work, so it is not done. */
+		jobOff: "agents.job-off",
+		/** The profile that was named is not there, or its agent cannot be used. */
+		noProfile: "agents.no-profile",
 		unknown: "agents.unknown"
 	};
+	var EFFORTS = [
+		"low",
+		"medium",
+		"high",
+		"max"
+	];
+	var EFFORT_LABELS = {
+		low: "Low",
+		medium: "Medium",
+		high: "High",
+		max: "Max"
+	};
+	var AGENT_MODES = [
+		"ask",
+		"auto",
+		"read"
+	];
+	var MODE_LABELS = {
+		ask: "Ask before edits",
+		auto: "Auto-accept edits",
+		read: "Read-only"
+	};
+	var JOBS = [
+		"sessions",
+		"review",
+		"commit",
+		"pr"
+	];
+	/** The most a profile's instructions may hold. */
+	var NOTES_MAX = 4e3;
+	// src/host/catalogue.ts
+	/** Where models are run, by the names profiles use. */
+	var PROVIDERS = {
+		anthropic: {
+			name: "Anthropic",
+			icon: "provider-anthropic"
+		},
+		bedrock: {
+			name: "Amazon Bedrock",
+			icon: "provider-bedrock"
+		},
+		vertex: {
+			name: "Vertex AI",
+			icon: "provider-vertex"
+		},
+		openai: {
+			name: "OpenAI",
+			icon: "provider-openai"
+		},
+		azure: {
+			name: "Azure OpenAI",
+			icon: "provider-azure"
+		},
+		google: {
+			name: "Google AI",
+			icon: "provider-google"
+		},
+		github: {
+			name: "GitHub",
+			icon: "provider-github"
+		},
+		openrouter: {
+			name: "OpenRouter",
+			icon: "provider-openrouter"
+		},
+		ollama: {
+			name: "Ollama (local)",
+			icon: "provider-ollama"
+		},
+		cursor: {
+			name: "Cursor",
+			icon: "cursor"
+		},
+		qwen: {
+			name: "Qwen",
+			icon: "qwen"
+		}
+	};
+	var NO_MODES = {
+		ask: [],
+		auto: [],
+		read: []
+	};
+	var NO_EFFORTS = {
+		low: [],
+		medium: [],
+		high: [],
+		max: []
+	};
+	/** An agent whose efforts are called what a profile calls them. */
+	var PLAIN_EFFORTS = {
+		low: ["low"],
+		medium: ["medium"],
+		high: ["high"],
+		max: ["max", "xhigh"]
+	};
+	var CATALOGUE = [
+		{
+			id: "claude",
+			label: "Claude Code",
+			tui: {
+				program: "claude",
+				args: []
+			},
+			acp: {
+				program: "claude-agent-acp",
+				args: []
+			},
+			acpFallbacks: ["claude-code-acp"],
+			resume: ["--resume", "{session}"],
+			adapter: {
+				package: "@agentclientprotocol/claude-agent-acp",
+				bin: "claude-agent-acp"
+			},
+			install: "npm install -g @agentclientprotocol/claude-agent-acp",
+			installTui: "npm install -g @anthropic-ai/claude-code",
+			tile: "claude",
+			providers: [
+				"anthropic",
+				"bedrock",
+				"vertex"
+			],
+			apply: {
+				anthropic: {},
+				bedrock: { env: { CLAUDE_CODE_USE_BEDROCK: "1" } },
+				vertex: { env: { CLAUDE_CODE_USE_VERTEX: "1" } }
+			},
+			modes: {
+				ask: ["default"],
+				auto: ["acceptEdits"],
+				read: ["plan"]
+			},
+			efforts: PLAIN_EFFORTS,
+			flags: {
+				model: ["--model", "{value}"],
+				mode: {
+					ask: ["--permission-mode", "manual"],
+					auto: ["--permission-mode", "acceptEdits"],
+					read: ["--permission-mode", "plan"]
+				},
+				effort: {
+					low: ["--effort", "low"],
+					medium: ["--effort", "medium"],
+					high: ["--effort", "high"],
+					max: ["--effort", "max"]
+				}
+			},
+			models: { anthropic: [
+				{
+					id: "opus",
+					name: "Opus"
+				},
+				{
+					id: "sonnet",
+					name: "Sonnet"
+				},
+				{
+					id: "haiku",
+					name: "Haiku"
+				}
+			] }
+		},
+		{
+			id: "codex",
+			label: "Codex",
+			tui: {
+				program: "codex",
+				args: []
+			},
+			acp: {
+				program: "codex-acp",
+				args: []
+			},
+			resume: ["resume", "{session}"],
+			adapter: {
+				package: "@agentclientprotocol/codex-acp",
+				bin: "codex-acp"
+			},
+			install: "npm install -g @agentclientprotocol/codex-acp",
+			installTui: "npm install -g @openai/codex",
+			image: "codex",
+			providers: ["openai", "azure"],
+			apply: { openai: {} },
+			modes: {
+				ask: [],
+				auto: [],
+				read: ["read-only"]
+			},
+			efforts: PLAIN_EFFORTS,
+			flags: {
+				model: ["--model", "{value}"],
+				mode: {
+					ask: [],
+					read: ["--sandbox", "read-only"]
+				},
+				effort: {
+					low: ["-c", "model_reasoning_effort=low"],
+					medium: ["-c", "model_reasoning_effort=medium"],
+					high: ["-c", "model_reasoning_effort=high"],
+					max: ["-c", "model_reasoning_effort=max"]
+				}
+			},
+			models: {}
+		},
+		{
+			id: "pi",
+			label: "Pi",
+			tui: {
+				program: "pi",
+				args: []
+			},
+			acp: {
+				program: "pi-acp",
+				args: []
+			},
+			resume: ["--session", "{session}"],
+			adapter: {
+				package: "pi-acp",
+				bin: "pi-acp"
+			},
+			install: "npm install -g pi-acp",
+			installTui: "npm install -g @earendil-works/pi-coding-agent",
+			image: "pi",
+			providers: [
+				"anthropic",
+				"openai",
+				"openrouter",
+				"ollama"
+			],
+			apply: {
+				anthropic: {},
+				openai: {},
+				openrouter: {},
+				ollama: {}
+			},
+			providerInModel: true,
+			modes: NO_MODES,
+			efforts: {
+				low: ["low"],
+				medium: ["medium"],
+				high: ["high"],
+				max: [
+					"max",
+					"xhigh",
+					"high"
+				]
+			},
+			flags: {
+				model: ["--model", "{value}"],
+				effort: {
+					low: ["--thinking", "low"],
+					medium: ["--thinking", "medium"],
+					high: ["--thinking", "high"],
+					max: ["--thinking", "max"]
+				}
+			},
+			models: {}
+		},
+		{
+			id: "gemini",
+			label: "Gemini CLI",
+			tui: {
+				program: "gemini",
+				args: []
+			},
+			acp: {
+				program: "gemini",
+				args: ["--acp"]
+			},
+			resume: ["--resume", "{session}"],
+			installTui: "npm install -g @google/gemini-cli",
+			tile: "gemini",
+			providers: ["google", "vertex"],
+			apply: {
+				google: {},
+				vertex: { env: { GOOGLE_GENAI_USE_VERTEXAI: "true" } }
+			},
+			modes: {
+				ask: ["default"],
+				auto: ["autoEdit"],
+				read: ["plan"]
+			},
+			efforts: NO_EFFORTS,
+			flags: {
+				model: ["--model", "{value}"],
+				mode: {
+					ask: ["--approval-mode", "default"],
+					auto: ["--approval-mode", "auto_edit"],
+					read: ["--approval-mode", "plan"]
+				}
+			},
+			models: {}
+		},
+		{
+			id: "opencode",
+			label: "OpenCode",
+			tui: {
+				program: "opencode",
+				args: []
+			},
+			acp: {
+				program: "opencode",
+				args: ["acp"]
+			},
+			resume: ["--session", "{session}"],
+			installTui: "npm install -g opencode-ai",
+			tile: "opencode",
+			providers: [
+				"anthropic",
+				"openai",
+				"openrouter"
+			],
+			apply: {
+				anthropic: {},
+				openai: {},
+				openrouter: {}
+			},
+			providerInModel: true,
+			modes: NO_MODES,
+			efforts: PLAIN_EFFORTS,
+			flags: {},
+			models: {}
+		},
+		{
+			id: "antigravity",
+			label: "Antigravity",
+			tui: {
+				program: "agy",
+				args: []
+			},
+			acp: {
+				program: "agy",
+				args: ["acp"]
+			},
+			resume: [],
+			installTui: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+			image: "antigravity",
+			providers: ["google"],
+			apply: { google: {} },
+			modes: NO_MODES,
+			efforts: NO_EFFORTS,
+			flags: {
+				model: ["--model", "{value}"],
+				mode: {
+					ask: [],
+					auto: ["--mode=accept-edits"],
+					read: ["--mode=plan"]
+				}
+			},
+			models: {}
+		},
+		{
+			id: "copilot",
+			label: "GitHub Copilot",
+			tui: {
+				program: "copilot",
+				args: []
+			},
+			acp: {
+				program: "copilot",
+				args: ["--acp"]
+			},
+			resume: ["--resume", "{session}"],
+			installTui: "npm install -g @github/copilot",
+			tile: "copilot",
+			providers: ["github"],
+			apply: { github: {} },
+			modes: NO_MODES,
+			efforts: NO_EFFORTS,
+			flags: {
+				model: ["--model={value}"],
+				mode: {
+					ask: ["--mode=interactive"],
+					read: ["--mode=plan"]
+				},
+				effort: {
+					low: ["--effort=low"],
+					medium: ["--effort=medium"],
+					high: ["--effort=high"],
+					max: ["--effort=max"]
+				}
+			},
+			models: {}
+		},
+		{
+			id: "cursor",
+			label: "Cursor",
+			tui: {
+				program: "cursor-agent",
+				args: []
+			},
+			acp: {
+				program: "cursor-agent",
+				args: ["acp"]
+			},
+			resume: ["--resume", "{session}"],
+			installTui: "curl https://cursor.com/install -fsS | bash",
+			tile: "cursor",
+			providers: ["cursor"],
+			apply: { cursor: {} },
+			modes: {
+				ask: ["agent"],
+				auto: [],
+				read: ["plan"]
+			},
+			efforts: NO_EFFORTS,
+			flags: {
+				model: ["--model", "{value}"],
+				mode: {
+					ask: [],
+					read: ["--mode", "plan"]
+				}
+			},
+			models: {}
+		},
+		{
+			id: "goose",
+			label: "Goose",
+			tui: {
+				program: "goose",
+				args: ["session"]
+			},
+			acp: {
+				program: "goose",
+				args: ["acp"]
+			},
+			resume: [],
+			installTui: "brew install block-goose-cli",
+			image: "goose",
+			providers: [
+				"anthropic",
+				"openai",
+				"ollama"
+			],
+			apply: {},
+			modes: NO_MODES,
+			efforts: NO_EFFORTS,
+			flags: {},
+			models: {}
+		},
+		{
+			id: "qwen",
+			label: "Qwen Code",
+			tui: {
+				program: "qwen",
+				args: []
+			},
+			acp: {
+				program: "qwen",
+				args: ["--acp"]
+			},
+			resume: [],
+			installTui: "npm install -g @qwen-code/qwen-code",
+			tile: "qwen",
+			providers: ["qwen"],
+			apply: { qwen: {} },
+			modes: NO_MODES,
+			efforts: PLAIN_EFFORTS,
+			flags: {
+				model: ["--model", "{value}"],
+				mode: {
+					ask: ["--approval-mode", "default"],
+					auto: ["--approval-mode", "auto-edit"],
+					read: ["--approval-mode", "plan"]
+				}
+			},
+			models: {}
+		}
+	];
+	/** The agents built in, as the rest of the plugin has them: what the user may change. */
+	var BUILT_IN = CATALOGUE.map((agent) => ({
+		id: agent.id,
+		label: agent.label,
+		tui: agent.tui,
+		acp: agent.acp,
+		...agent.acpFallbacks ? { acpFallbacks: agent.acpFallbacks } : {},
+		resume: agent.resume,
+		...agent.install ? { install: agent.install } : {}
+	}));
+	/** What is known of an agent beyond its programs; nothing of one the user added. */
+	function catalogueOf(id) {
+		return id === void 0 ? void 0 : CATALOGUE.find((agent) => agent.id === id);
+	}
+	/** The picture a pane that runs an agent is known by: a tile, or one of the plugin's. */
+	function pictureOf(id) {
+		const known = catalogueOf(id);
+		return known?.tile ?? known?.image ?? "agents";
+	}
+	/**
+	* The agent's ids for a mode a profile names, in the order they are tried. An agent the
+	* user added has none: what it calls its modes is not known.
+	*/
+	function modeIds(id, mode) {
+		return catalogueOf(id)?.modes[mode] ?? [];
+	}
+	/** The agent's values for an effort; an agent the user added is tried with the plain word. */
+	function effortIds(id, effort) {
+		const known = catalogueOf(id);
+		return known ? known.efforts[effort] : PLAIN_EFFORTS[effort];
+	}
+	/**
+	* The mode a profile meant by a word of the agent's own, as profiles were once kept:
+	* `plan` for Claude Code is read-only. Nothing where the word is not known.
+	*/
+	function modeFromWord(id, word) {
+		if (word === "ask" || word === "auto" || word === "read") return word;
+		const known = catalogueOf(id);
+		if (!known) return void 0;
+		for (const mode of [
+			"ask",
+			"auto",
+			"read"
+		]) if (known.modes[mode].includes(word)) return mode;
+	}
+	// src/host/agents.ts
+	/**
+	* The coding agents the plugin knows of, and what the user made of them: which are
+	* turned on, which were added, the profiles and the defaults, for the user and for one
+	* workspace over that. Nothing here calls anything.
+	*/
+	/** The programs the plugin's manifest lets it run without asking the user again. */
+	var GRANTED = [...new Set(BUILT_IN.flatMap((agent) => [
+		agent.tui.program,
+		agent.acp?.program ?? "",
+		...agent.acpFallbacks ?? []
+	]))].filter((name) => name !== "");
+	/** A program's name without its folder and its ending: `C:\x\Claude.EXE` is `claude`. */
+	function plain(program) {
+		return (program.replace(/\\/g, "/").split("/").pop() ?? program).replace(/\.(exe|cmd|bat|ps1|sh|js|mjs)$/i, "").toLowerCase();
+	}
+	/** Whether a program is named as the application takes it: a name alone, never a path. */
+	function validProgram(name) {
+		return /^[A-Za-z0-9._+-]{1,64}$/.test(name);
+	}
+	function withOverride(agent, override) {
+		if (!override) return agent;
+		return {
+			...agent,
+			...override.tui ? { tui: override.tui } : {},
+			...override.acp !== void 0 ? { acp: override.acp } : {},
+			...override.resume ? { resume: override.resume } : {},
+			...override.env ? { env: override.env } : {}
+		};
+	}
+	/** Every agent, built in and added, as the user set it up. */
+	function agentsOf(config) {
+		const built = BUILT_IN.map((agent) => withOverride(agent, config.agents[agent.id]));
+		const ids = new Set(built.map((agent) => agent.id));
+		const custom = config.custom.filter((agent) => !ids.has(agent.id)).map((agent) => ({
+			...agent,
+			custom: true
+		}));
+		return [...built, ...custom];
+	}
+	/** Whether an agent is turned on, for the user and then for the workspace. */
+	function enabled(config, workspace, id) {
+		const here = config.workspaces[workspace]?.enabled?.[id];
+		if (here !== void 0) return here;
+		return config.agents[id]?.enabled !== false;
+	}
+	/** The key a workspace's own choices are kept under: its root folder, or its name. */
+	function workspaceKey(workspace) {
+		const root = workspace.root?.trim();
+		if (root) return root.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+		return `name:${workspace.name}`;
+	}
+	/** The defaults in force in a workspace: its own, over the user's. */
+	function defaultsFor(config, workspace) {
+		const own = config.workspaces[workspace]?.defaults ?? {};
+		return {
+			...config.defaults,
+			...own
+		};
+	}
+	/** The profile each kind of work uses in a workspace: its own choices, over the user's. */
+	function usesFor(config, workspace) {
+		const uses = {
+			...config.uses,
+			...config.workspaces[workspace]?.uses ?? {}
+		};
+		for (const job of JOBS) if (uses[job] === "") delete uses[job];
+		return uses;
+	}
+	/**
+	* What a kind of work uses in a workspace. The profile chosen for it decides, if it is
+	* there and its agent is turned on and, where that is known, found on the machine.
+	* Without one, a new session is with the default agent, or else the first agent that
+	* can be used; any other kind of work is not done.
+	*/
+	function resolve(config, workspace, fallbackView, job = "sessions", found) {
+		const defaults = defaultsFor(config, workspace);
+		const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id));
+		const byId = (id) => agents.find((agent) => agent.id === id) ?? null;
+		const view = defaults.view ?? fallbackView;
+		const profile = config.profiles.find((one) => one.id === usesFor(config, workspace)[job]) ?? null;
+		const fromProfile = profile ? byId(profile.agent) : null;
+		if (profile && fromProfile && (!found || found(fromProfile))) return {
+			agent: fromProfile,
+			profile,
+			view: profile.view ?? view
+		};
+		if (job !== "sessions") return {
+			agent: null,
+			profile: null,
+			view
+		};
+		const chosen = byId(defaults.agent);
+		if (chosen) return {
+			agent: chosen,
+			profile: null,
+			view
+		};
+		return {
+			agent: (found ? agents.find(found) : void 0) ?? agents[0] ?? null,
+			profile: null,
+			view
+		};
+	}
+	/**
+	* Whether an agent can be used, from which of its programs were found: as a terminal
+	* and a chat, as a terminal only, or not at all; not known where the plugin may not
+	* run one of them to see.
+	*/
+	function agentState(found) {
+		if (found.tui && found.acp) return "ready";
+		if (found.unknown) return "unknown";
+		return found.tui ? "limited" : "missing";
+	}
+	/** The arguments a terminal program is started with, to go on with a conversation or not. */
+	function tuiArgs(agent, session) {
+		const args = [...agent.tui.args];
+		if (session && agent.resume.length > 0 && /^[A-Za-z0-9._:-]{1,128}$/.test(session)) args.push(...agent.resume.map((part) => part.replace("{session}", session)));
+		return args;
+	}
+	/** Whether an agent's terminal program can go on with a conversation by its id. */
+	function canResume(agent) {
+		return agent.resume.some((part) => part.includes("{session}"));
+	}
+	/** A command as one line, for a field, and back. Arguments with spaces are quoted. */
+	function commandLine(command) {
+		if (!command) return "";
+		return [command.program, ...command.args].map((part) => /[\s"]/.test(part) || part === "" ? `"${part.replace(/"/g, "\\\"")}"` : part).join(" ");
+	}
+	function isCommand(value) {
+		const command = value;
+		return typeof command === "object" && command !== null && typeof command.program === "string" && validProgram(command.program) && Array.isArray(command.args) && command.args.every((arg) => typeof arg === "string");
+	}
+	function strings(value) {
+		return Array.isArray(value) ? value.filter((one) => typeof one === "string") : [];
+	}
+	/** The most variables kept for one agent, and the most of one's value. */
+	var ENV_MAX = 32;
+	var ENV_VALUE_MAX = 2e3;
+	/**
+	* The variables an agent's programs are given, from whatever was stored: names as a
+	* shell takes them, and nothing if none is left.
+	*/
+	function cleanEnv(value) {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) return void 0;
+		const env = {};
+		let kept = 0;
+		for (const [name, text] of Object.entries(value)) {
+			if (kept >= ENV_MAX) break;
+			if (typeof text !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+			env[name] = text.slice(0, ENV_VALUE_MAX);
+			kept += 1;
+		}
+		return kept > 0 ? env : void 0;
+	}
+	function viewKind(value) {
+		return value === "ui" || value === "terminal" ? value : void 0;
+	}
+	function defaultsOf(value) {
+		const given = typeof value === "object" && value !== null ? value : {};
+		const view = viewKind(given["view"]);
+		return {
+			...typeof given["agent"] === "string" ? { agent: given["agent"] } : {},
+			...view ? { view } : {}
+		};
+	}
+	var ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+	/**
+	* The profiles kinds of work use, from whatever was stored. `orNone` keeps a kind that
+	* names no profile, which is how a workspace turns one off. Defaults once named the
+	* profile of new sessions themselves: `before` is such defaults, read where the kind
+	* is not set.
+	*/
+	function usesOf(value, orNone, before) {
+		const given = typeof value === "object" && value !== null ? value : {};
+		const uses = {};
+		for (const job of JOBS) {
+			const id = given[job];
+			if (typeof id === "string" && (ID.test(id) || orNone && id === "")) uses[job] = id;
+		}
+		const old = typeof before === "object" && before !== null ? before : {};
+		if (uses.sessions === void 0 && typeof old["profile"] === "string" && ID.test(old["profile"])) uses.sessions = old["profile"];
+		return uses;
+	}
+	/**
+	* A profile from whatever was stored, sent or written in the configuration file, or
+	* nothing where it has no agent or no usable name. `slug` names one that is kept under
+	* its name, as the file keeps them. What is not what it should be is left out.
+	*/
+	function cleanProfile(value, slug) {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+		const profile = value;
+		const id = slug ?? profile["id"];
+		const agent = profile["agent"];
+		if (typeof id !== "string" || !ID.test(id) || typeof agent !== "string" || agent === "") return null;
+		const named = typeof profile["name"] === "string" ? profile["name"].trim() : "";
+		if (named === "" && slug === void 0) return null;
+		const text = (key, max, pattern) => {
+			const given = profile[key];
+			return typeof given === "string" && given !== "" && given.length <= max && (!pattern || pattern.test(given)) ? given : void 0;
+		};
+		const provider = text("provider", 40, /^[a-z0-9][a-z0-9-]*$/);
+		const model = text("model", 200);
+		const effort = EFFORTS.find((one) => one === profile["effort"]);
+		const word = profile["mode"];
+		const mode = AGENT_MODES.find((one) => one === word) ?? (typeof word === "string" ? modeFromWord(agent, word) : void 0);
+		const view = viewKind(profile["view"]);
+		const notes = typeof profile["notes"] === "string" ? profile["notes"] : profile["instructions"];
+		return {
+			id,
+			name: (named === "" ? id : named).slice(0, 60),
+			agent,
+			...provider ? { provider } : {},
+			...model ? { model } : {},
+			...effort ? { effort } : {},
+			...mode ? { mode } : {},
+			...view ? { view } : {},
+			...typeof notes === "string" && notes !== "" ? { notes: notes.slice(0, NOTES_MAX) } : {}
+		};
+	}
+	/**
+	* The configuration with the profiles and jobs of the configuration file laid over it.
+	* A profile of the file takes the place of one of the same name, and is marked as the
+	* file's. A job the file names uses the profile it names.
+	*/
+	function withFile(config, profiles, jobs) {
+		const problems = [];
+		const table = (value) => typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+		const agents = agentsOf(config);
+		const written = [];
+		for (const [slug, raw] of Object.entries(table(profiles))) {
+			if (!ID.test(slug)) {
+				problems.push(`profiles.${slug}: a profile is named in lower-case letters, digits and hyphens, 40 at most.`);
+				continue;
+			}
+			const profile = cleanProfile(raw, slug);
+			if (!profile) {
+				problems.push(`profiles.${slug}: it needs an agent.`);
+				continue;
+			}
+			const given = table(raw);
+			if (!agents.some((agent) => agent.id === profile.agent)) problems.push(`profiles.${slug}: there is no agent called ${profile.agent}.`);
+			for (const [key, allowed] of [
+				["effort", EFFORTS.join(", ")],
+				["mode", AGENT_MODES.join(", ")],
+				["view", "ui, terminal"]
+			]) if (given[key] !== void 0 && profile[key] === void 0) problems.push(`profiles.${slug}.${key}: it is one of ${allowed}.`);
+			written.push({
+				...profile,
+				fromFile: true
+			});
+		}
+		const all = [...written, ...config.profiles.filter((one) => !written.some((other) => other.id === one.id))];
+		const uses = { ...config.uses };
+		const named = [];
+		for (const [key, id] of Object.entries(table(jobs))) {
+			const job = JOBS.find((one) => one === key);
+			if (!job) problems.push(`jobs.${key}: the kinds of work are ${JOBS.join(", ")}.`);
+			else if (typeof id !== "string" || id !== "" && !all.some((one) => one.id === id)) problems.push(`jobs.${key}: there is no profile called ${String(id)}.`);
+			else {
+				if (id === "") delete uses[job];
+				else uses[job] = id;
+				named.push(job);
+			}
+		}
+		return {
+			config: {
+				...config,
+				profiles: all,
+				uses
+			},
+			jobs: named,
+			problems
+		};
+	}
+	/**
+	* What is kept of a configuration a view sent: nothing of what the file added. The
+	* profiles of the file are the file's to keep, and a job the file names keeps what the
+	* user had chosen for it before, for when the file names it no more.
+	*/
+	function withoutFile(sent, kept, jobs) {
+		const uses = { ...sent.uses };
+		for (const job of jobs) {
+			const before = kept.uses[job];
+			if (before === void 0) delete uses[job];
+			else uses[job] = before;
+		}
+		return {
+			...sent,
+			uses
+		};
+	}
+	/**
+	* A configuration as it is kept, from whatever was stored or sent: everything that is
+	* not what it should be is left out, so that what is read back can be trusted.
+	*/
+	function cleanConfig(value) {
+		const given = typeof value === "object" && value !== null ? value : {};
+		const agents = {};
+		for (const [id, raw] of Object.entries(given["agents"] ?? {})) {
+			if (!BUILT_IN.some((agent) => agent.id === id) || typeof raw !== "object" || raw === null) continue;
+			const override = raw;
+			const env = cleanEnv(override["env"]);
+			agents[id] = {
+				...env ? { env } : {},
+				...typeof override["enabled"] === "boolean" ? { enabled: override["enabled"] } : {},
+				...isCommand(override["tui"]) ? { tui: override["tui"] } : {},
+				...override["acp"] === null ? { acp: null } : isCommand(override["acp"]) ? { acp: override["acp"] } : {},
+				...Array.isArray(override["resume"]) ? { resume: strings(override["resume"]) } : {}
+			};
+		}
+		const custom = [];
+		for (const raw of Array.isArray(given["custom"]) ? given["custom"] : []) {
+			const agent = raw;
+			if (typeof agent !== "object" || agent === null) continue;
+			const id = agent["id"];
+			if (typeof id !== "string" || !ID.test(id) || BUILT_IN.some((one) => one.id === id)) continue;
+			if (custom.some((one) => one.id === id) || !isCommand(agent["tui"])) continue;
+			const env = cleanEnv(agent["env"]);
+			custom.push({
+				...env ? { env } : {},
+				id,
+				label: typeof agent["label"] === "string" && agent["label"].trim() !== "" ? agent["label"].slice(0, 60) : id,
+				tui: agent["tui"],
+				acp: isCommand(agent["acp"]) ? agent["acp"] : null,
+				resume: strings(agent["resume"]),
+				custom: true
+			});
+		}
+		const profiles = [];
+		for (const raw of Array.isArray(given["profiles"]) ? given["profiles"] : []) {
+			if (raw?.fromFile === true) continue;
+			const profile = cleanProfile(raw);
+			if (profile && !profiles.some((one) => one.id === profile.id)) profiles.push(profile);
+		}
+		const workspaces = {};
+		for (const [key, raw] of Object.entries(given["workspaces"] ?? {})) {
+			if (typeof raw !== "object" || raw === null) continue;
+			const workspace = raw;
+			const on = {};
+			for (const [id, value] of Object.entries(workspace["enabled"] ?? {})) if (typeof value === "boolean") on[id] = value;
+			const defaults = defaultsOf(workspace["defaults"]);
+			const uses = usesOf(workspace["uses"], true, workspace["defaults"]);
+			if (Object.keys(defaults).length === 0 && Object.keys(on).length === 0 && Object.keys(uses).length === 0) continue;
+			workspaces[key] = {
+				...Object.keys(defaults).length > 0 ? { defaults } : {},
+				...Object.keys(on).length > 0 ? { enabled: on } : {},
+				...Object.keys(uses).length > 0 ? { uses } : {}
+			};
+		}
+		return {
+			agents,
+			custom,
+			profiles,
+			defaults: defaultsOf(given["defaults"]),
+			uses: usesOf(given["uses"], false, given["defaults"]),
+			workspaces
+		};
+	}
 	// src/host/rpc.ts
 	/** A request the other side refused, or that went unanswered because the link ended. */
 	var RpcFailure = class extends Error {
@@ -1241,6 +1763,195 @@
 		};
 		return block;
 	}
+	// src/host/launch.ts
+	/**
+	* What an agent is started with for a profile: the arguments and the variables of its
+	* terminal program, and of the program that speaks the protocol for it, in the agent's
+	* own words. Whatever of the profile the agent has no word for is left out and named,
+	* so that the user can be told; it never stops the agent from starting.
+	*
+	* Nothing here calls anything.
+	*/
+	/**
+	* Whether an argument can be given to a batch file on Windows, where the application
+	* refuses one that is empty or holds a space or a character `cmd` reads as its own.
+	*/
+	function batchSafe(arg) {
+		return arg !== "" && !/[\s"&|<>^%!()]/.test(arg);
+	}
+	/** Whether a folder is one of Windows', where an agent's program may be a batch file. */
+	function onWindows(cwd) {
+		return /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith("\\\\");
+	}
+	function shown(part, profile) {
+		if (part === "mode") return profile.mode ? MODE_LABELS[profile.mode] : "";
+		if (part === "effort") return profile.effort ? EFFORT_LABELS[profile.effort] : "";
+		if (part === "instructions") return "";
+		return profile[part] ?? "";
+	}
+	var NO_WORD = "the agent has no setting for it that is known";
+	/** The variables a profile's provider adds, under the agent's own, which win. */
+	function envOf(agent, profile) {
+		return {
+			...(profile?.provider ? catalogueOf(agent.id)?.apply[profile.provider] : void 0)?.env ?? {},
+			...agent.env ?? {}
+		};
+	}
+	/** Whether the agent can be told of the profile's provider at all. */
+	function providerSkipped(agent, profile) {
+		if (!profile.provider || catalogueOf(agent.id)?.apply[profile.provider] !== void 0) return [];
+		return [{
+			part: "provider",
+			value: profile.provider,
+			why: NO_WORD
+		}];
+	}
+	/**
+	* The arguments and variables of an agent's terminal program for a profile, going on
+	* with a conversation or not. With `batch`, an argument the profile adds that a batch
+	* file cannot be given is left out, with the rest of its flag.
+	*/
+	function terminalLaunch(agent, profile, session, batch) {
+		const args = [...agent.tui.args];
+		const skipped = [];
+		if (profile) {
+			const known = catalogueOf(agent.id);
+			const flags = known?.flags ?? {};
+			const add = (part, group, value) => {
+				if (group === void 0) {
+					skipped.push({
+						part,
+						value: shown(part, profile),
+						why: NO_WORD
+					});
+					return;
+				}
+				const filled = group.map((one) => value === void 0 ? one : one.replace("{value}", value));
+				if (batch && !filled.every(batchSafe)) {
+					skipped.push({
+						part,
+						value: shown(part, profile),
+						why: "it cannot be written as an argument here"
+					});
+					return;
+				}
+				args.push(...filled);
+			};
+			skipped.push(...providerSkipped(agent, profile));
+			if (profile.provider) add("provider", known?.apply[profile.provider]?.tuiArgs ?? []);
+			if (profile.model && profile.model !== "default") add("model", flags.model, profile.model);
+			if (profile.mode) add("mode", flags.mode?.[profile.mode]);
+			if (profile.effort) add("effort", flags.effort?.[profile.effort]);
+			if (profile.notes) skipped.push({
+				part: "instructions",
+				value: "",
+				why: "a terminal is given none; they go with a chat's first message"
+			});
+		}
+		args.push(...tuiArgs({
+			...agent,
+			tui: {
+				program: agent.tui.program,
+				args: []
+			}
+		}, session));
+		return {
+			args,
+			env: envOf(agent, profile),
+			skipped: dedupe(skipped)
+		};
+	}
+	/** The program that speaks the protocol for an agent, as a profile has it started. */
+	function chatLaunch(agent, profile) {
+		const acp = agent.acp;
+		const applied = profile?.provider ? catalogueOf(agent.id)?.apply[profile.provider] : void 0;
+		return {
+			command: acp ? {
+				program: acp.program,
+				args: [...acp.args, ...applied?.acpArgs ?? []]
+			} : null,
+			env: envOf(agent, profile),
+			skipped: profile ? providerSkipped(agent, profile) : []
+		};
+	}
+	function dedupe(skipped) {
+		return skipped.filter((one, index) => skipped.findIndex((other) => other.part === one.part) === index);
+	}
+	/**
+	* What of a profile a running agent takes: its model if the agent offers it, and its
+	* mode and effort by the first of the agent's words for them that it offers.
+	*/
+	function chatSettings(agent, profile, offered) {
+		const skipped = [];
+		const first = (ids, among) => ids.find((id) => among.includes(id));
+		let model;
+		if (profile.model) {
+			if (offered.models.includes(profile.model)) model = profile.model;
+			else skipped.push({
+				part: "model",
+				value: profile.model,
+				why: "the agent does not offer it now"
+			});
+		}
+		const pick = (part, ids, among) => {
+			const found = first(ids, among);
+			if (found === void 0) skipped.push({
+				part,
+				value: shown(part, profile),
+				why: ids.length === 0 ? NO_WORD : among.length === 0 ? "the agent offers no such choice" : "the agent does not offer it now"
+			});
+			return found;
+		};
+		const mode = profile.mode ? pick("mode", modeIds(agent.id, profile.mode), offered.modes) : void 0;
+		const effort = profile.effort ? pick("effort", effortIds(agent.id, profile.effort), offered.efforts) : void 0;
+		return {
+			...model !== void 0 ? { model } : {},
+			...mode !== void 0 ? { mode } : {},
+			...effort !== void 0 ? { effort } : {},
+			skipped
+		};
+	}
+	var PART_WORDS = {
+		provider: "provider",
+		model: "model",
+		mode: "mode",
+		effort: "effort",
+		instructions: "instructions"
+	};
+	/** What was left out of a profile, as one sentence; nothing where nothing was. */
+	function skippedNote(profile, skipped) {
+		if (skipped.length === 0) return void 0;
+		const parts = skipped.map((one) => `its ${PART_WORDS[one.part]}${one.value ? ` (${one.value})` : ""}: ${one.why}`);
+		return `Not applied from the profile ${profile.name}: ${parts.join("; ")}.`;
+	}
+	/**
+	* What a profile can be set to, for each agent and each of its providers, by
+	* `<agent>|<provider>`: the models the agent last offered, or else the ones known
+	* beforehand, and the efforts and modes the agent has a word for.
+	*/
+	function profileLists(agents, offers) {
+		const lists = {};
+		for (const agent of agents) {
+			const known = catalogueOf(agent.id);
+			const providers = known?.providers ?? [];
+			const efforts = EFFORTS.filter((effort) => effortIds(agent.id, effort).length > 0 || known?.flags.effort?.[effort] !== void 0);
+			const modes = AGENT_MODES.filter((mode) => modeIds(agent.id, mode).length > 0 || known?.flags.mode?.[mode] !== void 0);
+			const newest = Object.entries(offers).filter(([key]) => key.startsWith(`${agent.id}|`)).sort(([, one], [, other]) => other.at - one.at)[0]?.[1];
+			for (const provider of ["", ...providers]) {
+				const same = provider === "" ? providers[0] : provider === providers[0] ? "" : void 0;
+				const cached = offers[`${agent.id}|${provider}`] ?? (same !== void 0 ? offers[`${agent.id}|${same}`] : void 0) ?? (known?.providerInModel ? newest : void 0);
+				let models = cached?.models ?? known?.models[provider === "" ? providers[0] ?? "" : provider] ?? [];
+				if (known?.providerInModel && provider !== "") models = models.filter((model) => model.id.startsWith(`${provider}/`));
+				lists[`${agent.id}|${provider}`] = {
+					models,
+					efforts,
+					modes,
+					...cached ? { at: cached.at } : {}
+				};
+			}
+		}
+		return lists;
+	}
 	// src/host/bytes.ts
 	/**
 	* Bytes into text, for what a program writes. A program's output is read as base64,
@@ -1807,6 +2518,12 @@
 			const atts = Array.isArray(args.atts) ? args.atts.slice(0, 20) : [];
 			if (text.trim() === "" && atts.length === 0) return;
 			const prompt = [];
+			const notes = chat.notesDue ? chat.profile?.notes : void 0;
+			chat.notesDue = false;
+			if (notes) prompt.push({
+				type: "text",
+				text: `${notes.trimEnd()}\n\n`
+			});
 			if (text !== "") prompt.push({
 				type: "text",
 				text
@@ -1829,6 +2546,7 @@
 				...att.meta ? { meta: att.meta } : {}
 			}));
 			const now = Date.now();
+			if (notes) chat.conv.note(`The instructions of the profile ${chat.profile?.name ?? ""} go with this message.`, "info", now);
 			chat.conv.user(text, shownAtts, now);
 			chat.phase = "working";
 			chat.since = now;
@@ -1894,6 +2612,7 @@
 			chat.conv.offer[what] = value;
 			chat.conv.offerChanged = true;
 			this.touch(chat);
+			this.tellOffer(chat);
 		}
 		/** Another agent or profile for the view: the conversation starts over with it. */
 		async choose(instance, agent, profile) {
@@ -1909,6 +2628,7 @@
 			chat.signIn = null;
 			chat.signInWith = void 0;
 			chat.session = void 0;
+			chat.notesDue = false;
 			chat.fromTerminal = false;
 			chat.conv = new Conversation();
 			chat.conv.reset();
@@ -2022,8 +2742,9 @@
 			return {
 				chat: chat.id,
 				agent: chat.agent,
+				profile: chat.profile,
 				cwd: chat.cwd,
-				...chat.session && canResume(chat.agent) ? { session: chat.session } : {}
+				...chat.session && canResume(chat.agent) && chat.conv.blocks.some((block) => block.t === "user") ? { session: chat.session } : {}
 			};
 		}
 		/** Tells every chat view that what it may choose from changed. */
@@ -2055,6 +2776,7 @@
 				run: 0,
 				signIn: null,
 				signInWith: void 0,
+				notesDue: false,
 				views: /* @__PURE__ */ new Set(),
 				answers: /* @__PURE__ */ new Map(),
 				sent: "",
@@ -2092,6 +2814,7 @@
 			chat.cwd = state.cwd ?? kept?.cwd ?? workspace.root ?? await this.env.folder();
 			chat.session = state.session ?? kept?.session;
 			chat.fromTerminal = state.fromTerminal === true;
+			chat.notesDue = kept?.notesDue === true;
 			if (kept && Array.isArray(kept.blocks)) chat.conv = new Conversation(kept.blocks);
 			if (kept?.title) chat.conv.offer.title = kept.title;
 			chat.loaded = true;
@@ -2114,6 +2837,7 @@
 					...chat.cwd ? { cwd: chat.cwd } : {},
 					...chat.session ? { session: chat.session } : {},
 					...chat.conv.offer.title ? { title: chat.conv.offer.title } : {},
+					...chat.notesDue ? { notesDue: true } : {},
 					blocks
 				};
 				text = JSON.stringify(kept);
@@ -2246,6 +2970,7 @@
 			this.stop(chat, why);
 			if (fresh) {
 				chat.session = void 0;
+				chat.notesDue = false;
 				chat.fromTerminal = false;
 				chat.conv = new Conversation();
 				chat.conv.reset();
@@ -2262,7 +2987,8 @@
 			chat.phase = "starting";
 			chat.problem = void 0;
 			this.touch(chat);
-			const command = agent.acp;
+			const launch = chatLaunch(agent, chat.profile);
+			const command = launch.command;
 			if (!command) {
 				this.broken(chat, ERRORS.notInstalled, `${agent.label} has no program set that this view can talk to.`, "It can still be used in a terminal. Set its protocol command in the settings to use it here.");
 				return;
@@ -2278,7 +3004,10 @@
 			chat.signInWith = void 0;
 			let link;
 			try {
-				link = await openLink(agent, cwd, agent.env ?? {}, {
+				link = await openLink({
+					...agent,
+					acp: command
+				}, cwd, launch.env, {
 					update: (session, update) => {
 						if (chat.run !== run || chat.session !== void 0 && session !== chat.session) return;
 						chat.conv.apply(update, Date.now());
@@ -2350,9 +3079,11 @@
 				chat.conv.setup(opened.setup);
 				if (link.init.agentInfo?.title && !chat.conv.offer.title) chat.conv.offerChanged = true;
 				if (opened.note) chat.conv.note(opened.note, "info", Date.now());
+				if (opened.how === "new") chat.notesDue = Boolean(chat.profile?.notes);
 				chat.phase = "ready";
 				this.touch(chat);
-				await this.applyProfile(chat);
+				await this.applyProfile(chat, launch.skipped, opened.how === "new");
+				if (chat.run === run) this.tellOffer(chat);
 			} catch (error) {
 				if (chat.run !== run) return;
 				const said = link.stderr();
@@ -2372,23 +3103,76 @@
 			const lines = [...failed !== void 0 ? [`Signing in did not work: ${failed}`] : [], ...shown.length === 0 ? [`Run \`${agent.tui.program}\` in a terminal once and sign in, then try again.`] : []];
 			this.broken(chat, ERRORS.signIn, `${agent.label} wants you to sign in first.`, lines.length > 0 ? lines.join("\n") : void 0, shown.length > 0 ? { methods: shown } : void 0);
 		}
-		/** The mode and model a profile names, where the agent offers them. */
-		async applyProfile(chat) {
+		/**
+		* What a profile names is set on the agent, each thing where the agent offers it.
+		* What it does not take is said in the conversation, once, when the session begins.
+		*/
+		async applyProfile(chat, before, say) {
 			const profile = chat.profile;
-			if (!profile) return;
+			const agent = chat.agent;
+			if (!profile || !agent) return;
 			const [instance] = chat.views;
 			if (instance === void 0) return;
+			const run = chat.run;
 			const offer = chat.conv.offer;
-			for (const what of ["mode", "model"]) {
-				const value = profile[what];
-				const list = what === "mode" ? offer.modes : offer.models;
-				if (value === void 0 || offer[what] === value || !list.some((one) => one.id === value)) continue;
+			const wanted = chatSettings(agent, profile, {
+				models: offer.models.map((one) => one.id),
+				modes: offer.modes.map((one) => one.id),
+				efforts: offer.efforts.map((one) => one.id)
+			});
+			const skipped = [...before, ...wanted.skipped];
+			const failed = /* @__PURE__ */ new Set();
+			for (const what of [
+				"mode",
+				"effort",
+				"model"
+			]) {
+				const value = wanted[what];
+				if (value === void 0 || chat.conv.offer[what] === value) continue;
 				try {
 					await this.set(instance, what, value);
 				} catch (error) {
-					lume.log.warn(`the profile's ${what} was not taken: ${messageOf$1(error)}`);
+					if (chat.run !== run) return;
+					failed.add(what);
+					skipped.push({
+						part: what,
+						value,
+						why: `the agent did not take it (${messageOf$1(error)})`
+					});
 				}
 			}
+			for (const what of [
+				"mode",
+				"effort",
+				"model"
+			]) {
+				const value = wanted[what];
+				const now = chat.conv.offer[what];
+				if (value !== void 0 && now !== value && !failed.has(what)) skipped.push({
+					part: what,
+					value,
+					why: `the agent uses ${now ?? "its own"} with the rest of these settings`
+				});
+			}
+			if (chat.run !== run || !say) return;
+			const note = skippedNote(profile, skipped);
+			if (note !== void 0) {
+				chat.conv.note(note, "warn", Date.now());
+				this.touch(chat);
+			}
+		}
+		/** What the running agent offers is kept, for choosing a profile's settings from. */
+		tellOffer(chat) {
+			if (!chat.agent || !chat.running) return;
+			const offer = chat.conv.offer;
+			this.env.offered(chat.agent.id, chat.profile?.provider ?? "", {
+				models: offer.models.map((one) => ({
+					id: one.id,
+					name: one.name
+				})),
+				modes: offer.modes.map((one) => one.id),
+				efforts: offer.efforts.map((one) => one.id)
+			});
 		}
 		ended(chat, run, code, said) {
 			if (chat.run !== run) return;
@@ -2418,10 +3202,24 @@
 		return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
 	}
 	var CONFIG_KEY = "config";
-	var config = null;
+	/** What the user set up in the plugin's own view, as it is kept. */
+	var stored = null;
+	/** That, with the profiles and jobs of the configuration file laid over it. */
+	var merged = null;
+	async function storedConfig() {
+		if (stored === null) stored = cleanConfig(await lume.kv.get(CONFIG_KEY).catch(() => null));
+		return stored;
+	}
+	async function fromFile() {
+		if (merged === null) {
+			const kept = await storedConfig();
+			const settings = record(await lume.settings.get().catch(() => null));
+			merged = withFile(kept, settings["profiles"], settings["jobs"]);
+		}
+		return merged;
+	}
 	async function readConfig() {
-		if (config === null) config = cleanConfig(await lume.kv.get(CONFIG_KEY).catch(() => null));
-		return config;
+		return (await fromFile()).config;
 	}
 	async function workspace() {
 		const current = await lume.workspace.current();
@@ -2441,46 +3239,87 @@
 	async function fallbackView() {
 		return await lume.settings.get("default-view").catch(() => null) === "terminal" ? "terminal" : "ui";
 	}
-	/** Whether each program was found, and when that was looked at. */
+	/** Whether each program was found, what it said its version is, and when that was looked at. */
 	var looked = /* @__PURE__ */ new Map();
 	var LOOK_AGAIN_MS = 12e4;
+	/** The first line a program answered `--version` with, where it is short enough to be one. */
+	function versionOf(said) {
+		const line = said.trim().split(/\r?\n/)[0]?.trim() ?? "";
+		return line !== "" && line.length <= 60 ? line : void 0;
+	}
 	/** Whether a program is on this machine: null when the plugin may not run it. */
 	async function onMachine(program) {
 		const known = looked.get(program);
-		if (known && Date.now() - known.at < LOOK_AGAIN_MS) return known.found;
+		if (known && Date.now() - known.at < LOOK_AGAIN_MS) return known;
 		let found;
+		let version;
 		try {
-			await lume.process.run(program, ["--version"], {
+			const answered = await lume.process.run(program, ["--version"], {
 				timeoutMs: 4e3,
 				stdin: "",
 				maxOutput: 4096
 			});
 			found = true;
+			version = versionOf(String(record(answered)["stdout"] ?? ""));
 		} catch (error) {
 			const code = codeOf(error);
 			found = code === "not_found" ? false : code === "denied" ? null : true;
 		}
-		looked.set(program, {
+		const seen = {
 			at: Date.now(),
-			found
-		});
-		return found;
+			found,
+			...version !== void 0 ? { version } : {}
+		};
+		looked.set(program, seen);
+		return seen;
 	}
 	async function foundOf(agent) {
 		const tui = await onMachine(agent.tui.program);
 		let acp = false;
 		for (const program of agent.acp ? [agent.acp.program, ...agent.acpFallbacks ?? []] : []) {
-			acp = program === agent.tui.program ? tui : await onMachine(program);
+			acp = program === agent.tui.program ? tui.found : (await onMachine(program)).found;
 			if (acp !== false) break;
 		}
 		return {
-			tui: tui === true,
+			tui: tui.found === true,
 			acp: acp === true,
-			...tui === null || acp === null ? { unknown: true } : {}
+			...tui.found === null || acp === null ? { unknown: true } : {},
+			...tui.version !== void 0 ? { version: tui.version } : {}
 		};
 	}
+	var OFFERS_KEY = "offers";
+	var offers = null;
+	async function readOffers() {
+		if (offers === null) offers = record(await lume.kv.get(OFFERS_KEY).catch(() => null));
+		return offers;
+	}
+	/** A running agent said what it offers: kept, for choosing a profile's settings from. */
+	async function keepOffer(agent, provider, offer) {
+		const all = await readOffers();
+		const key = `${agent}|${provider}`;
+		const next = {
+			models: offer.models.slice(0, 600),
+			modes: [...offer.modes],
+			efforts: [...offer.efforts]
+		};
+		const before = all[key];
+		if (before && JSON.stringify({
+			...before,
+			at: 0
+		}) === JSON.stringify({
+			at: 0,
+			...next
+		})) return;
+		all[key] = {
+			at: Date.now(),
+			...next
+		};
+		await lume.kv.set(OFFERS_KEY, all);
+		await postSettings();
+	}
 	async function settingsSnapshot() {
-		const current = await readConfig();
+		const file = await fromFile();
+		const current = file.config;
 		const here = await workspace();
 		const agents = agentsOf(current);
 		const found = await Promise.all(agents.map(foundOf));
@@ -2488,19 +3327,28 @@
 			const original = BUILT_IN.find((one) => one.id === agent.id);
 			const changed = original !== void 0 && JSON.stringify(original) !== JSON.stringify(agent);
 			const hereOn = current.workspaces[here.key]?.enabled?.[agent.id];
+			const known = catalogueOf(agent.id);
+			const state = agentState(found[index]);
 			return {
 				agent,
 				...changed ? { original } : {},
 				enabled: current.agents[agent.id]?.enabled !== false,
 				...hereOn !== void 0 ? { enabledHere: hereOn } : {},
-				found: found[index]
+				found: found[index],
+				state,
+				...state === "limited" && agent.acp ? { needs: {
+					bin: agent.acp.program,
+					...agent.install ? { install: agent.install } : {}
+				} } : {},
+				...known?.installTui ? { installTui: known.installTui } : {},
+				providers: known?.providers ?? []
 			};
 		});
 		const usable = (agent) => {
 			const row = rows.find((one) => one.agent.id === agent.id);
 			return row !== void 0 && (row.found.acp || row.found.tui);
 		};
-		const resolved = resolve(current, here.key, await fallbackView(), usable);
+		const resolved = resolve(current, here.key, await fallbackView(), "sessions", usable);
 		return {
 			config: current,
 			agents: rows,
@@ -2509,7 +3357,11 @@
 				...resolved.agent ? { agent: resolved.agent.id } : {},
 				...resolved.profile ? { profile: resolved.profile.id } : {},
 				view: resolved.view
-			}
+			},
+			providers: PROVIDERS,
+			lists: profileLists(agents, await readOffers()),
+			fileJobs: file.jobs,
+			problems: file.problems
 		};
 	}
 	/** A folder some terminal is in, for when the workspace has no folder of its own. */
@@ -2521,7 +3373,10 @@
 		workspace,
 		found: foundOf,
 		prefs,
-		folder: someFolder
+		folder: someFolder,
+		offered: (agent, provider, offer) => {
+			keepOffer(agent, provider, offer).catch(() => {});
+		}
 	});
 	lume.onDeactivate(() => chats.shutdown());
 	/** The program in the front of each session, as the sessions last reported it. */
@@ -2539,57 +3394,177 @@
 		const own = agentsOf(await readConfig()).map((agent) => plain(agent.tui.program));
 		return [.../* @__PURE__ */ new Set([...listed, ...own])];
 	}
+	var PANES_KEY = "panes";
+	var records = null;
+	async function paneRecords() {
+		if (records === null) {
+			const kept = record(await lume.kv.get(PANES_KEY).catch(() => null));
+			const read = /* @__PURE__ */ new Map();
+			for (const [pane, value] of Object.entries(kept)) {
+				const one = record(value);
+				const text = (key) => typeof one[key] === "string" ? { [key]: one[key] } : {};
+				read.set(pane, {
+					form: one["form"] === "ui" ? "ui" : "terminal",
+					...text("agent"),
+					...text("profile"),
+					...text("chat"),
+					...text("cwd"),
+					...text("session"),
+					...text("term")
+				});
+			}
+			records ??= read;
+		}
+		return records;
+	}
+	async function setRecord(pane, value) {
+		const all = await paneRecords();
+		if (value === null) {
+			if (!all.delete(pane)) return;
+		} else {
+			if (JSON.stringify(all.get(pane)) === JSON.stringify(value)) return;
+			all.set(pane, value);
+		}
+		await lume.kv.set(PANES_KEY, Object.fromEntries(all)).catch(() => {});
+	}
 	async function terminalAgents() {
 		const names = await programNames();
+		const defs = agentsOf(await readConfig());
+		const all = await paneRecords();
 		const sessions = await lume.sessions.list();
+		/** The panes with a session, and whether its program still runs. */
+		const live = /* @__PURE__ */ new Map();
 		const found = [];
 		for (const session of sessions) {
-			if (session.exited || !session.pane) continue;
-			const program = [front.get(session.session), session.program].filter((program) => typeof program === "string").map(plain).find((name) => names.includes(name));
+			if (!session.pane) continue;
+			live.set(session.pane, !session.exited || live.get(session.pane) === true);
+			if (session.exited) continue;
+			const known = all.get(session.pane);
+			if (known?.form === "terminal" && known.term !== session.session) await setRecord(session.pane, {
+				...known,
+				term: session.session
+			});
+			const def = known?.form === "terminal" ? defs.find((one) => one.id === known.agent) : void 0;
+			const running = [front.get(session.session), session.program].filter((program) => typeof program === "string").map(plain);
+			const program = def ? plain(def.tui.program) : running.find((name) => names.includes(name));
 			if (program === void 0) continue;
+			const agent = def ?? defs.find((one) => plain(one.tui.program) === program);
 			found.push({
 				pane: session.pane,
 				program,
 				title: session.title ?? program,
-				...session.cwd ? { cwd: session.cwd } : {}
+				...session.cwd ? { cwd: session.cwd } : {},
+				...agent ? { agent: agent.id } : {}
 			});
+		}
+		for (const [pane, known] of [...all]) {
+			if (known.form !== "terminal" || live.get(pane) === true) continue;
+			let gone = live.get(pane) === false || known.term !== void 0;
+			if (!gone) gone = await showPicture(pane, known.agent).then(() => false, () => true);
+			if (gone) await setRecord(pane, null);
 		}
 		return found;
 	}
-	var PANES_KEY = "panes";
-	async function paneRecords() {
-		return record(await lume.kv.get(PANES_KEY).catch(() => null));
+	/** The picture a pane is known by, in its header, its tab and the corner: the agent's. */
+	function showPicture(pane, agent) {
+		return lume.layout.apply({
+			type: "pane_icon",
+			pane,
+			icon: pictureOf(agent)
+		});
 	}
-	async function setPaneRecord(pane, value) {
-		const records = { ...await paneRecords() };
-		const sessions = await lume.sessions.list().catch(() => null);
-		if (sessions !== null) {
-			const open = new Set(sessions.map((one) => one.pane));
-			for (const key of Object.keys(records)) if (!open.has(key) && key !== pane) delete records[key];
+	var HEADERS_KEY = "headers";
+	/** What the header of each agent's pane shows now, by pane. */
+	var headers = null;
+	/**
+	* Shows the plugin's things in the header of an agent's pane: the switch between its
+	* two forms with the one in use lit, where the agent has both, and the settings.
+	*/
+	async function showHeader(pane, form, both) {
+		headers ??= /* @__PURE__ */ new Map();
+		const shown = `${form}:${both}`;
+		if (headers.get(pane) === shown) return;
+		headers.set(pane, shown);
+		if (both) await lume.status.set("view", { selected: form }, pane).catch(() => {});
+		else await lume.status.clear("view", pane).catch(() => {});
+		await lume.status.set("agent-settings", { tooltip: "Agents, profiles and defaults" }, pane).catch(() => {});
+	}
+	var syncing = Promise.resolve();
+	var syncSoon = null;
+	/**
+	* Brings the headers in line with the panes that hold an agent now: every one of them
+	* has the switch and the settings, in a terminal and in a chat alike, and a pane that
+	* holds an agent no more has neither.
+	*/
+	async function syncHeadersNow() {
+		if (headers === null) {
+			const kept = await lume.kv.get(HEADERS_KEY).catch(() => null);
+			headers ??= new Map((Array.isArray(kept) ? kept : []).filter((pane) => typeof pane === "string").map((pane) => [pane, ""]));
 		}
-		if (value === null) delete records[pane];
-		else records[pane] = value;
-		await lume.kv.set(PANES_KEY, records);
-	}
-	/** The panes whose header offers the chat now. */
-	var offered = /* @__PURE__ */ new Set();
-	var offering = null;
-	/** Shows the chat button in the header of each terminal that runs an agent. */
-	async function offerChat() {
+		const before = [...headers.keys()].sort().join(" ");
 		const defs = agentsOf(await readConfig());
 		const running = await terminalAgents().catch(() => []);
-		const next = /* @__PURE__ */ new Set();
-		for (const agent of running) if (defs.find((one) => plain(one.tui.program) === agent.program)?.acp) next.add(agent.pane);
-		for (const pane of next) if (!offered.has(pane)) await lume.status.set("view", { selected: "terminal" }, pane).catch(() => {});
-		for (const pane of offered) if (!next.has(pane) && ![...chatPanes.values()].includes(pane)) await lume.status.clear("view", pane).catch(() => {});
-		offered = next;
+		const want = /* @__PURE__ */ new Map();
+		for (const agent of running) {
+			const def = defs.find((one) => one.id === agent.agent);
+			if (def) want.set(agent.pane, {
+				form: "terminal",
+				both: def.acp !== null
+			});
+		}
+		for (const [pane, known] of await paneRecords()) if (known.form === "ui") want.set(pane, {
+			form: "ui",
+			both: known.agent !== void 0
+		});
+		else if (!want.has(pane)) {
+			const def = defs.find((one) => one.id === known.agent);
+			if (def) want.set(pane, {
+				form: "terminal",
+				both: def.acp !== null
+			});
+		}
+		for (const [pane, shown] of want) await showHeader(pane, shown.form, shown.both);
+		for (const pane of [...headers.keys()]) {
+			if (want.has(pane)) continue;
+			headers.delete(pane);
+			await lume.status.clear("view", pane).catch(() => {});
+			await lume.status.clear("agent-settings", pane).catch(() => {});
+		}
+		const after = [...headers.keys()].sort();
+		if (after.join(" ") !== before) await lume.kv.set(HEADERS_KEY, after).catch(() => {});
+	}
+	function syncHeaders() {
+		syncing = syncing.then(syncHeadersNow).catch((error) => {
+			lume.log.warn(`the panes' headers were not brought up to date: ${messageOf(error)}`);
+		});
+		return syncing;
 	}
 	function offerSoon() {
-		if (offering !== null) return;
-		offering = lume.timers.setTimeout(() => {
-			offering = null;
-			offerChat();
+		if (syncSoon !== null) return;
+		syncSoon = lume.timers.setTimeout(() => {
+			syncSoon = null;
+			syncHeaders();
 		}, 300);
+	}
+	/**
+	* A chat's view went. Its pane may only be out of sight, where the view is let go of
+	* after a while and comes back with the pane: then everything stays as it is. If the
+	* pane itself is gone, so is what was known of it.
+	*/
+	function chatViewGone(pane) {
+		lume.timers.setTimeout(() => {
+			(async () => {
+				const known = (await paneRecords()).get(pane);
+				if (known?.form !== "ui") return;
+				if ((await lume.views.instances(VIEWS.chat)).some((one) => one.pane === pane)) return;
+				try {
+					await showPicture(pane, known.agent);
+				} catch {
+					await setRecord(pane, null);
+					await syncHeaders();
+				}
+			})().catch(() => {});
+		}, 600);
 	}
 	lume.sessions.onEvent((report) => {
 		if (report.kind === "foreground") {
@@ -2612,7 +3587,11 @@
 			}
 		} else if (report.kind === "state") offerSoon();
 	});
-	offerSoon();
+	(async () => {
+		const open = await lume.views.instances(VIEWS.chat).catch(() => []);
+		for (const [pane, known] of [...await paneRecords()]) if (known.form === "ui" && !open.some((one) => one.pane === pane)) chatViewGone(pane);
+		offerSoon();
+	})();
 	lume.services.export("list", () => terminalAgents());
 	/** The most text a send may hold. */
 	var TEXT_MAX = 65536;
@@ -2660,23 +3639,49 @@
 		if (!folder) fail(ERRORS.noFolder, "There is no folder to work in: set the workspace's folder, or open a terminal in the project first.");
 		return folder;
 	}
-	/** Opens a terminal that runs an agent's own program, beside a pane or in a tab. */
-	async function openTerminal(agent, cwd, session, beside) {
+	/**
+	* Opens a terminal that runs an agent's own program, beside a pane or in a tab, started
+	* as a profile says where one is given. The pane is called by the agent's name and
+	* known by its picture, and what of the profile the program was not given is said.
+	*/
+	async function openTerminal(agent, cwd, with_) {
+		const profile = with_.profile ?? null;
+		const launch = terminalLaunch(agent, profile, with_.session, onWindows(cwd));
+		let opened;
 		try {
-			return (await lume.sessions.spawn(void 0, {
+			opened = await lume.sessions.spawn(void 0, {
 				program: agent.tui.program,
-				args: tuiArgs(agent, session),
+				args: launch.args,
 				cwd,
-				...agent.env && Object.keys(agent.env).length > 0 ? { env: { ...agent.env } } : {},
-				place: beside === void 0 ? "tab" : "right",
-				...beside === void 0 ? {} : { pane: beside }
-			})).pane;
+				...Object.keys(launch.env).length > 0 ? { env: launch.env } : {},
+				place: with_.beside === void 0 ? "tab" : "right",
+				...with_.beside === void 0 ? {} : { pane: with_.beside }
+			});
 		} catch (error) {
 			const code = codeOf(error);
 			if (code === "not_found") fail(ERRORS.notInstalled, `\`${agent.tui.program}\` was not found on this machine.`);
 			if (code === "denied") fail(ERRORS.notAllowed, `Lume has not been allowed to run \`${agent.tui.program}\` for this plugin. Allow it in the plugin's settings view.`);
 			throw error;
 		}
+		await setRecord(opened.pane, {
+			form: "terminal",
+			agent: agent.id,
+			cwd,
+			...profile ? { profile: profile.id } : {},
+			...with_.chat ? { chat: with_.chat } : {},
+			...with_.session ? { session: with_.session } : {},
+			...typeof opened.session === "string" ? { term: opened.session } : {}
+		});
+		await showHeader(opened.pane, "terminal", agent.acp !== null);
+		lume.layout.apply({
+			type: "pane_rename",
+			pane: opened.pane,
+			title: agent.label
+		}).catch(() => {});
+		showPicture(opened.pane, agent.id).catch(() => {});
+		const note = profile ? skippedNote(profile, launch.skipped) : void 0;
+		if (note !== void 0) lume.ui.toast(note, "warning").catch(() => {});
+		return opened.pane;
 	}
 	async function openChat(state, title) {
 		await lume.ui.openView(VIEWS.chat, {
@@ -2685,29 +3690,36 @@
 			title
 		});
 	}
+	/**
+	* Opens a new session: with an agent or a profile that was asked for, or else with what
+	* new sessions use here, in the form that was asked for or that those say.
+	*/
 	async function newSession(agentId, profileId, view) {
 		const current = await readConfig();
 		const here = await workspace();
 		const defs = agentsOf(current).filter((agent) => enabled(current, here.key, agent.id));
-		const picked = resolve(current, here.key, await fallbackView());
-		const profile = profileId !== void 0 ? current.profiles.find((one) => one.id === profileId) ?? null : agentId === void 0 ? picked.profile : null;
-		const wanted = profile?.agent ?? agentId ?? picked.agent?.id;
-		let agent = defs.find((one) => one.id === wanted) ?? null;
-		if (agent === null && agentId === void 0 && profileId === void 0) for (const def of defs) {
-			const found = await foundOf(def);
-			if (found.acp || found.tui) {
-				agent = def;
-				break;
-			}
+		const fallback = await fallbackView();
+		let picked = resolve(current, here.key, fallback);
+		if (agentId === void 0 && profileId === void 0 && !picked.profile && !defaultsFor(current, here.key).agent) {
+			const found = await Promise.all(defs.map(foundOf));
+			const usable = (agent) => {
+				const at = defs.findIndex((one) => one.id === agent.id);
+				return at >= 0 && Boolean(found[at]?.acp || found[at]?.tui);
+			};
+			picked = resolve(current, here.key, fallback, "sessions", usable);
 		}
+		const profile = profileId !== void 0 ? current.profiles.find((one) => one.id === profileId) ?? null : agentId === void 0 ? picked.profile : null;
+		if (profileId !== void 0 && profile === null) fail(ERRORS.noProfile, `There is no profile called ${profileId}.`);
+		const wanted = profile?.agent ?? agentId ?? picked.agent?.id;
+		const agent = defs.find((one) => one.id === wanted) ?? null;
+		if (profile !== null && agent === null) fail(ERRORS.noProfile, `The agent of the profile ${profile.name} is turned off or is not there.`);
 		const shown = view ?? profile?.view ?? picked.view;
 		if (agent === null) {
 			await openChat({}, "Agent");
 			return;
 		}
 		if (shown === "terminal") {
-			const cwd = await folderForNew();
-			await openTerminal(agent, cwd, void 0);
+			await openTerminal(agent, await folderForNew(), { profile });
 			return;
 		}
 		await openChat({
@@ -2737,7 +3749,8 @@
 	/** A terminal that runs an agent becomes that agent's chat, where the terminal was. */
 	async function toUi(pane) {
 		const current = await readConfig();
-		const known = (await paneRecords())[pane];
+		const before = (await paneRecords()).get(pane);
+		const known = before?.form === "terminal" ? before : void 0;
 		const running = (await terminalAgents()).find((one) => one.pane === pane);
 		const defs = agentsOf(current);
 		const agent = defs.find((one) => one.id === known?.agent) ?? defs.find((one) => running && plain(one.tui.program) === running.program);
@@ -2746,8 +3759,9 @@
 		const cwd = running?.cwd ?? known?.cwd ?? await folderForNew();
 		if (!await lume.ui.confirm(`Show ${agent.label} as a chat?`, known?.session || canResume(agent) ? "The agent's program in this terminal is ended, and the chat goes on with its conversation where the agent can hand it over." : "The agent's program in this terminal is ended. This agent cannot hand its conversation over, so the chat starts a new one.", { confirm: "Show as chat" })) return;
 		const state = {
-			...known ? { chat: known.chat } : {},
+			...known?.chat ? { chat: known.chat } : {},
 			agent: agent.id,
+			...known?.profile ? { profile: known.profile } : {},
 			cwd,
 			...known?.session ? { session: known.session } : {},
 			fromTerminal: true
@@ -2765,13 +3779,22 @@
 			}
 		}))["created"])["pane"];
 		if (typeof made !== "string") fail("failed", "The chat's pane was not made.");
-		await swapIn(pane, made);
+		await setRecord(made, {
+			form: "ui",
+			agent: agent.id,
+			cwd,
+			...known?.chat ? { chat: known.chat } : {},
+			...known?.profile ? { profile: known.profile } : {}
+		});
+		await showHeader(made, "ui", true);
 		await lume.layout.apply({
 			type: "pane_rename",
 			pane: made,
 			title: agent.label
 		}).catch(() => {});
-		await setPaneRecord(pane, null);
+		await showPicture(made, agent.id).catch(() => {});
+		await swapIn(pane, made);
+		await setRecord(pane, null);
 		offerSoon();
 	}
 	/** A chat becomes the agent's own terminal, where the chat was. */
@@ -2780,18 +3803,18 @@
 		const released = await chats.release(instance);
 		let made;
 		try {
-			made = await openTerminal(released.agent, released.cwd, released.session, pane);
+			made = await openTerminal(released.agent, released.cwd, {
+				profile: released.profile,
+				chat: released.chat,
+				beside: pane,
+				...released.session ? { session: released.session } : {}
+			});
 		} catch (error) {
 			await chats.restart(instance, false).catch(() => {});
 			throw error;
 		}
-		await setPaneRecord(made, {
-			chat: released.chat,
-			agent: released.agent.id,
-			cwd: released.cwd,
-			...released.session ? { session: released.session } : {}
-		});
 		await swapIn(pane, made);
+		await setRecord(pane, null);
 		offerSoon();
 	}
 	function paneArg(args) {
@@ -2814,7 +3837,11 @@
 		const items = [...current.profiles.filter((profile) => defs.some((agent) => agent.id === profile.agent)).map((profile) => ({
 			id: `profile:${profile.id}`,
 			label: profile.name,
-			detail: `Profile · ${defs.find((agent) => agent.id === profile.agent)?.label ?? profile.agent}${profile.notes ? ` · ${profile.notes}` : ""}`.slice(0, 200)
+			detail: [
+				"Profile",
+				defs.find((agent) => agent.id === profile.agent)?.label ?? profile.agent,
+				profile.model ?? ""
+			].filter((part) => part !== "").join(" · ").slice(0, 200)
 		})), ...defs.flatMap((agent) => [{
 			id: `ui:${agent.id}`,
 			label: agent.label,
@@ -2886,28 +3913,38 @@
 		});
 		return null;
 	});
-	/** The chat panes whose header holds the switch to the terminal and the settings. */
-	var chatPanes = /* @__PURE__ */ new Map();
-	/** Puts a chat's controls in the header of its pane, beside the pane's own buttons. */
-	function headerFor(instance, pane) {
+	/**
+	* A chat is in a pane: the pane is known for it, with the agent's name and picture, and
+	* has the switch and the settings in its header.
+	*/
+	async function chatShown(instance, pane) {
 		if (pane === void 0) return;
-		chatPanes.set(instance, pane);
-		lume.status.set("view", { selected: "ui" }, pane).catch(() => {});
-		lume.status.set("agent-settings", { tooltip: "Agents, profiles and defaults" }, pane).catch(() => {});
+		const chat = chats.of(instance);
+		const before = (await paneRecords()).get(pane);
+		await setRecord(pane, {
+			form: "ui",
+			chat: chat.id,
+			...chat.agent ? { agent: chat.agent.id } : {},
+			...chat.profile ? { profile: chat.profile.id } : {},
+			...chat.cwd ? { cwd: chat.cwd } : {}
+		});
+		await showHeader(pane, "ui", chat.agent !== null);
+		if (chat.agent && before?.agent !== chat.agent.id) lume.layout.apply({
+			type: "pane_rename",
+			pane,
+			title: chat.agent.label
+		}).catch(() => {});
+		showPicture(pane, chat.agent?.id).catch(() => {});
 	}
 	lume.views.onClose((view) => {
 		if (view.view !== VIEWS.chat) return;
 		chats.closed(view.instance);
-		const pane = chatPanes.get(view.instance) ?? view.pane;
-		chatPanes.delete(view.instance);
-		if (pane !== void 0) {
-			if (!offered.has(pane)) lume.status.clear("view", pane).catch(() => {});
-			lume.status.clear("agent-settings", pane).catch(() => {});
-		}
+		if (view.pane !== void 0) chatViewGone(view.pane);
 	});
-	lume.views.handle(CALLS.open, (args, from) => {
-		headerFor(from.instance, from.pane);
-		return chats.open(record(args), from.instance);
+	lume.views.handle(CALLS.open, async (args, from) => {
+		const snapshot = await chats.open(record(args), from.instance);
+		await chatShown(from.instance, from.pane).catch(() => {});
+		return snapshot;
 	});
 	/** The chat in a pane, for a command run from that pane's header or menu. */
 	async function chatIn(args) {
@@ -2990,6 +4027,7 @@
 	lume.views.handle(CALLS.choose, async (args, from) => {
 		const { agent, profile } = record(args);
 		await chats.choose(from.instance, typeof agent === "string" ? agent : void 0, typeof profile === "string" ? profile : void 0);
+		await chatShown(from.instance, from.pane).catch(() => {});
 		return null;
 	});
 	lume.views.handle(CALLS.restart, async (args, from) => {
@@ -3091,15 +4129,21 @@
 		if (record(args)["look"] === true) looked.clear();
 		return settingsSnapshot();
 	});
-	async function settingsChanged() {
+	/** Tells the settings view how things stand now, if it is open. */
+	async function postSettings() {
+		if ((await lume.views.instances(VIEWS.settings).catch(() => [])).length === 0) return;
 		const snapshot = await settingsSnapshot();
 		await lume.views.post(VIEWS.settings, EVENTS.settings, snapshot).catch(() => {});
+	}
+	async function settingsChanged() {
+		await postSettings();
 		await chats.choicesChanged();
 		offerSoon();
 	}
 	lume.views.handle(CALLS.settingsSet, async (args) => {
-		const next = cleanConfig(record(args)["config"]);
-		config = next;
+		const next = withoutFile(cleanConfig(record(args)["config"]), await storedConfig(), (await fromFile()).jobs);
+		stored = next;
+		merged = null;
 		await lume.kv.set(CONFIG_KEY, next);
 		await settingsChanged();
 		return null;
@@ -3115,8 +4159,8 @@
 		return granted;
 	});
 	lume.settings.onChange(() => {
-		chats.choicesChanged();
-		offerSoon();
+		merged = null;
+		settingsChanged();
 	});
 	lume.workspace.onChange(() => {
 		files = null;

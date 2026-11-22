@@ -329,3 +329,40 @@
     transition: none;
   }
 }
+
+/* A profile's card: one the configuration file holds is shown and not changed. */
+.cs-fieldset {
+  min-width: 0;
+  margin-inline: 0;
+}
+
+.cs-fieldset:disabled .cs-input {
+  opacity: 0.7;
+}
+
+.cs-notes {
+  height: auto;
+  min-height: 64px;
+  padding-block: 6px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.cs-problem {
+  display: block;
+  margin-top: 4px;
+}
+
+.cs-fieldset {
+  border: 0;
+  padding: 0;
+}
+
+.cs-fieldset > .cs-field,
+.cs-fieldset > .cs-notice {
+  margin: 0 12px 12px;
+}
+
+.cs-fieldset > .cs-notice {
+  margin-top: 12px;
+}

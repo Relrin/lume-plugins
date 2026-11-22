@@ -50,9 +50,9 @@ terminal, once.
 
 ## Using it
 
-- **New Agent Session** (the sparkle in the top bar, or the palette) starts the
-  default agent. **New Agent Session With…** offers every agent and profile, as a chat or a
-  terminal.
+- **New Agent Session** (the bot in the top bar, or the palette) starts the profile new sessions
+  use, or else the default agent. **New Agent Session With…** offers every agent and profile, as a
+  chat or a terminal.
 - In a chat: `Enter` sends, `Shift+Enter` breaks the line, `Shift+Tab` goes through the agent's
   modes, `Esc` stops the agent. `@` mentions a file of the workspace; `/` lists the agent's own
   commands; a picture can be pasted where the agent takes pictures. The model, the effort and how
@@ -61,10 +61,12 @@ terminal, once.
   where the agent says it belongs there.
 - When the agent asks before it changes or runs something, the question shows what it would do,
   and the number keys answer it.
-- **Terminal | UI** in the header of an agent's pane, with the pane's own buttons, shows which
-  form the agent is in and switches to the other. On a chat the gear beside it opens the
-  settings, and the pane's menu has the rest under **Agent**: a new conversation, starting the
-  agent again.
+- **Terminal | UI** in the header of an agent's pane, before the pane's own buttons, shows which
+  form the agent is in and switches to the other. The gear beside it opens the settings. Both
+  are there in a terminal and in a chat alike, and stay through every switch. The pane's menu has
+  the rest under **Agent**: a new conversation, starting the agent again.
+- An agent's pane is called by the agent's name and shows its picture, in its header, its tab
+  and the corner it is put away in.
   is carried over where the agent can list or load its sessions (chat) and resume one by id
   (terminal); otherwise the other side starts a new one and says so.
 
@@ -81,13 +83,78 @@ chat) holds:
 
 - **Agents**: which are on, the commands for each, and agents of your own. An agent you add is run
   only after you allow its program.
-- **Profiles**: an agent with a model, a mode and a way of showing it, under a name.
-- **Defaults**: the agent or profile a new session uses, and whether it opens as a chat or a
-  terminal.
+  Each says how it stands: **Ready**, **Terminal only** (with the program the chat still needs
+  and how to install it), or **Not installed**.
+- **Profiles**: an agent with a provider, a model, an effort, a mode, instructions and a way of
+  showing it, under a name.
+- **Jobs**: the profile each kind of work uses: new sessions, Git review, commit messages and
+  pull request descriptions. New sessions fall back to the default agent; the others are off
+  until a profile is chosen for them.
+- **Defaults**: the agent a new session uses when no profile is chosen for new sessions, and
+  whether it opens as a chat or a terminal.
 
 **For you / This workspace** at the top chooses whose they are. A workspace can set its own
-defaults and turn agents on or off for itself, over yours; what it leaves alone follows yours. A
-workspace is known by its folder.
+defaults and jobs and turn agents on or off for itself, over yours; what it leaves alone follows
+yours. A workspace is known by its folder.
+
+### Profiles
+
+A profile says things once, and the plugin says them again in each agent's own words: as
+arguments of its terminal program, and as what is set on it in a chat.
+
+| A profile's      | Is                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------ |
+| **Provider**     | Where the model is run: Anthropic, Amazon Bedrock, OpenRouter and so on. It chooses only. Keys and signing in are the agent's own, and the plugin holds none. |
+| **Model**        | One the agent offers. The list is what the agent said when it last ran in a chat.    |
+| **Effort**       | Low, Medium, High or Max: how long the model thinks before it acts.                  |
+| **Mode**         | Ask before edits, Auto-accept edits, or Read-only.                                   |
+| **Instructions** | Up to 4000 characters, given to the agent with the first message of a session.       |
+
+**Not applied.** Agents differ in what they can be told. Where an agent has no setting for a part
+of a profile, or does not offer the model just now, that part is left out: the session starts all
+the same, and says which parts it left out (a note in a chat, a notice for a terminal). A terminal
+is given no instructions; they go with a chat's first message.
+
+**Read-only is the agent's promise, not a lock.** The plugin asks the agent for its read-only or
+plan mode. An agent that does not ask before it acts can still act; nothing here stops a program
+you run from writing to your files.
+
+Profiles can also be written in the configuration file, one table each by name, and the jobs
+beside them:
+
+```toml
+[plugins."addons.coding-agents".profiles.code-review]
+agent = "claude"
+provider = "anthropic"
+model = "opus"
+effort = "high"
+mode = "read"
+notes = """Review for correctness first, then style."""
+
+[plugins."addons.coding-agents".jobs]
+review = "code-review"
+```
+
+A profile of the file is shown in the view and changed in the file; where both have one of the
+same name, the file's is used. The view says what is wrong with what the file holds.
+
+### What each agent takes
+
+| Agent          | In a terminal                    | In a chat                         |
+| -------------- | -------------------------------- | --------------------------------- |
+| Claude Code    | model, effort, mode; Bedrock and Vertex by provider | model, effort, mode  |
+| Pi             | model (with its provider), effort | model, effort                    |
+| Codex          | model, effort, read-only         | what it offers                    |
+| Gemini CLI     | model, mode; Vertex by provider  | model, mode                       |
+| GitHub Copilot | model, effort, ask and read-only | model                             |
+| Cursor         | model, read-only                 | model, ask and read-only          |
+| Qwen Code      | model, mode                      | model, effort                     |
+| Antigravity    | model, auto-accept and read-only | model                             |
+| OpenCode       | nothing yet                      | model (with its provider), effort |
+| Goose          | nothing yet                      | model                             |
+
+Claude Code and Pi were run here. The others are written from their makers' documentation and
+were not run; anything that turns out not to be taken shows as not applied.
 
 Three plain settings are in Lume's settings window, on the plugin's page: what agents open as when
 nothing else says, how diffs are laid out, and whether thinking is shown opened. Like any plugin's
@@ -116,7 +183,7 @@ when they ask. Git review uses it to send a review to the agent that made the ch
 
 | Service   | Arguments        | Answer                                                          |
 | --------- | ---------------- | --------------------------------------------------------------- |
-| `list`    | none             | The agents: `{ pane, program, title, cwd? }[]`.                 |
+| `list`    | none             | The agents: `{ pane, program, title, cwd?, agent? }[]`.         |
 | `send`    | `{ pane, text }` | `{ ticket, pane, program }`, at once: you are being asked.      |
 | `outcome` | `{ ticket }`     | `{ state, message? }`: `waiting`, `sent`, `declined`, `failed`. |
 

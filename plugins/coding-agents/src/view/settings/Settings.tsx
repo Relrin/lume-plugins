@@ -9,15 +9,26 @@ import { useCallback, useEffect, useState } from "react";
 
 import { commandLine, parseArgs, parseCommand, validProgram } from "../../host/agents.ts";
 import {
+  AGENT_MODES,
   type AgentDef,
+  type AgentMode,
   type AgentOverride,
   type AgentRow,
   CALLS,
   type Config,
   type Defaults,
+  type Effort,
+  EFFORT_LABELS,
   EVENTS,
+  type Job,
+  JOB_LABELS,
+  JOBS,
+  MODE_LABELS,
+  NOTES_MAX,
   type Profile,
+  type ProfileLists,
   type SettingsSnapshot,
+  type Uses,
   type ViewKind,
 } from "../../shared.ts";
 import { cx, Icon, said } from "../common.tsx";
@@ -44,7 +55,7 @@ function Switch({ on, onChange, label }: { on: boolean; onChange(on: boolean): v
   );
 }
 
-function Field({ label, help, children }: { label: string; help?: string; children: React.ReactNode }) {
+function Field({ label, help, children }: { label: string; help?: string | undefined; children: React.ReactNode }) {
   return (
     <label className="cs-field">
       <span className="cs-field-label">{label}</span>
@@ -76,12 +87,15 @@ function Line({ value, onCommit, placeholder, mono, label }: { value: string; on
 }
 
 function foundText(row: AgentRow): { text: string; tone: "good" | "warn" | "bad" } {
-  const { found, agent } = row;
-  if (found.unknown) return { text: "Not allowed to run yet", tone: "warn" };
-  if (found.acp && found.tui) return { text: "Found", tone: "good" };
+  const { found, agent, state } = row;
+  const version = found.version ? ` · ${found.version}` : "";
+  if (state === "unknown") return { text: "Not allowed to run yet", tone: "warn" };
+  if (state === "ready") return { text: `Ready${version}`, tone: "good" };
+  if (state === "limited") {
+    return { text: `Terminal only${row.needs ? `: the chat needs ${row.needs.bin}` : agent.acp ? "" : ": it has no chat program set"}${version}`, tone: "warn" };
+  }
   if (found.acp) return { text: "Chat only: its terminal program was not found", tone: "warn" };
-  if (found.tui) return { text: agent.acp ? "Terminal only: the program that speaks for it was not found" : "Terminal only", tone: "warn" };
-  return { text: "Not found on this machine", tone: "bad" };
+  return { text: "Not installed", tone: "bad" };
 }
 
 function AgentCard({
@@ -141,6 +155,12 @@ function AgentCard({
                   Allow {program}
                 </button>
               ))}
+            </div>
+          ) : null}
+          {row.state === "missing" && row.installTui ? (
+            <div className="cs-notice">
+              Install it with:
+              <code className="ca-mono cs-code">{row.installTui}</code>
             </div>
           ) : null}
           {!row.found.acp && agent.install && !row.found.unknown ? (
@@ -214,41 +234,131 @@ const VIEW_OPTIONS: readonly { value: ViewKind | ""; label: string }[] = [
   { value: "terminal", label: "Terminal" },
 ];
 
-function ProfileCard({ profile, agents, onChange, onRemove }: { profile: Profile; agents: readonly AgentDef[]; onChange(next: Profile): void; onRemove(): void }) {
+const NO_LISTS: ProfileLists = { models: [], efforts: [], modes: [] };
+
+function ProfileCard({
+  profile,
+  rows,
+  snapshot,
+  onChange,
+  onRemove,
+}: {
+  profile: Profile;
+  rows: readonly AgentRow[];
+  snapshot: SettingsSnapshot;
+  onChange(next: Profile): void;
+  onRemove(): void;
+}) {
   const set = (patch: Partial<Profile>) => {
     const next: Record<string, unknown> = { ...profile, ...patch };
     for (const key of Object.keys(next)) if (next[key] === "" || next[key] === undefined) delete next[key];
     onChange(next as unknown as Profile);
   };
+  const row = rows.find((one) => one.agent.id === profile.agent);
+  const lists = snapshot.lists[`${profile.agent}|${profile.provider ?? ""}`] ?? NO_LISTS;
+  const offered = profile.model === undefined || lists.models.some((model) => model.id === profile.model);
+  // What the file holds is shown, and changed in the file.
+  const fixed = profile.fromFile === true;
   return (
-    <div className="cs-card">
+    <fieldset className="cs-card cs-fieldset" disabled={fixed}>
+      {fixed ? (
+        <div className="cs-notice">
+          <span>
+            Written in config.toml as <code className="ca-mono">profiles.{profile.id}</code>, and changed there.
+          </span>
+        </div>
+      ) : null}
       <div className="cs-grid">
         <Field label="Name">
           <Line value={profile.name} onCommit={(name) => name.trim() !== "" && set({ name: name.trim() })} />
         </Field>
         <Field label="Agent">
-          <Pick label="Agent" value={profile.agent} options={agents.map((agent) => ({ value: agent.id, label: agent.label }))} onChange={(agent) => agent !== "" && set({ agent })} />
+          <Pick
+            label="Agent"
+            value={profile.agent}
+            options={rows.map((one) => ({ value: one.agent.id, label: one.agent.label }))}
+            onChange={(agent) => agent !== "" && onChange({ id: profile.id, name: profile.name, agent, ...(profile.view ? { view: profile.view } : {}), ...(profile.notes ? { notes: profile.notes } : {}) })}
+          />
         </Field>
-        <Field label="Model" help="As the agent names it; left empty, the agent's own choice.">
-          <Line mono value={profile.model ?? ""} placeholder="the agent's own" onCommit={(model) => set({ model: model.trim() })} />
+        <Field label="Provider" help="Where the model is run. It chooses only: signing in is the agent's own.">
+          <Pick
+            label="Provider"
+            value={profile.provider ?? ""}
+            options={[
+              { value: "", label: "The agent's own" },
+              ...(row?.providers ?? []).map((id) => ({ value: id, label: snapshot.providers[id]?.name ?? id })),
+            ]}
+            onChange={(provider) => set({ provider, model: undefined } as unknown as Partial<Profile>)}
+          />
         </Field>
-        <Field label="Mode" help="As the agent names it, such as plan.">
-          <Line mono value={profile.mode ?? ""} placeholder="the agent's own" onCommit={(mode) => set({ mode: mode.trim() })} />
+        <Field label="Model" help={offered ? (lists.at === undefined ? "Shown once the agent has run in a chat; until then, name it as the agent does." : undefined) : "Not offered when the agent last ran."}>
+          {lists.models.length > 0 ? (
+            <Pick
+              label="Model"
+              value={profile.model ?? ""}
+              options={[
+                { value: "", label: "The agent's own" },
+                ...(offered || profile.model === undefined ? [] : [{ value: profile.model, label: profile.model }]),
+                ...lists.models.map((model) => ({ value: model.id, label: model.name })),
+              ]}
+              onChange={(model) => set({ model })}
+            />
+          ) : (
+            <Line mono value={profile.model ?? ""} placeholder="the agent's own" onCommit={(model) => set({ model: model.trim() })} />
+          )}
+        </Field>
+        <Field label="Effort" help={profile.effort && !lists.efforts.includes(profile.effort) ? "This agent has no setting for it: not applied." : undefined}>
+          <Pick<Effort>
+            label="Effort"
+            value={profile.effort ?? ""}
+            options={[{ value: "", label: "The agent's own" }, ...(Object.keys(EFFORT_LABELS) as Effort[]).map((effort) => ({ value: effort, label: EFFORT_LABELS[effort] }))]}
+            onChange={(effort) => set({ effort: effort === "" ? undefined : effort } as Partial<Profile>)}
+          />
+        </Field>
+        <Field label="Mode" help={profile.mode && !lists.modes.includes(profile.mode) ? "This agent has no setting for it: not applied." : undefined}>
+          <Pick<AgentMode>
+            label="Mode"
+            value={profile.mode ?? ""}
+            options={[{ value: "", label: "The agent's own" }, ...AGENT_MODES.map((mode) => ({ value: mode, label: MODE_LABELS[mode] }))]}
+            onChange={(mode) => set({ mode: mode === "" ? undefined : mode } as Partial<Profile>)}
+          />
         </Field>
         <Field label="Opens as">
           <Pick<ViewKind> label="Opens as" value={profile.view ?? ""} options={[{ value: "", label: "The default" }, ...VIEW_OPTIONS]} onChange={(view) => set({ view: view === "" ? undefined : view } as Partial<Profile>)} />
         </Field>
-        <Field label="When to use it">
-          <Line value={profile.notes ?? ""} placeholder="Reviewing a diff, planning, …" onCommit={(notes) => set({ notes: notes.trim() })} />
-        </Field>
       </div>
-      <div className="cs-detail-acts">
-        <button type="button" className="ca-btn danger" onClick={onRemove}>
-          <Icon name="trash" />
-          Remove
-        </button>
-      </div>
-    </div>
+      <Field label="Instructions" help="Given to the agent with the first message of a session, in a chat.">
+        <Notes value={profile.notes ?? ""} onCommit={(notes) => set({ notes: notes.trim() })} />
+      </Field>
+      {fixed ? null : (
+        <div className="cs-detail-acts">
+          <span className="ca-muted ca-mono">--profile {profile.id}</span>
+          <span className="ca-grow" />
+          <button type="button" className="ca-btn danger" onClick={onRemove}>
+            <Icon name="trash" />
+            Remove
+          </button>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+/** Several lines of text, taken when the field is left. */
+function Notes({ value, onCommit }: { value: string; onCommit(text: string): void }) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  return (
+    <textarea
+      className="cs-input cs-notes"
+      value={text}
+      rows={3}
+      maxLength={NOTES_MAX}
+      aria-label="Instructions"
+      placeholder="Review for correctness first, then style. Do not edit files."
+      onChange={(event) => setText(event.target.value)}
+      onBlur={() => text !== value && onCommit(text)}
+    />
   );
 }
 
@@ -344,13 +454,13 @@ export function SettingsView() {
     );
   }
 
-  const { config, agents, workspace, resolved } = snapshot;
+  const { config, agents, workspace, resolved, fileJobs, problems } = snapshot;
   const save = (next: Config) => {
     setSnapshot({ ...snapshot, config: next });
     view.host.call(CALLS.settingsSet, { config: next } as never).catch((error: unknown) => setProblem(said(error)));
   };
   const here = config.workspaces[workspace.key] ?? {};
-  const setHere = (patch: { defaults?: Defaults; enabled?: Record<string, boolean> }) => save({ ...config, workspaces: { ...config.workspaces, [workspace.key]: { ...here, ...patch } } });
+  const setHere = (patch: { defaults?: Defaults; enabled?: Record<string, boolean>; uses?: Uses }) => save({ ...config, workspaces: { ...config.workspaces, [workspace.key]: { ...here, ...patch } } });
   const defs = agents.map((row) => row.agent);
   const allow = (program: string) => {
     view.host.call<boolean>(CALLS.allow, { program }).then(
@@ -373,6 +483,15 @@ export function SettingsView() {
     else setHere({ defaults: next as Defaults });
   };
   const inherit = scope === "workspace" ? "As set for you" : "The first agent found";
+  // The profile each kind of work uses: the user's, or what this workspace sets over it.
+  const uses: Uses = scope === "user" ? config.uses : (here.uses ?? {});
+  const setUse = (job: Job, id: string | undefined) => {
+    const next: Uses = { ...uses };
+    if (id === undefined) delete next[job];
+    else next[job] = id;
+    if (scope === "user") save({ ...config, uses: next });
+    else setHere({ uses: next });
+  };
   const resolvedAgent = defs.find((agent) => agent.id === resolved.agent)?.label ?? "none";
   const resolvedProfile = config.profiles.find((profile) => profile.id === resolved.profile)?.name;
 
@@ -416,15 +535,48 @@ export function SettingsView() {
               <Field label="Default agent" help="Used for a new session.">
                 <Pick label="Default agent" value={defaults.agent ?? ""} options={[{ value: "", label: inherit }, ...defs.map((agent) => ({ value: agent.id, label: agent.label }))]} onChange={(agent) => setDefaults({ agent })} />
               </Field>
-              <Field label="Default profile" help="A profile decides the agent, and wins over the default agent.">
-                <Pick label="Default profile" value={defaults.profile ?? ""} options={[{ value: "", label: scope === "workspace" ? "As set for you" : "None" }, ...config.profiles.map((profile) => ({ value: profile.id, label: profile.name }))]} onChange={(profile) => setDefaults({ profile })} />
-              </Field>
               <Field label="Open agents as" help="Left alone, the plugin's setting in the settings window decides.">
                 <Pick<ViewKind> label="Open agents as" value={defaults.view ?? ""} options={[{ value: "", label: scope === "workspace" ? "As set for you" : "As the settings window says" }, ...VIEW_OPTIONS]} onChange={(next) => setDefaults({ view: next })} />
               </Field>
             </div>
             <div className="cs-resolved">
               A new session in this workspace starts <b>{resolvedProfile ? `the profile ${resolvedProfile} (${resolvedAgent})` : resolvedAgent}</b> as a <b>{resolved.view === "ui" ? "chat" : "terminal"}</b>.
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h2>Jobs</h2>
+          <p className="ca-muted cs-lead">The profile each kind of work uses. New sessions fall back to the default agent; the others are off without one.</p>
+          <div className="cs-card">
+            <div className="cs-grid">
+              {JOBS.map((job) => {
+                const fromFile = scope === "user" && fileJobs.includes(job);
+                // In a workspace: nothing set follows the user's, and off is a choice of its own.
+                const value = uses[job] === undefined ? "inherit" : uses[job] === "" ? "off" : `p:${uses[job]}`;
+                return (
+                  <Field key={job} label={JOB_LABELS[job]} help={fromFile ? "Set in config.toml, and changed there." : undefined}>
+                    <select
+                      className="cs-input cs-select"
+                      aria-label={JOB_LABELS[job]}
+                      disabled={fromFile}
+                      value={value}
+                      onChange={(event) => {
+                        const chosen = event.target.value;
+                        setUse(job, chosen === "inherit" ? undefined : chosen === "off" ? "" : chosen.slice(2));
+                      }}
+                    >
+                      <option value="inherit">{scope === "workspace" ? "As set for you" : job === "sessions" ? "The default agent" : "Off"}</option>
+                      {scope === "workspace" ? <option value="off">{job === "sessions" ? "The default agent" : "Off"}</option> : null}
+                      {config.profiles.map((profile) => (
+                        <option key={profile.id} value={`p:${profile.id}`}>
+                          {profile.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                );
+              })}
             </div>
           </div>
         </section>
@@ -494,12 +646,27 @@ export function SettingsView() {
               New profile
             </button>
           </div>
-          <p className="ca-muted cs-lead">A profile is an agent with a model, a mode and a way of showing it, under a name. Profiles are yours everywhere; a workspace chooses which is its default.</p>
+          <p className="ca-muted cs-lead">
+            A profile is an agent with a provider, a model, an effort, a mode and instructions, under a name. What an agent has no setting for is not applied, and the session says so. Read-only is the agent's promise, not a lock.
+          </p>
+          {problems.length > 0 ? (
+            <div className="cs-notice cs-bad" role="alert">
+              <span>
+                In config.toml:
+                {problems.map((line) => (
+                  <span key={line} className="cs-problem ca-mono">
+                    {line}
+                  </span>
+                ))}
+              </span>
+            </div>
+          ) : null}
           {config.profiles.map((profile) => (
             <ProfileCard
               key={profile.id}
               profile={profile}
-              agents={defs}
+              rows={agents}
+              snapshot={snapshot}
               onChange={(next) => save({ ...config, profiles: config.profiles.map((one) => (one.id === profile.id ? next : one)) })}
               onRemove={() => save({ ...config, profiles: config.profiles.filter((one) => one.id !== profile.id) })}
             />

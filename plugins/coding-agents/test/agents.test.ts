@@ -77,7 +77,7 @@ describe("the agents and what the user made of them", () => {
     });
     expect(config.agents).toEqual({ claude: { enabled: false, acp: { program: "my-acp", args: ["--x"] } } });
     expect(config.custom.map((agent) => agent.id)).toEqual(["mine"]);
-    expect(config.profiles).toEqual([{ id: "review", name: "Review", agent: "claude", mode: "plan", view: "ui" }]);
+    expect(config.profiles).toEqual([{ id: "review", name: "Review", agent: "claude", mode: "read", view: "ui" }]);
     expect(config.defaults).toEqual({ agent: "mine" });
     expect(Object.keys(config.workspaces)).toEqual(["d:/code/acme"]);
     expect(cleanConfig(null)).toEqual(EMPTY_CONFIG);
@@ -132,7 +132,7 @@ describe("the agents and what the user made of them", () => {
 
   it("passes over a default that cannot be used, down to the first agent that can", () => {
     // The profile's agent is off for the user, and the default agent off here.
-    const got = resolve(config, "d:/code/off", "ui", (agent) => agent.id === "gemini");
+    const got = resolve(config, "d:/code/off", "ui", "sessions", (agent) => agent.id === "gemini");
     expect(got.profile).toBeNull();
     expect(got.agent?.id).toBe("gemini");
     expect(enabled(config, "d:/code/off", "pi")).toBe(false);

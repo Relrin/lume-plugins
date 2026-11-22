@@ -81,7 +81,7 @@ function Choose({ choices, meta, actions }: { choices: Choices; meta: Meta; acti
                 <span className="ca-choice-name">{profile.name}</span>
                 <span className="ca-d">
                   {choices.agents.find((agent) => agent.id === profile.agent)?.label ?? profile.agent}
-                  {profile.notes ? ` · ${profile.notes}` : ""}
+                  {profile.model ? ` · ${profile.model}` : ""}
                 </span>
               </button>
             ))}

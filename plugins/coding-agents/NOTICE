@@ -55,6 +55,11 @@ dist/chat.js and dist/chat.css bundle these works, each under its own licence:
 
 dist/settings.js bundles react and react-dom, as above.
 
+icons/brands/*.svg are drawn from Devicons (@dev.icons/react 1.3.0) by build/brands.mjs.
+    Copyright Theodore Vorillas. MIT License.
+    https://devicons.io
+    The marks they show are trademarks of their owners, shown to name those owners' products.
+
 "Claude Code", "Codex", "Gemini", "GitHub Copilot", "Cursor" and the other agents' names are
 their owners'. This plugin runs those programs where you have installed them; it ships none of
 them and is not affiliated with their makers.

@@ -61,6 +61,10 @@ export const ERRORS = {
   noFolder: "agents.no-folder",
   /** The agent wants the user to sign in to it first. */
   signIn: "agents.sign-in",
+  /** No profile was chosen for that kind of work, so it is not done. */
+  jobOff: "agents.job-off",
+  /** The profile that was named is not there, or its agent cannot be used. */
+  noProfile: "agents.no-profile",
   unknown: "agents.unknown",
 } as const;
 
@@ -108,22 +112,61 @@ export interface AgentOverride {
 
 export type ViewKind = "ui" | "terminal";
 
+/** How long the model thinks before it acts. Each agent has its own words for these. */
+export type Effort = "low" | "medium" | "high" | "max";
+export const EFFORTS: readonly Effort[] = ["low", "medium", "high", "max"];
+export const EFFORT_LABELS: Readonly<Record<Effort, string>> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  max: "Max",
+};
+
+/** What the agent may do unasked: nothing, edit files, or only read. */
+export type AgentMode = "ask" | "auto" | "read";
+export const AGENT_MODES: readonly AgentMode[] = ["ask", "auto", "read"];
+export const MODE_LABELS: Readonly<Record<AgentMode, string>> = {
+  ask: "Ask before edits",
+  auto: "Auto-accept edits",
+  read: "Read-only",
+};
+
+/** The kinds of work a profile can be chosen for. */
+export type Job = "sessions" | "review" | "commit" | "pr";
+export const JOBS: readonly Job[] = ["sessions", "review", "commit", "pr"];
+export const JOB_LABELS: Readonly<Record<Job, string>> = {
+  sessions: "New sessions",
+  review: "Git review",
+  commit: "Commit messages",
+  pr: "PR descriptions",
+};
+
+/** The profile each kind of work uses, by the profile's id. A kind left out has none. */
+export type Uses = Partial<Record<Job, string>>;
+
+/** The most a profile's instructions may hold. */
+export const NOTES_MAX = 4_000;
+
 /** Settings the user uses together, under a name. */
 export interface Profile {
   readonly id: string;
   readonly name: string;
   readonly agent: string;
+  /** Where the model is run, by one of the names the agent's providers go by. */
+  readonly provider?: string;
   readonly model?: string;
-  readonly mode?: string;
+  readonly effort?: Effort;
+  readonly mode?: AgentMode;
   readonly view?: ViewKind;
+  /** Instructions, given to the agent with the first message of a session. */
   readonly notes?: string;
+  /** It is written in the configuration file, and is changed there. */
+  readonly fromFile?: boolean;
 }
 
 export interface Defaults {
-  /** The agent a new conversation is with. */
+  /** The agent a new conversation is with, where no profile is chosen for new sessions. */
   readonly agent?: string;
-  /** The profile a new conversation starts from; it wins over `agent`. */
-  readonly profile?: string;
   readonly view?: ViewKind;
 }
 
@@ -132,6 +175,8 @@ export interface WorkspaceConfig {
   readonly defaults?: Defaults;
   /** Agents turned off or on for this workspace alone. */
   readonly enabled?: Readonly<Record<string, boolean>>;
+  /** The profiles this workspace uses for some kinds of work. */
+  readonly uses?: Uses;
 }
 
 /** Everything the plugin keeps of the user's choices. */
@@ -140,6 +185,8 @@ export interface Config {
   readonly custom: readonly AgentDef[];
   readonly profiles: readonly Profile[];
   readonly defaults: Defaults;
+  /** The profile each kind of work uses. */
+  readonly uses: Uses;
   /** By the workspace's root folder, or its name where it has none. */
   readonly workspaces: Readonly<Record<string, WorkspaceConfig>>;
 }
@@ -149,6 +196,7 @@ export const EMPTY_CONFIG: Config = {
   custom: [],
   profiles: [],
   defaults: {},
+  uses: {},
   workspaces: {},
 };
 
@@ -158,7 +206,15 @@ export interface Found {
   readonly acp: boolean;
   /** The plugin has not been allowed to run the program, so it cannot tell. */
   readonly unknown?: boolean;
+  /** What the agent's program says its version is, where it says. */
+  readonly version?: string;
 }
+
+/**
+ * Whether an agent can be used: as a terminal and a chat, as a terminal only, not at
+ * all, or not known because the plugin may not run its program.
+ */
+export type AgentState = "ready" | "limited" | "missing" | "unknown";
 
 /** An agent as the views list it. */
 export interface AgentRow {
@@ -169,6 +225,30 @@ export interface AgentRow {
   /** Whether this workspace turned it on or off itself. */
   readonly enabledHere?: boolean;
   readonly found: Found;
+  readonly state: AgentState;
+  /** What the chat still needs, where the agent runs in a terminal only. */
+  readonly needs?: { readonly bin: string; readonly install?: string };
+  /** How the agent itself is installed, as a line to show. */
+  readonly installTui?: string;
+  /** Where its models can be run, by the providers' names. */
+  readonly providers: readonly string[];
+}
+
+/** What a profile can be set to for one agent and provider. */
+export interface ProfileLists {
+  readonly models: readonly Model[];
+  /** The efforts and modes the agent has a word for. */
+  readonly efforts: readonly Effort[];
+  readonly modes: readonly AgentMode[];
+  /** When the agent last said what it offers, as a time; left out where it never did. */
+  readonly at?: number;
+}
+
+/** A place models are run, as the views name it. */
+export interface ProviderInfo {
+  readonly name: string;
+  /** The plugin's picture for it. */
+  readonly icon: string;
 }
 
 /** What the settings view shows. */
@@ -178,6 +258,13 @@ export interface SettingsSnapshot {
   readonly workspace: { readonly key: string; readonly name: string; readonly root?: string };
   /** What a new conversation would use here, with everything applied. */
   readonly resolved: { readonly agent?: string; readonly profile?: string; readonly view: ViewKind };
+  readonly providers: Readonly<Record<string, ProviderInfo>>;
+  /** What profiles can be set to, by `<agent>|<provider>`; the provider is empty for none. */
+  readonly lists: Readonly<Record<string, ProfileLists>>;
+  /** The kinds of work whose profile the configuration file names: changed there. */
+  readonly fileJobs: readonly Job[];
+  /** What is wrong with the profiles and jobs written in the configuration file. */
+  readonly problems: readonly string[];
 }
 
 // ---------------------------------------------------------------------------------
