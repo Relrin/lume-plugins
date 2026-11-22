@@ -258,6 +258,8 @@ export interface SettingsSnapshot {
   readonly workspace: { readonly key: string; readonly name: string; readonly root?: string };
   /** What a new conversation would use here, with everything applied. */
   readonly resolved: { readonly agent?: string; readonly profile?: string; readonly view: ViewKind };
+  /** How an agent is opened where nothing says: the plugin's setting in the settings window. */
+  readonly fallbackView: ViewKind;
   readonly providers: Readonly<Record<string, ProviderInfo>>;
   /** What profiles can be set to, by `<agent>|<provider>`; the provider is empty for none. */
   readonly lists: Readonly<Record<string, ProfileLists>>;

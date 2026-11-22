@@ -4132,7 +4132,8 @@
 			const row = rows.find((one) => one.agent.id === agent.id);
 			return row !== void 0 && (row.found.acp || row.found.tui);
 		};
-		const resolved = resolve(current, here.key, await fallbackView(), "sessions", usable);
+		const fallback = await fallbackView();
+		const resolved = resolve(current, here.key, fallback, "sessions", usable);
 		return {
 			config: current,
 			agents: rows,
@@ -4142,6 +4143,7 @@
 				...resolved.profile ? { profile: resolved.profile.id } : {},
 				view: resolved.view
 			},
+			fallbackView: fallback,
 			providers: PROVIDERS,
 			lists: profileLists(agents, await readOffers()),
 			fileJobs: file.jobs,
@@ -4721,7 +4723,8 @@
 			await openChat({}, "Agent");
 			return;
 		}
-		if (shown === "terminal") {
+		const there = shown === "ui" ? await foundOf(agent) : null;
+		if (shown === "terminal" || there !== null && there.tui && !there.acp && !there.unknown) {
 			await openTerminal(agent, await folderForNew(), { profile });
 			return;
 		}
@@ -4912,7 +4915,7 @@
 		await lume.ui.openView(VIEWS.settings, {
 			place: "tab",
 			reuse: true,
-			title: "Agents"
+			title: "Coding agents"
 		});
 		return null;
 	});
@@ -5060,7 +5063,7 @@
 		await lume.ui.openView(VIEWS.settings, {
 			place: "tab",
 			reuse: true,
-			title: "Agents"
+			title: "Coding agents"
 		});
 		return null;
 	});

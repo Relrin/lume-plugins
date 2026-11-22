@@ -55,12 +55,16 @@ dist/chat.js and dist/chat.css bundle these works, each under its own licence:
   lru_map 0.4.1
     Copyright Rasmus Andersson. MIT License.
 
-dist/settings.js bundles react and react-dom, as above.
+dist/settings.js bundles react and react-dom, as above, and the drawings of icons/brands.
 
 icons/brands/*.svg are drawn from Devicons (@dev.icons/react 1.3.0) by build/brands.mjs.
     Copyright Theodore Vorillas. MIT License.
     https://devicons.io
     The marks they show are trademarks of their owners, shown to name those owners' products.
+
+icons/pi.svg is Pi's logo, from its press kit (https://pi.dev/press-kit).
+    Copyright Earendil Inc. & Contributors. MIT License.
+    It is Pi's mark, shown to name Pi.
 
 "Claude Code", "Codex", "Gemini", "GitHub Copilot", "Cursor" and the other agents' names are
 their owners'. This plugin runs those programs where you have installed them; it ships none of

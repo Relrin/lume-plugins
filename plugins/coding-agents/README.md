@@ -76,26 +76,35 @@ as it stands does so from that copy; one that can only give it again from its st
 its account takes the copy's place. A conversation that went on in the agent's terminal is always
 asked for again.
 
-## Agents, profiles and defaults
+## Agents, profiles and jobs
 
-The plugin's own settings view (**Agents, Profiles and Defaults** in the palette, or the gear in a
-chat) holds:
+The plugin's own settings view holds everything about the agents. It is opened from the palette
+(**Agents, Profiles and Defaults**), from the gear in an agent's pane, and it is also shown in the
+settings window, under **Add-ons › Coding agents**. Both are the same page.
 
-- **Agents**: which are on, the commands for each, and agents of your own. An agent you add is run
-  only after you allow its program.
-  Each says how it stands: **Ready**, **Terminal only** (with the program the chat still needs
-  and how to install it), or **Not installed**.
-- **Profiles**: an agent with a provider, a model, an effort, a mode, instructions and a way of
-  showing it, under a name.
+- **New sessions**, in one line: the profile a new session uses or, with none, the agent; whether
+  it opens in a terminal or a chat view; and what those come to. An agent found as a terminal only
+  opens as a terminal whatever is chosen.
+- **Agents**, grouped by how they stand: **Ready**, **Terminal only** (with the program the chat
+  still needs, and its install line to copy), and those that are not installed, folded away with
+  their install lines. A switch says whether an agent is offered when a session starts. The gear
+  on a row opens how the agent is run: its terminal command, its chat command, what it is given to
+  go on with a conversation, and the variables it is started with. A command that cannot be used
+  is said under its field and not kept. Variables are stored as plain text, so they are not for
+  secrets. **Add an agent** adds one of your own, which is run only after you allow its program.
+- **Profiles**: a named recipe of agent, provider, model, effort, mode and instructions. A row
+  opens to its editor; what is typed is kept when you press **Save**. Deleting a profile can be
+  undone for a few seconds. **Run it outside** gives the command line and the table for
+  config.toml.
 - **Jobs**: the profile each kind of work uses: new sessions, Git review, commit messages and
   pull request descriptions. New sessions fall back to the default agent; the others are off
-  until a profile is chosen for them.
-- **Defaults**: the agent a new session uses when no profile is chosen for new sessions, and
-  whether it opens as a chat or a terminal.
+  until a profile is chosen for them. The chips in a profile's editor and these choices say the
+  same thing.
 
-**For you / This workspace** at the top chooses whose they are. A workspace can set its own
-defaults and jobs and turn agents on or off for itself, over yours; what it leaves alone follows
-yours. A workspace is known by its folder.
+**For you / This workspace** at the top chooses whose they are. A workspace can choose its own
+profile and agent for new sessions, its own jobs, and turn agents on or off for itself, over yours;
+what it leaves alone follows yours. Profiles are yours in every workspace. A workspace is known by
+its folder.
 
 ### Profiles
 

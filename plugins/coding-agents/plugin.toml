@@ -309,12 +309,14 @@ title = "Agent"
 icon = "agents"
 entry = "ui/chat.html"
 
-# The agents on this machine, the profiles and the defaults.
+# The agents on this machine, the profiles and what each job uses. The settings window
+# shows it on the plugin's page as well.
 [[contributes.pane-views]]
 id = "settings"
-title = "Agents"
+title = "Coding agents"
 icon = "agents"
 entry = "ui/settings.html"
+settings = true
 
 [[contributes.setting-groups]]
 id = "sessions"

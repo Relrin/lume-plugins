@@ -211,7 +211,8 @@ async function settingsSnapshot(): Promise<SettingsSnapshot> {
     const row = rows.find((one) => one.agent.id === agent.id);
     return row !== undefined && (row.found.acp || row.found.tui);
   };
-  const resolved = resolve(current, here.key, await fallbackView(), "sessions", usable);
+  const fallback = await fallbackView();
+  const resolved = resolve(current, here.key, fallback, "sessions", usable);
   return {
     config: current,
     agents: rows,
@@ -221,6 +222,7 @@ async function settingsSnapshot(): Promise<SettingsSnapshot> {
       ...(resolved.profile ? { profile: resolved.profile.id } : {}),
       view: resolved.view,
     },
+    fallbackView: fallback,
     providers: PROVIDERS,
     lists: profileLists(agents, await readOffers()),
     fileJobs: file.jobs,
@@ -927,7 +929,9 @@ async function newSession(agentId?: string, profileId?: string, view?: ViewKind)
     await openChat({}, "Agent");
     return;
   }
-  if (shown === "terminal") {
+  // An agent with nothing to speak for it in a chat is opened as what it can be.
+  const there = shown === "ui" ? await foundOf(agent) : null;
+  if (shown === "terminal" || (there !== null && there.tui && !there.acp && !there.unknown)) {
     const cwd = await folderForNew();
     await openTerminal(agent, cwd, { profile });
     return;
@@ -1120,7 +1124,7 @@ lume.commands.register("toggle", async (args) => {
 });
 
 lume.commands.register("settings", async () => {
-  await lume.ui.openView(VIEWS.settings, { place: "tab", reuse: true, title: "Agents" });
+  await lume.ui.openView(VIEWS.settings, { place: "tab", reuse: true, title: "Coding agents" });
   return null;
 });
 
@@ -1289,7 +1293,7 @@ lume.views.handle(CALLS.openPath, async (args, from) => {
 });
 
 lume.views.handle(CALLS.openSettings, async () => {
-  await lume.ui.openView(VIEWS.settings, { place: "tab", reuse: true, title: "Agents" });
+  await lume.ui.openView(VIEWS.settings, { place: "tab", reuse: true, title: "Coding agents" });
   return null;
 });
 

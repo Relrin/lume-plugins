@@ -322,11 +322,11 @@ packages:
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
   '@lume/plugin-api@file:vendor/lume-plugin-api-1.0.0.tgz':
-    resolution: {integrity: sha512-1+hBBxRw60j181AEj0nyqnr6fCyIip75jGMcGQtqs2lsDD7TNKUP9eqcoTyns+qQmzU2dK7V3xn7rVMg4V3egQ==, tarball: file:vendor/lume-plugin-api-1.0.0.tgz}
+    resolution: {integrity: sha512-LYEDqiKjgItCcgrJShUUqRIHnby9N26YkHrEYWFLngo54sJxr6+vyiujaTQxPehhYeTcibbda/Mge2Dz8w1wbw==, tarball: file:vendor/lume-plugin-api-1.0.0.tgz}
     version: 1.0.0
 
   '@lume/plugin-kit@file:vendor/lume-plugin-kit-1.0.0.tgz':
-    resolution: {integrity: sha512-FgqXapEenCMWcc6uEWo1EePpBOrbw8r6DoB9BOXoU0NTO37KvGXs/m+Us/6k4m6r8z8oID6rw5N8XVUi1/IRHw==, tarball: file:vendor/lume-plugin-kit-1.0.0.tgz}
+    resolution: {integrity: sha512-nxLOoGI4+tUWIoAPPXRGNRigGOIRcYyRT0ZSyv8v1QFIN05mEA3DofkzuhwwZvh/yLSMTW9lahBwLsEhetHR4g==, tarball: file:vendor/lume-plugin-kit-1.0.0.tgz}
     version: 1.0.0
     peerDependencies:
       react: 19.3.1
