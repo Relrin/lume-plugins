@@ -52,7 +52,8 @@ terminal, once.
 
 - **New Agent Session** (the bot in the top bar, or the palette) starts the profile new sessions
   use, or else the default agent. **New Agent Session With…** offers every agent and profile, as a
-  chat or a terminal.
+  chat or a terminal. The **Top bar button** setting (Settings › Add-ons › Coding agents ›
+  Details) takes the bot out of the top bar.
 - In a chat: `Enter` sends, `Shift+Enter` breaks the line, `Shift+Tab` goes through the agent's
   modes, `Esc` stops the agent. `@` mentions a file of the workspace; `/` lists the agent's own
   commands; a picture can be pasted where the agent takes pictures. The model, the effort and how

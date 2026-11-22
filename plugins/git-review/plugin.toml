@@ -57,12 +57,21 @@ file = "icons/github.svg"
 tint = true
 
 [[contributes.settings]]
+key = "show-button"
+type = "boolean"
+default = true
+label = "Top bar button"
+help = "Show the GitHub button in the top bar. Without it the review opens from the command palette: Open the Review."
+control = "switch"
+
+[[contributes.settings]]
 key = "notify"
 type = "boolean"
 default = true
 label = "Notifications"
 help = "Count the changed files on the GitHub button in the top bar."
 control = "switch"
+shown-when = "show-button"
 
 [[contributes.commands]]
 id = "open"
@@ -89,9 +98,10 @@ summary = "Review a range of commits with the Git review profile"
 usage = "lume review [--profile <name>] [<range>]"
 
 # The button in the top bar: GitHub's mark, with how many files changed on it while
-# notifications are on. It opens the review.
+# notifications are on. It opens the review. The "Top bar button" setting takes it away.
 [[contributes.status]]
 id = "git"
+shown-when = "show-button"
 slot = "topbar.right"
 kind = "badge"
 icon = "github"
