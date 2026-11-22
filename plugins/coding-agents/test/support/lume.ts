@@ -68,6 +68,12 @@ export interface FakeLume {
 }
 
 /**
+ * The next program's number. It goes on across every `lume` that is put in place, so
+ * that code still letting go of one test's program cannot end the next test's.
+ */
+let next = 1;
+
+/**
  * Puts a `lume` in place that runs programs for real. `programs` says what each name
  * stands for: the command and the arguments that come before the caller's. A name that
  * is not in it is not on the machine; one in `denied` may not be run.
@@ -82,7 +88,6 @@ export function installLume(
   const readers = new Map<number, Reader>();
   const writers = new Map<number, ChildProcessWithoutNullStreams>();
   const exits = new Map<number, Promise<{ code?: number }>>();
-  let next = 1;
 
   const lume = {
     LumeError,

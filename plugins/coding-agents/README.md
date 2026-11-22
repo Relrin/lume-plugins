@@ -176,24 +176,92 @@ settings, a workspace's own configuration file can set them too.
 The plugin gives an agent neither Lume's files nor a terminal of Lume's: an agent reads, writes and
 runs by itself, as its own settings and your answers allow.
 
+A run without a pane (`lume agent run`, or the `run` service) has nobody to ask, so it answers the
+agent's questions itself: it says no, unless it was started with `--allow-edits` and the profile's
+mode is Auto-accept edits. Without `--allow-edits` such a profile's agent is started in its asking
+mode, so that it does ask. That is the agent's promise and not a fence: a run turns down what the
+agent asks about, and an agent that does not ask before it edits or runs something is not stopped.
+A profile whose mode is Read-only is only as read-only as its agent makes it.
+
+## From the command line
+
+With Lume running, a profile can be run once from any terminal or script:
+
+```
+lume agent run --profile code-review "Review the last 3 commits"
+git diff | lume agent run --profile code-review "Review this change"
+lume agent list
+```
+
+| Word         | Does                                                                                  |
+| ------------ | ------------------------------------------------------------------------------------- |
+| `agent run`  | Starts the profile's agent in the folder you are in, gives it the prompt, and prints its answer as it comes. Thinking and tool use are not printed. |
+| `agent list` | Prints the profiles and the agents, one a line, each with whether it can be used: `ready`, `terminal-only`, `missing`, `unknown` or `off`. |
+
+`agent run` takes `--profile <name>` (without it: the profile new sessions use, or else the default
+agent), `--cwd <folder>` and `--allow-edits`. The words that are no option are the prompt; what is
+piped in comes after them, or is the prompt by itself. Everything after `--` is the prompt.
+
+It exits with 0 when the agent finished, 1 when the run failed or could not start (the reason is on
+the error stream), 2 when it was used wrongly, 130 when it was interrupted, and 4 when Lume is not
+running. Interrupting it stops the agent's program. A profile's instructions go before the prompt.
+
+A run is held to ten minutes and to 1 MiB of text, and three may be under way at once. An agent that
+wants you to sign in fails the run with how that is done: a run cannot open a terminal by itself.
+
 ## For other plugins
 
-As before, the plugin tells other plugins which terminals run an agent, and types text into one
-when they ask. Git review uses it to send a review to the agent that made the changes.
+The plugin tells other plugins which agent sessions are open, passes text to one when they ask,
+opens a new one for them, and runs a profile without a pane. Git review uses it to send a review to
+the agent that made the changes.
 
-| Service   | Arguments        | Answer                                                          |
-| --------- | ---------------- | --------------------------------------------------------------- |
-| `list`    | none             | The agents: `{ pane, program, title, cwd?, agent? }[]`.         |
-| `send`    | `{ pane, text }` | `{ ticket, pane, program }`, at once: you are being asked.      |
-| `outcome` | `{ ticket }`     | `{ state, message? }`: `waiting`, `sent`, `declined`, `failed`. |
+| Service   | Arguments                                 | Answer                                                              |
+| --------- | ----------------------------------------- | ------------------------------------------------------------------- |
+| `list`    | none                                      | The agents in terminals: `{ pane, program, title, cwd?, agent? }[]`. |
+| `targets` | none                                      | `{ sessions, starts, jobs }`, described below.                      |
+| `send`    | `{ pane, text }`                          | `{ ticket, pane, program }`, at once: you are being asked.          |
+| `start`   | `{ profile?, agent?, job?, cwd?, text }`  | `{ ticket, pane }`, at once: the chat is opening.                   |
+| `outcome` | `{ ticket }`                              | `{ state, message? }`: `waiting`, `sent`, `declined`, `failed`.     |
+| `run`     | `{ profile?, job?, prompt, cwd?, allow? }`| `{ ticket, agent, profile? }`, at once: the run has begun.          |
+| `result`  | `{ ticket, after?, cancel? }`             | `{ state, text, at, stop?, code?, kind?, message? }`.               |
 
-`send` answers at once, because you may take longer to read the text than one plugin may wait for
-another. `outcome` holds the question open for some twenty seconds and answers `waiting` if you
-have not decided by then; ask again until it says otherwise. `send` fails as `agents.not-running`
-when no agent runs in the pane.
+`targets` is everything a caller can address:
+
+- `sessions`: every open agent session, `{ id, pane, kind, agent?, label, title, cwd?, busy? }`,
+  where `kind` is `terminal` or `chat`. `list` stays as it was, with the terminals alone.
+- `starts`: what a new session can be, `{ profile?, agent, label }`: the profiles first, then the
+  agents, each only if it can be shown as a chat.
+- `jobs`: the profile chosen for `review`, `commit` and `pr`, `{ profile, label }` each; a kind of
+  work with no profile is left out.
+
+`send` passes text to a session by its pane. Into a terminal it is typed, after Lume shows you the
+text; into a chat it is said as if you had typed it there, after you are shown the agent's name and
+the start of the text. It answers at once, because you may take longer to read the text than one
+plugin may wait for another. `outcome` holds the question open for some twenty seconds and answers
+`waiting` if nothing is decided by then; ask again until it says otherwise. `send` fails as
+`agents.not-running` when no agent is in the pane and as `agents.busy` when a chat's agent is in the
+middle of a turn.
+
+`start` opens a chat in a tab of its own, in `cwd` or else the workspace's folder, with the profile
+that is named, or else the profile of the `job`, or else the `agent`, or else what new sessions use.
+The text is said in it as soon as the agent is ready, and `outcome` then answers `sent`; it answers
+`failed` with the reason where the agent could not be started, wants you to sign in, or was not
+ready within two minutes. An agent that has only a terminal cannot be started this way.
+
+`run` starts a run without a pane, and `result` gives its text since `after` (a place in the text,
+0 at first) with the place to ask from next as `at`. `result` is held open for some twenty seconds
+when there is no new text; `state` is `running` until the last piece was given, then `done`,
+`failed` or `cancelled`. With `cancel` the run is stopped. `stop` is why the agent stopped
+(`end_turn`, `max_tokens`, `refusal`, and so on, or `output_limit` and `time_limit` where the run
+was held to its limits), `code` what the agent's program ended with where it ended by itself, and
+`kind` the plugin's kind of failure, as `agents.sign-in`. `allow` is `deny` (the default) or
+`profile`, as told above. A run that ended is kept for two minutes. `run` fails as
+`agents.no-profile` for a profile that is not there, `agents.job-off` for a kind of work with no
+profile, and `agents.busy` when three runs are under way.
 
 A plugin that uses them lists this one under `[dependencies]` and asks for
-`"services.use" = ["addons.coding-agents"]`.
+`"services.use" = ["addons.coding-agents"]`. Any plugin you grant that can start a session or a run
+with your agents, on your accounts.
 
 ## Trying it without an agent
 

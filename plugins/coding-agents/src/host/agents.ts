@@ -93,6 +93,11 @@ export function usesFor(config: Config, workspace: string): Uses {
   return uses;
 }
 
+/** The profile that goes by a name, or null where there is none. */
+export function profileOf(config: Config, id: string | undefined): Profile | null {
+  return id === undefined ? null : (config.profiles.find((one) => one.id === id) ?? null);
+}
+
 export interface Resolved {
   readonly agent: AgentDef | null;
   readonly profile: Profile | null;

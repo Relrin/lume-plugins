@@ -2,7 +2,9 @@ Coding agents for Lume
 Licensed under the Apache License, Version 2.0 (see LICENSE at the top of the repository).
 
 icons/agents.svg and icons/chat.svg are drawn after Lucide's "sparkles" and
-"message-square" (ISC License, https://lucide.dev).
+"message-square" (ISC License, https://lucide.dev). The chat's own small pictures
+(src/view/common.tsx) are drawn after Lucide's too, among them "shield-check",
+"check-check", "map", "sparkles" and "search".
 
 dist/chat.js and dist/chat.css bundle these works, each under its own licence:
 

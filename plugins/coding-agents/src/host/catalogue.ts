@@ -12,7 +12,7 @@
  * Nothing here calls anything.
  */
 
-import type { AgentDef, AgentMode, Effort, Model, ProviderInfo } from "../shared.ts";
+import type { AgentDef, AgentMode, Effort, Model, ModeKind, ProviderInfo } from "../shared.ts";
 
 /** What choosing a provider adds when an agent is started. Empty where it needs nothing. */
 export interface Applied {
@@ -355,6 +355,24 @@ export function modeIds(id: string, mode: AgentMode): readonly string[] {
 export function effortIds(id: string, effort: Effort): readonly string[] {
   const known = catalogueOf(id);
   return known ? known.efforts[effort] : PLAIN_EFFORTS[effort];
+}
+
+/**
+ * What a mode of an agent lets it do unasked, for drawing it: by what is known of the
+ * agent, or else by what the mode is called. A mode that lets everything through is
+ * told from one that only lets edits through, since it is the one to be warned of.
+ */
+export function modeKind(id: string | undefined, mode: string, name = ""): ModeKind {
+  const words = `${mode} ${name}`.toLowerCase();
+  if (/bypass|yolo|danger|full[\s_-]?auto|don.?t[\s_-]?ask|skip[\s_-]?perm|\bauto\b(?!.*edit)/.test(words)) return "auto";
+  const known = catalogueOf(id);
+  if (known?.modes.read.includes(mode)) return "plan";
+  if (known?.modes.auto.includes(mode)) return "edits";
+  if (known?.modes.ask.includes(mode)) return "ask";
+  if (/plan|read|architect/.test(words)) return "plan";
+  if (/accept|edit|write/.test(words)) return "edits";
+  if (/default|ask|manual|normal|agent|code|build/.test(words)) return "ask";
+  return "other";
 }
 
 /**

@@ -6,12 +6,13 @@
 #
 # The plugin runs the agents' programs and nothing else. It talks to no server; what
 # an agent sends anywhere is the agent's own doing, as it is in a terminal. It also
-# still does what it did before: tells other plugins which terminals run an agent, and
-# types text into one when they ask, with your say each time.
+# tells other plugins which agent sessions are open, passes text to one when they ask,
+# with your say each time, starts a new one for them, and runs a profile once without a
+# pane, for them or for `lume agent run` on the command line.
 schema = 1
 id = "addons.coding-agents"
 name = "Coding agents"
-version = "1.2.0"
+version = "1.3.0"
 description = "Your coding agents as terminals or as chats: Markdown, diffs, diagrams and approvals, with a switch between the two."
 icon = "icons/agents.svg"
 license = "Apache-2.0"
@@ -33,6 +34,12 @@ activation = [
   "onService:list",
   "onService:send",
   "onService:outcome",
+  "onService:targets",
+  "onService:start",
+  "onService:run",
+  "onService:result",
+  "onCommand:cli-run",
+  "onCommand:cli-list",
   "onSessionEvent:foreground",
   "onSessionEvent:state",
 ]
@@ -127,11 +134,27 @@ description = "The terminal panes that run a coding agent: their pane, program, 
 
 [[contributes.services]]
 name = "send"
-description = "Asks the user to let text be typed into an agent's pane, and gives a ticket for the outcome."
+description = "Asks the user to let text be passed to an agent's pane, a terminal or a chat, and gives a ticket for the outcome."
 
 [[contributes.services]]
 name = "outcome"
-description = "How a send stands, by its ticket: waiting for the user, sent, declined or failed."
+description = "How a send or a start stands, by its ticket: waiting, sent, declined or failed."
+
+[[contributes.services]]
+name = "targets"
+description = "Every agent session that is open, in a terminal or as a chat, what a new one can be started with, and the profile each kind of work uses."
+
+[[contributes.services]]
+name = "start"
+description = "Opens a new chat with a profile or an agent and says some text in it once it is ready; gives a ticket for the outcome."
+
+[[contributes.services]]
+name = "run"
+description = "Runs a profile once without a pane, on one prompt, and gives a ticket for its text."
+
+[[contributes.services]]
+name = "result"
+description = "The text of a run since a place in it, by the run's ticket, and how the run stands; can cancel it."
 
 [[contributes.commands]]
 id = "new-chat"
@@ -177,6 +200,32 @@ category = "Agents"
 id = "settings"
 title = "Agents, Profiles and Defaults"
 category = "Agents"
+
+# The commands behind the plugin's words on the command line. They are not for the
+# palette: they are given what was typed and answer with what to print.
+[[contributes.commands]]
+id = "cli-run"
+title = "Run a Profile Once"
+category = "Agents"
+palette = false
+
+[[contributes.commands]]
+id = "cli-list"
+title = "List Profiles and Agents"
+category = "Agents"
+palette = false
+
+[[contributes.cli]]
+verb = "agent run"
+command = "cli-run"
+summary = "Run a profile once and print the answer"
+usage = "lume agent run [--profile <name>] [--cwd <folder>] [--allow-edits] \"prompt\""
+
+[[contributes.cli]]
+verb = "agent list"
+command = "cli-list"
+summary = "List the profiles and agents, and whether each can be used"
+usage = "lume agent list"
 
 # A new session from the top bar, with the profile new sessions use or else the default
 # agent. It stands last of the plugins' things there, beside the bar's own tools.

@@ -24,7 +24,10 @@ import {
 } from "./host/agents.ts";
 import { catalogueOf, pictureOf, PROVIDERS } from "./host/catalogue.ts";
 import { Chats, type Offer } from "./host/chats.ts";
+import { folderOf, type ListRow, listLines, runVerb } from "./host/cli.ts";
 import { OFFER_MODELS_MAX, type Offers, onWindows, profileLists, skippedNote, terminalLaunch } from "./host/launch.ts";
+import { type RunArgs, Runs } from "./host/runs.ts";
+import { jobsOf, pickStart, shownText, startsOf, type Targets, type TargetSession } from "./host/services.ts";
 import {
   type AgentDef,
   type AgentRow,
@@ -228,8 +231,25 @@ async function settingsSnapshot(): Promise<SettingsSnapshot> {
 /** A folder some terminal is in, for when the workspace has no folder of its own. */
 async function someFolder(): Promise<string | undefined> {
   const sessions = await lume.sessions.list().catch(() => []);
-  return sessions.find((session) => !session.exited && session.cwd)?.cwd ?? undefined;
+  const cwd = sessions.find((session) => !session.exited && session.cwd)?.cwd;
+  return cwd ? folderOf(cwd) : undefined;
 }
+
+const RECENT_KEY = "recent-models";
+/** The most models that are kept as last picked, for each agent. */
+const RECENT_MAX = 4;
+/** The models that were last picked for each agent, newest first. */
+const recentModels = new Map<string, string[]>();
+
+void lume.kv
+  .get(RECENT_KEY)
+  .then((kept) => {
+    for (const [agent, models] of Object.entries(record(kept))) {
+      if (!Array.isArray(models) || recentModels.has(agent)) continue;
+      recentModels.set(agent, models.filter((one): one is string => typeof one === "string").slice(0, RECENT_MAX));
+    }
+  })
+  .catch(() => {});
 
 const chats = new Chats({
   config: readConfig,
@@ -240,9 +260,24 @@ const chats = new Chats({
   offered: (agent, provider, offer) => {
     void keepOffer(agent, provider, offer).catch(() => {});
   },
+  recent: {
+    of: (agent) => recentModels.get(agent) ?? [],
+    picked: (agent, model) => {
+      const before = recentModels.get(agent) ?? [];
+      if (before[0] === model) return;
+      recentModels.set(agent, [model, ...before.filter((one) => one !== model)].slice(0, RECENT_MAX));
+      lume.kv.set(RECENT_KEY, Object.fromEntries(recentModels) as unknown as never).catch(() => {});
+    },
+  },
 });
 
-lume.onDeactivate(() => chats.shutdown());
+/** The runs that have no pane: a profile, one message, and the text of the answer. */
+const runs = new Runs({ config: readConfig, workspace, found: foundOf, folder: someFolder });
+
+lume.onDeactivate(() => {
+  chats.shutdown();
+  runs.shutdown();
+});
 
 // ---------------------------------------------------------------------------------
 // The agents that run in terminals
@@ -539,6 +574,206 @@ const HOLD_MS = 20_000;
 const sends = new Map<string, Outcome>();
 let nextTicket = 1;
 
+function newTicket(): string {
+  return `s${Date.now().toString(36)}${nextTicket++}`;
+}
+
+/** How long a chat that was out of sight is given to have its agent running again. */
+const CHAT_WAKE_MS = 15_000;
+/** How long a session that was started for a message is given to take it. */
+const START_WAIT_MS = 2 * 60_000;
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => lume.timers.setTimeout(() => resolve(), ms));
+}
+
+/**
+ * A message for an agent that is shown as a chat. The user is asked first, with the
+ * agent's name and the start of the text; then it is said in the chat as if typed there.
+ */
+async function sendToChat(
+  pane: string,
+  chat: string,
+  agentId: string | undefined,
+  text: string,
+): Promise<{ ticket: string; pane: string; program: string }> {
+  const about = chats.about(chat);
+  if (about?.busy) {
+    throw new lume.LumeError(ERRORS.busy, "The agent in that chat is still working on the last message.", { pane });
+  }
+  const label = about?.label ?? agentsOf(await readConfig()).find((one) => one.id === agentId)?.label ?? "the agent";
+  const ticket = newTicket();
+  const outcome: Outcome = { state: "waiting" };
+  sends.set(ticket, outcome);
+  void (async () => {
+    const ok = await lume.ui.confirm(`Send this to ${label}?`.slice(0, 80), shownText(text), { confirm: "Send" });
+    if (!ok) {
+      outcome.state = "declined";
+      return;
+    }
+    if (!chats.about(chat)?.ready) {
+      // A chat that is out of sight may have let go of its agent: shown, it starts again.
+      await lume.layout.apply({ type: "focus", target: { type: "pane", pane } }).catch(() => {});
+      const until = Date.now() + CHAT_WAKE_MS;
+      while (!chats.about(chat)?.ready && Date.now() < until) await pause(250);
+    }
+    chats.sendTo(chat, text);
+    outcome.state = "sent";
+  })().catch((error: unknown) => {
+    outcome.state = "failed";
+    outcome.message = messageOf(error);
+  });
+  return { ticket, pane, program: agentId ?? "agent" };
+}
+
+/** Every agent session a caller can address, and what a new one or a run can be. */
+async function targets(): Promise<Targets> {
+  const current = await readConfig();
+  const here = await workspace();
+  const defs = agentsOf(current);
+  const found = new Map<string, Found>();
+  await Promise.all(defs.map(async (agent) => found.set(agent.id, await foundOf(agent))));
+  const sessions: TargetSession[] = (await terminalAgents().catch(() => [])).map((one) => ({
+    id: one.pane,
+    pane: one.pane,
+    kind: "terminal" as const,
+    ...(one.agent ? { agent: one.agent } : {}),
+    label: defs.find((agent) => agent.id === one.agent)?.label ?? one.program,
+    title: one.title,
+    ...(one.cwd ? { cwd: one.cwd } : {}),
+  }));
+  for (const [pane, known] of await paneRecords()) {
+    if (known.form !== "ui" || known.chat === undefined || known.agent === undefined) continue;
+    const about = chats.about(known.chat);
+    const label = about?.label ?? defs.find((agent) => agent.id === known.agent)?.label ?? known.agent;
+    const cwd = about?.cwd ?? known.cwd;
+    sessions.push({
+      id: known.chat,
+      pane,
+      kind: "chat",
+      agent: known.agent,
+      label,
+      title: about?.title ?? label,
+      ...(cwd ? { cwd } : {}),
+      busy: about?.busy === true,
+    });
+  }
+  return {
+    sessions,
+    starts: startsOf(current, here.key, (agent) => found.get(agent.id)),
+    jobs: jobsOf(current, here.key),
+  };
+}
+
+lume.services.export("targets", () => targets() as unknown as never);
+
+// A new session for a message: a chat in a tab of its own, with a profile or an agent,
+// that is told the message as soon as its agent is ready. The message is held here by
+// the ticket, since a view's own state is small; the ticket's outcome says how it went.
+lume.services.export("start", async (args) => {
+  const asked = record(args);
+  const text = asked["text"];
+  if (typeof text !== "string" || text.trim() === "") {
+    throw new lume.LumeError("invalid", "A session is started with some text to say in it.");
+  }
+  if (text.length > TEXT_MAX) {
+    throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
+  }
+  const job = asked["job"];
+  const current = await readConfig();
+  const here = await workspace();
+  const defs = agentsOf(current);
+  const found = new Map<string, Found>();
+  await Promise.all(defs.map(async (agent) => found.set(agent.id, await foundOf(agent))));
+  const picked = pickStart(current, here.key, (agent) => found.get(agent.id), {
+    ...(typeof asked["profile"] === "string" ? { profile: asked["profile"] } : {}),
+    ...(typeof asked["agent"] === "string" ? { agent: asked["agent"] } : {}),
+    ...(job === "review" || job === "commit" || job === "pr" || job === "sessions" ? { job } : {}),
+  });
+  const cwd = typeof asked["cwd"] === "string" && asked["cwd"] !== "" ? asked["cwd"] : await folderForNew();
+  const ticket = newTicket();
+  const outcome: Outcome = { state: "waiting" };
+  sends.set(ticket, outcome);
+  chats.expect(ticket, text, (sent, message) => {
+    if (outcome.state !== "waiting") return;
+    outcome.state = sent ? "sent" : "failed";
+    if (!sent && message !== undefined) outcome.message = message;
+  });
+  lume.timers.setTimeout(() => {
+    if (outcome.state !== "waiting") return;
+    chats.forget(ticket);
+    outcome.state = "failed";
+    outcome.message = `${picked.agent.label} was not ready to take the message in time. It is not sent; the chat is open.`;
+  }, START_WAIT_MS);
+  const state: ChatState = {
+    agent: picked.agent.id,
+    ...(picked.profile ? { profile: picked.profile.id } : {}),
+    cwd,
+    kick: ticket,
+  };
+  let opened: Awaited<ReturnType<typeof lume.ui.openView>>;
+  try {
+    opened = await lume.ui.openView(VIEWS.chat, { state: state as unknown as never, place: "tab", title: picked.agent.label });
+  } catch (error) {
+    chats.forget(ticket);
+    sends.delete(ticket);
+    throw error;
+  }
+  showPicture(opened.pane, picked.agent.id).catch(() => {});
+  return { ticket, pane: opened.pane };
+});
+
+// A run has no pane: its text is asked for by its ticket, a piece at a time, each ask
+// held open a short while for more.
+lume.services.export("run", async (args) => {
+  const asked = record(args);
+  const job = asked["job"];
+  const started = await runs.start({
+    prompt: typeof asked["prompt"] === "string" ? asked["prompt"] : "",
+    ...(typeof asked["profile"] === "string" ? { profile: asked["profile"] } : {}),
+    ...(job === "review" || job === "commit" || job === "pr" || job === "sessions" ? { job } : {}),
+    ...(typeof asked["cwd"] === "string" ? { cwd: asked["cwd"] } : {}),
+    allow: asked["allow"] === "profile" ? "profile" : "deny",
+  } satisfies RunArgs);
+  return started as unknown as never;
+});
+
+lume.services.export("result", async (args) => {
+  const asked = record(args);
+  const ticket = asked["ticket"];
+  if (typeof ticket !== "string") throw new lume.LumeError("invalid", "A run is asked about by its ticket.");
+  const step = await runs.step(ticket, typeof asked["after"] === "number" ? asked["after"] : 0, asked["cancel"] === true);
+  return step as unknown as never;
+});
+
+// The plugin's words on the command line.
+lume.commands.register("cli-run", async (args) => (await runVerb(runs, args)) as unknown as never);
+
+lume.commands.register("cli-list", async (args) => {
+  // A word that was called again has nothing more to say.
+  if (record(args)["next"] !== undefined) return { code: 0 };
+  const current = await readConfig();
+  const here = await workspace();
+  const defs = agentsOf(current);
+  const states = new Map<string, ListRow["state"]>();
+  await Promise.all(
+    defs.map(async (agent) => {
+      states.set(agent.id, enabled(current, here.key, agent.id) ? agentState(await foundOf(agent)) : "off");
+    }),
+  );
+  const rows: ListRow[] = [
+    ...current.profiles.map((profile) => ({
+      kind: "profile" as const,
+      id: profile.id,
+      agent: profile.agent,
+      name: profile.name,
+      state: states.get(profile.agent) ?? ("missing" as const),
+    })),
+    ...defs.map((agent) => ({ kind: "agent" as const, id: agent.id, name: agent.label, state: states.get(agent.id) ?? ("missing" as const) })),
+  ];
+  return { out: listLines(rows), code: 0 };
+});
+
 // A send answers at once with a ticket, and its outcome is asked for apart: the user
 // is shown the text before it is typed, and may take longer to read it than a call
 // between plugins may take.
@@ -552,12 +787,15 @@ lume.services.export("send", async (args) => {
   if (text.length > TEXT_MAX) {
     throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
   }
+  // A pane that shows an agent as a chat is told through the chat.
+  const shown = (await paneRecords()).get(pane);
+  if (shown?.form === "ui" && shown.chat !== undefined) return sendToChat(pane, shown.chat, shown.agent, text);
   // Only into a terminal that runs an agent now: never into a shell, which would run it.
   const agent = (await terminalAgents()).find((one) => one.pane === pane);
   if (!agent) {
     throw new lume.LumeError(ERRORS.notRunning, "No coding agent is running in that pane.", { pane });
   }
-  const ticket = `s${Date.now().toString(36)}${nextTicket++}`;
+  const ticket = newTicket();
   const outcome: Outcome = { state: "waiting" };
   sends.set(ticket, outcome);
   // Pasted as one piece, so its line breaks do not send it early, and then sent: one

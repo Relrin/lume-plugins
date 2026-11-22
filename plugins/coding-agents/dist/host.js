@@ -96,6 +96,12 @@
 		"commit",
 		"pr"
 	];
+	var JOB_LABELS = {
+		sessions: "New sessions",
+		review: "Git review",
+		commit: "Commit messages",
+		pr: "PR descriptions"
+	};
 	/** The most a profile's instructions may hold. */
 	var NOTES_MAX = 4e3;
 	// src/host/catalogue.ts
@@ -569,6 +575,23 @@
 		return known ? known.efforts[effort] : PLAIN_EFFORTS[effort];
 	}
 	/**
+	* What a mode of an agent lets it do unasked, for drawing it: by what is known of the
+	* agent, or else by what the mode is called. A mode that lets everything through is
+	* told from one that only lets edits through, since it is the one to be warned of.
+	*/
+	function modeKind(id, mode, name = "") {
+		const words = `${mode} ${name}`.toLowerCase();
+		if (/bypass|yolo|danger|full[\s_-]?auto|don.?t[\s_-]?ask|skip[\s_-]?perm|\bauto\b(?!.*edit)/.test(words)) return "auto";
+		const known = catalogueOf(id);
+		if (known?.modes.read.includes(mode)) return "plan";
+		if (known?.modes.auto.includes(mode)) return "edits";
+		if (known?.modes.ask.includes(mode)) return "ask";
+		if (/plan|read|architect/.test(words)) return "plan";
+		if (/accept|edit|write/.test(words)) return "edits";
+		if (/default|ask|manual|normal|agent|code|build/.test(words)) return "ask";
+		return "other";
+	}
+	/**
 	* The mode a profile meant by a word of the agent's own, as profiles were once kept:
 	* `plan` for Claude Code is read-only. Nothing where the word is not known.
 	*/
@@ -650,6 +673,10 @@
 		};
 		for (const job of JOBS) if (uses[job] === "") delete uses[job];
 		return uses;
+	}
+	/** The profile that goes by a name, or null where there is none. */
+	function profileOf(config, id) {
+		return id === void 0 ? null : config.profiles.find((one) => one.id === id) ?? null;
 	}
 	/**
 	* What a kind of work uses in a workspace. The profile chosen for it decides, if it is
@@ -940,6 +967,269 @@
 			uses: usesOf(given["uses"], false, given["defaults"]),
 			workspaces
 		};
+	}
+	// src/host/launch.ts
+	/**
+	* What an agent is started with for a profile: the arguments and the variables of its
+	* terminal program, and of the program that speaks the protocol for it, in the agent's
+	* own words. Whatever of the profile the agent has no word for is left out and named,
+	* so that the user can be told; it never stops the agent from starting.
+	*
+	* Nothing here calls anything.
+	*/
+	/**
+	* Whether an argument can be given to a batch file on Windows, where the application
+	* refuses one that is empty or holds a space or a character `cmd` reads as its own.
+	*/
+	function batchSafe(arg) {
+		return arg !== "" && !/[\s"&|<>^%!()]/.test(arg);
+	}
+	/** Whether a folder is one of Windows', where an agent's program may be a batch file. */
+	function onWindows(cwd) {
+		return /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith("\\\\");
+	}
+	function shown(part, profile) {
+		if (part === "mode") return profile.mode ? MODE_LABELS[profile.mode] : "";
+		if (part === "effort") return profile.effort ? EFFORT_LABELS[profile.effort] : "";
+		if (part === "instructions") return "";
+		return profile[part] ?? "";
+	}
+	var NO_WORD = "the agent has no setting for it that is known";
+	/** The variables a profile's provider adds, under the agent's own, which win. */
+	function envOf(agent, profile) {
+		return {
+			...(profile?.provider ? catalogueOf(agent.id)?.apply[profile.provider] : void 0)?.env ?? {},
+			...agent.env ?? {}
+		};
+	}
+	/** Whether the agent can be told of the profile's provider at all. */
+	function providerSkipped(agent, profile) {
+		if (!profile.provider || catalogueOf(agent.id)?.apply[profile.provider] !== void 0) return [];
+		return [{
+			part: "provider",
+			value: profile.provider,
+			why: NO_WORD
+		}];
+	}
+	/**
+	* The arguments and variables of an agent's terminal program for a profile, going on
+	* with a conversation or not. With `batch`, an argument the profile adds that a batch
+	* file cannot be given is left out, with the rest of its flag.
+	*/
+	function terminalLaunch(agent, profile, session, batch) {
+		const args = [...agent.tui.args];
+		const skipped = [];
+		if (profile) {
+			const known = catalogueOf(agent.id);
+			const flags = known?.flags ?? {};
+			const add = (part, group, value) => {
+				if (group === void 0) {
+					skipped.push({
+						part,
+						value: shown(part, profile),
+						why: NO_WORD
+					});
+					return;
+				}
+				const filled = group.map((one) => value === void 0 ? one : one.replace("{value}", value));
+				if (batch && !filled.every(batchSafe)) {
+					skipped.push({
+						part,
+						value: shown(part, profile),
+						why: "it cannot be written as an argument here"
+					});
+					return;
+				}
+				args.push(...filled);
+			};
+			skipped.push(...providerSkipped(agent, profile));
+			if (profile.provider) add("provider", known?.apply[profile.provider]?.tuiArgs ?? []);
+			if (profile.model && profile.model !== "default") add("model", flags.model, profile.model);
+			if (profile.mode) add("mode", flags.mode?.[profile.mode]);
+			if (profile.effort) add("effort", flags.effort?.[profile.effort]);
+			if (profile.notes) skipped.push({
+				part: "instructions",
+				value: "",
+				why: "a terminal is given none; they go with a chat's first message"
+			});
+		}
+		args.push(...tuiArgs({
+			...agent,
+			tui: {
+				program: agent.tui.program,
+				args: []
+			}
+		}, session));
+		return {
+			args,
+			env: envOf(agent, profile),
+			skipped: dedupe(skipped)
+		};
+	}
+	/** The program that speaks the protocol for an agent, as a profile has it started. */
+	function chatLaunch(agent, profile) {
+		const acp = agent.acp;
+		const applied = profile?.provider ? catalogueOf(agent.id)?.apply[profile.provider] : void 0;
+		return {
+			command: acp ? {
+				program: acp.program,
+				args: [...acp.args, ...applied?.acpArgs ?? []]
+			} : null,
+			env: envOf(agent, profile),
+			skipped: profile ? providerSkipped(agent, profile) : []
+		};
+	}
+	function dedupe(skipped) {
+		return skipped.filter((one, index) => skipped.findIndex((other) => other.part === one.part) === index);
+	}
+	/**
+	* What of a profile a running agent takes: its model if the agent offers it, and its
+	* mode and effort by the first of the agent's words for them that it offers.
+	*/
+	function chatSettings(agent, profile, offered) {
+		const skipped = [];
+		const first = (ids, among) => ids.find((id) => among.includes(id));
+		let model;
+		if (profile.model) {
+			if (offered.models.includes(profile.model)) model = profile.model;
+			else skipped.push({
+				part: "model",
+				value: profile.model,
+				why: "the agent does not offer it now"
+			});
+		}
+		const pick = (part, ids, among) => {
+			const found = first(ids, among);
+			if (found === void 0) skipped.push({
+				part,
+				value: shown(part, profile),
+				why: ids.length === 0 ? NO_WORD : among.length === 0 ? "the agent offers no such choice" : "the agent does not offer it now"
+			});
+			return found;
+		};
+		const mode = profile.mode ? pick("mode", modeIds(agent.id, profile.mode), offered.modes) : void 0;
+		const effort = profile.effort ? pick("effort", effortIds(agent.id, profile.effort), offered.efforts) : void 0;
+		return {
+			...model !== void 0 ? { model } : {},
+			...mode !== void 0 ? { mode } : {},
+			...effort !== void 0 ? { effort } : {},
+			skipped
+		};
+	}
+	var PART_WORDS = {
+		provider: "provider",
+		model: "model",
+		mode: "mode",
+		effort: "effort",
+		instructions: "instructions"
+	};
+	/** What was left out of a profile, as one sentence; nothing where nothing was. */
+	function skippedNote(profile, skipped) {
+		if (skipped.length === 0) return void 0;
+		const parts = skipped.map((one) => `its ${PART_WORDS[one.part]}${one.value ? ` (${one.value})` : ""}: ${one.why}`);
+		return `Not applied from the profile ${profile.name}: ${parts.join("; ")}.`;
+	}
+	/**
+	* What a profile can be set to, for each agent and each of its providers, by
+	* `<agent>|<provider>`: the models the agent last offered, or else the ones known
+	* beforehand, and the efforts and modes the agent has a word for.
+	*/
+	function profileLists(agents, offers) {
+		const lists = {};
+		for (const agent of agents) {
+			const known = catalogueOf(agent.id);
+			const providers = known?.providers ?? [];
+			const efforts = EFFORTS.filter((effort) => effortIds(agent.id, effort).length > 0 || known?.flags.effort?.[effort] !== void 0);
+			const modes = AGENT_MODES.filter((mode) => modeIds(agent.id, mode).length > 0 || known?.flags.mode?.[mode] !== void 0);
+			const newest = Object.entries(offers).filter(([key]) => key.startsWith(`${agent.id}|`)).sort(([, one], [, other]) => other.at - one.at)[0]?.[1];
+			for (const provider of ["", ...providers]) {
+				const same = provider === "" ? providers[0] : provider === providers[0] ? "" : void 0;
+				const cached = offers[`${agent.id}|${provider}`] ?? (same !== void 0 ? offers[`${agent.id}|${same}`] : void 0) ?? (known?.providerInModel ? newest : void 0);
+				let models = cached?.models ?? known?.models[provider === "" ? providers[0] ?? "" : provider] ?? [];
+				if (known?.providerInModel && provider !== "") models = models.filter((model) => model.id.startsWith(`${provider}/`));
+				lists[`${agent.id}|${provider}`] = {
+					models,
+					efforts,
+					modes,
+					...cached ? { at: cached.at } : {}
+				};
+			}
+		}
+		return lists;
+	}
+	// src/host/apply.ts
+	/**
+	* Setting a running agent to what a profile names: its mode, its effort and its model,
+	* each where the agent offers it. A chat does this as its session begins, and so does a
+	* run that has no view; both do it here, so that they do it alike.
+	*/
+	function messageOf$6(error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+	/**
+	* Sets one of the three on the agent, the way the agent has it set, and keeps what the
+	* conversation says is in force in step.
+	*/
+	async function setOne(client, session, conv, what, value) {
+		const source = conv.sources[what];
+		try {
+			if (source !== void 0) {
+				const options = await client.setConfig(session, source, value);
+				if (options) conv.config(options);
+			} else if (what === "mode") await client.setMode(session, value);
+			else if (what === "model") await client.setModel(session, value);
+			else throw new lume.LumeError(ERRORS.unknown, "This agent has no such choice.");
+		} catch (error) {
+			if (error instanceof lume.LumeError) throw error;
+			throw new lume.LumeError(ERRORS.protocol, `The agent did not take that: ${messageOf$6(error)}`);
+		}
+		conv.offer[what] = value;
+		conv.offerChanged = true;
+	}
+	/**
+	* Sets what a profile names on the agent. Gives what was left out, with why, or null
+	* where it was no longer wanted by the time it was done.
+	*/
+	async function applyProfile(a) {
+		const offer = a.conv.offer;
+		const wanted = chatSettings(a.agent, a.profile, {
+			models: offer.models.map((one) => one.id),
+			modes: offer.modes.map((one) => one.id),
+			efforts: offer.efforts.map((one) => one.id)
+		});
+		const skipped = [...a.before, ...wanted.skipped];
+		const order = [
+			"mode",
+			"effort",
+			"model"
+		];
+		const failed = /* @__PURE__ */ new Set();
+		for (const what of order) {
+			const value = wanted[what];
+			if (value === void 0 || a.conv.offer[what] === value) continue;
+			try {
+				await setOne(a.client, a.session, a.conv, what, value);
+			} catch (error) {
+				if (!a.live()) return null;
+				failed.add(what);
+				skipped.push({
+					part: what,
+					value,
+					why: `the agent did not take it (${messageOf$6(error)})`
+				});
+			}
+			if (!a.live()) return null;
+		}
+		for (const what of order) {
+			const value = wanted[what];
+			const now = a.conv.offer[what];
+			if (value !== void 0 && now !== value && !failed.has(what)) skipped.push({
+				part: what,
+				value,
+				why: `the agent uses ${now ?? "its own"} with the rest of these settings`
+			});
+		}
+		return skipped;
 	}
 	// src/host/rpc.ts
 	/** A request the other side refused, or that went unanswered because the link ended. */
@@ -1763,195 +2053,6 @@
 		};
 		return block;
 	}
-	// src/host/launch.ts
-	/**
-	* What an agent is started with for a profile: the arguments and the variables of its
-	* terminal program, and of the program that speaks the protocol for it, in the agent's
-	* own words. Whatever of the profile the agent has no word for is left out and named,
-	* so that the user can be told; it never stops the agent from starting.
-	*
-	* Nothing here calls anything.
-	*/
-	/**
-	* Whether an argument can be given to a batch file on Windows, where the application
-	* refuses one that is empty or holds a space or a character `cmd` reads as its own.
-	*/
-	function batchSafe(arg) {
-		return arg !== "" && !/[\s"&|<>^%!()]/.test(arg);
-	}
-	/** Whether a folder is one of Windows', where an agent's program may be a batch file. */
-	function onWindows(cwd) {
-		return /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith("\\\\");
-	}
-	function shown(part, profile) {
-		if (part === "mode") return profile.mode ? MODE_LABELS[profile.mode] : "";
-		if (part === "effort") return profile.effort ? EFFORT_LABELS[profile.effort] : "";
-		if (part === "instructions") return "";
-		return profile[part] ?? "";
-	}
-	var NO_WORD = "the agent has no setting for it that is known";
-	/** The variables a profile's provider adds, under the agent's own, which win. */
-	function envOf(agent, profile) {
-		return {
-			...(profile?.provider ? catalogueOf(agent.id)?.apply[profile.provider] : void 0)?.env ?? {},
-			...agent.env ?? {}
-		};
-	}
-	/** Whether the agent can be told of the profile's provider at all. */
-	function providerSkipped(agent, profile) {
-		if (!profile.provider || catalogueOf(agent.id)?.apply[profile.provider] !== void 0) return [];
-		return [{
-			part: "provider",
-			value: profile.provider,
-			why: NO_WORD
-		}];
-	}
-	/**
-	* The arguments and variables of an agent's terminal program for a profile, going on
-	* with a conversation or not. With `batch`, an argument the profile adds that a batch
-	* file cannot be given is left out, with the rest of its flag.
-	*/
-	function terminalLaunch(agent, profile, session, batch) {
-		const args = [...agent.tui.args];
-		const skipped = [];
-		if (profile) {
-			const known = catalogueOf(agent.id);
-			const flags = known?.flags ?? {};
-			const add = (part, group, value) => {
-				if (group === void 0) {
-					skipped.push({
-						part,
-						value: shown(part, profile),
-						why: NO_WORD
-					});
-					return;
-				}
-				const filled = group.map((one) => value === void 0 ? one : one.replace("{value}", value));
-				if (batch && !filled.every(batchSafe)) {
-					skipped.push({
-						part,
-						value: shown(part, profile),
-						why: "it cannot be written as an argument here"
-					});
-					return;
-				}
-				args.push(...filled);
-			};
-			skipped.push(...providerSkipped(agent, profile));
-			if (profile.provider) add("provider", known?.apply[profile.provider]?.tuiArgs ?? []);
-			if (profile.model && profile.model !== "default") add("model", flags.model, profile.model);
-			if (profile.mode) add("mode", flags.mode?.[profile.mode]);
-			if (profile.effort) add("effort", flags.effort?.[profile.effort]);
-			if (profile.notes) skipped.push({
-				part: "instructions",
-				value: "",
-				why: "a terminal is given none; they go with a chat's first message"
-			});
-		}
-		args.push(...tuiArgs({
-			...agent,
-			tui: {
-				program: agent.tui.program,
-				args: []
-			}
-		}, session));
-		return {
-			args,
-			env: envOf(agent, profile),
-			skipped: dedupe(skipped)
-		};
-	}
-	/** The program that speaks the protocol for an agent, as a profile has it started. */
-	function chatLaunch(agent, profile) {
-		const acp = agent.acp;
-		const applied = profile?.provider ? catalogueOf(agent.id)?.apply[profile.provider] : void 0;
-		return {
-			command: acp ? {
-				program: acp.program,
-				args: [...acp.args, ...applied?.acpArgs ?? []]
-			} : null,
-			env: envOf(agent, profile),
-			skipped: profile ? providerSkipped(agent, profile) : []
-		};
-	}
-	function dedupe(skipped) {
-		return skipped.filter((one, index) => skipped.findIndex((other) => other.part === one.part) === index);
-	}
-	/**
-	* What of a profile a running agent takes: its model if the agent offers it, and its
-	* mode and effort by the first of the agent's words for them that it offers.
-	*/
-	function chatSettings(agent, profile, offered) {
-		const skipped = [];
-		const first = (ids, among) => ids.find((id) => among.includes(id));
-		let model;
-		if (profile.model) {
-			if (offered.models.includes(profile.model)) model = profile.model;
-			else skipped.push({
-				part: "model",
-				value: profile.model,
-				why: "the agent does not offer it now"
-			});
-		}
-		const pick = (part, ids, among) => {
-			const found = first(ids, among);
-			if (found === void 0) skipped.push({
-				part,
-				value: shown(part, profile),
-				why: ids.length === 0 ? NO_WORD : among.length === 0 ? "the agent offers no such choice" : "the agent does not offer it now"
-			});
-			return found;
-		};
-		const mode = profile.mode ? pick("mode", modeIds(agent.id, profile.mode), offered.modes) : void 0;
-		const effort = profile.effort ? pick("effort", effortIds(agent.id, profile.effort), offered.efforts) : void 0;
-		return {
-			...model !== void 0 ? { model } : {},
-			...mode !== void 0 ? { mode } : {},
-			...effort !== void 0 ? { effort } : {},
-			skipped
-		};
-	}
-	var PART_WORDS = {
-		provider: "provider",
-		model: "model",
-		mode: "mode",
-		effort: "effort",
-		instructions: "instructions"
-	};
-	/** What was left out of a profile, as one sentence; nothing where nothing was. */
-	function skippedNote(profile, skipped) {
-		if (skipped.length === 0) return void 0;
-		const parts = skipped.map((one) => `its ${PART_WORDS[one.part]}${one.value ? ` (${one.value})` : ""}: ${one.why}`);
-		return `Not applied from the profile ${profile.name}: ${parts.join("; ")}.`;
-	}
-	/**
-	* What a profile can be set to, for each agent and each of its providers, by
-	* `<agent>|<provider>`: the models the agent last offered, or else the ones known
-	* beforehand, and the efforts and modes the agent has a word for.
-	*/
-	function profileLists(agents, offers) {
-		const lists = {};
-		for (const agent of agents) {
-			const known = catalogueOf(agent.id);
-			const providers = known?.providers ?? [];
-			const efforts = EFFORTS.filter((effort) => effortIds(agent.id, effort).length > 0 || known?.flags.effort?.[effort] !== void 0);
-			const modes = AGENT_MODES.filter((mode) => modeIds(agent.id, mode).length > 0 || known?.flags.mode?.[mode] !== void 0);
-			const newest = Object.entries(offers).filter(([key]) => key.startsWith(`${agent.id}|`)).sort(([, one], [, other]) => other.at - one.at)[0]?.[1];
-			for (const provider of ["", ...providers]) {
-				const same = provider === "" ? providers[0] : provider === providers[0] ? "" : void 0;
-				const cached = offers[`${agent.id}|${provider}`] ?? (same !== void 0 ? offers[`${agent.id}|${same}`] : void 0) ?? (known?.providerInModel ? newest : void 0);
-				let models = cached?.models ?? known?.models[provider === "" ? providers[0] ?? "" : provider] ?? [];
-				if (known?.providerInModel && provider !== "") models = models.filter((model) => model.id.startsWith(`${provider}/`));
-				lists[`${agent.id}|${provider}`] = {
-					models,
-					efforts,
-					modes,
-					...cached ? { at: cached.at } : {}
-				};
-			}
-		}
-		return lists;
-	}
 	// src/host/bytes.ts
 	/**
 	* Bytes into text, for what a program writes. A program's output is read as base64,
@@ -2095,7 +2196,7 @@
 	function codeOf$2(error) {
 		return error instanceof lume.LumeError ? String(error.code) : "";
 	}
-	function messageOf$3(error) {
+	function messageOf$5(error) {
 		return error instanceof Error ? error.message : String(error);
 	}
 	/** Reads a program's output to its end, as text. */
@@ -2132,7 +2233,7 @@
 		} catch (error) {
 			const code = codeOf$2(error);
 			if (code === "denied") denied = true;
-			else if (code !== "not_found") throw new LinkFailure("failed", messageOf$3(error), "", error);
+			else if (code !== "not_found") throw new LinkFailure("failed", messageOf$5(error), "", error);
 		}
 		if (!spawned) throw new LinkFailure(denied ? "denied" : "not_found", `\`${command.program}\` could not be run`);
 		const { process, stdin, stdout, stderr } = spawned;
@@ -2148,7 +2249,7 @@
 			writes = writes.then(async () => {
 				for (let at = 0; at < text.length; at += WRITE_MAX) await lume.streams.write(stdin, text.slice(at, at + WRITE_MAX));
 			}).catch((error) => {
-				if (!stopped) client.close(`it could not be written to: ${messageOf$3(error)}`);
+				if (!stopped) client.close(`it could not be written to: ${messageOf$5(error)}`);
 			});
 		}, {
 			update: on.update,
@@ -2183,7 +2284,7 @@
 			stopped = true;
 			client.close("it did not answer as an agent does");
 			if (!wasStopped) kill();
-			throw new LinkFailure("greeting", messageOf$3(error), tail.trim(), error);
+			throw new LinkFailure("greeting", messageOf$5(error), tail.trim(), error);
 		}
 		greeted = true;
 		return {
@@ -2304,7 +2405,7 @@
 			this.failed = failed;
 		}
 	};
-	function messageOf$2(error) {
+	function messageOf$4(error) {
 		return error instanceof Error ? error.message : String(error);
 	}
 	async function openSession(client, want, host) {
@@ -2326,7 +2427,7 @@
 				try {
 					await client.authenticate(method.id);
 				} catch (failure) {
-					throw new SignIn(methods, messageOf$2(failure));
+					throw new SignIn(methods, messageOf$4(failure));
 				}
 				try {
 					return await call();
@@ -2356,7 +2457,7 @@
 					if (!host.live()) throw error;
 					host.session(error instanceof SignIn ? want.session : void 0);
 					if (error instanceof SignIn) throw error;
-					failed = messageOf$2(error);
+					failed = messageOf$4(error);
 					return null;
 				}
 			};
@@ -2373,7 +2474,7 @@
 					host.session(error instanceof SignIn ? want.session : void 0);
 					host.conv.restore(copy);
 					if (error instanceof SignIn) throw error;
-					failed = messageOf$2(error);
+					failed = messageOf$4(error);
 					return null;
 				}
 			};
@@ -2436,13 +2537,13 @@
 	var SAVE_MS = 1500;
 	/** The most of a conversation that is kept, as JSON. */
 	var KEPT_MAX = 15e5;
-	function fail$1(code, message, data) {
+	function fail$3(code, message, data) {
 		throw new lume.LumeError(code, message, data);
 	}
 	function codeOf$1(error) {
 		return error instanceof lume.LumeError ? String(error.code) : "";
 	}
-	function messageOf$1(error) {
+	function messageOf$3(error) {
 		return error instanceof Error ? error.message : String(error);
 	}
 	function fileUri(path) {
@@ -2458,6 +2559,8 @@
 		chats = /* @__PURE__ */ new Map();
 		/** Which conversation each open view shows. */
 		shown = /* @__PURE__ */ new Map();
+		/** First messages for conversations that have yet to be opened, by the name each goes by. */
+		kicks = /* @__PURE__ */ new Map();
 		serial = 0;
 		constructor(env) {
 			this.env = env;
@@ -2470,6 +2573,11 @@
 				chat = this.make(wanted);
 				this.chats.set(wanted, chat);
 				await this.restore(chat, state ?? {});
+				const kick = typeof state?.kick === "string" ? this.kicks.get(state.kick) : void 0;
+				if (kick && typeof state?.kick === "string") {
+					this.kicks.delete(state.kick);
+					chat.kick = kick;
+				}
 			} else if (state?.fromTerminal === true && !chat.running) {
 				chat.fromTerminal = true;
 				if (state.session) chat.session = state.session;
@@ -2499,7 +2607,7 @@
 		of(instance) {
 			const id = this.shown.get(instance);
 			const chat = id === void 0 ? void 0 : this.chats.get(id);
-			if (!chat) fail$1(ERRORS.noSession, "This view has no conversation yet.");
+			if (!chat) fail$3(ERRORS.noSession, "This view has no conversation yet.");
 			return chat;
 		}
 		/** Every conversation's program is stopped and its blocks written, as the plugin stops. */
@@ -2509,11 +2617,53 @@
 				this.stop(chat, "the plugin was stopped");
 			}
 		}
+		/**
+		* Holds a first message for a conversation that is about to be opened under `kick`:
+		* it is said as soon as that conversation's agent is ready, and `done` is told.
+		*/
+		expect(kick, text, done) {
+			this.kicks.set(kick, {
+				text,
+				done,
+				gone: false
+			});
+		}
+		/** Nobody waits for a first message any more: it is not said if it has not been. */
+		forget(kick) {
+			const held = this.kicks.get(kick);
+			if (held) held.gone = true;
+			this.kicks.delete(kick);
+			for (const chat of this.chats.values()) if (chat.kick && chat.kick === held) chat.kick = null;
+		}
+		/** What is told of a conversation, or null where it is not open. */
+		about(id) {
+			const chat = this.chats.get(id);
+			if (!chat) return null;
+			return {
+				...chat.agent ? {
+					agent: chat.agent.id,
+					label: chat.agent.label
+				} : {},
+				...chat.conv.offer.title ? { title: chat.conv.offer.title } : {},
+				...chat.cwd ? { cwd: chat.cwd } : {},
+				busy: chat.phase === "working" || chat.phase === "starting",
+				ready: chat.phase === "ready" && chat.running !== null
+			};
+		}
+		/** Says something in a conversation, by its id. */
+		sendTo(id, text) {
+			const chat = this.chats.get(id);
+			if (!chat) fail$3(ERRORS.noSession, "That conversation is not open.");
+			this.sendIn(chat, { text });
+		}
 		async send(instance, args) {
-			const chat = this.of(instance);
+			this.sendIn(this.of(instance), args);
+		}
+		/** Says something in a conversation, whichever of its views, or none, it came from. */
+		sendIn(chat, args) {
 			const running = chat.running;
-			if (chat.phase === "working") fail$1(ERRORS.busy, "The agent is still working on the last message.");
-			if (!running || chat.phase !== "ready" || !chat.session) fail$1(ERRORS.notRunning, "The agent is not running.");
+			if (chat.phase === "working") fail$3(ERRORS.busy, "The agent is still working on the last message.");
+			if (!running || chat.phase !== "ready" || !chat.session) fail$3(ERRORS.notRunning, "The agent is not running.");
 			const text = typeof args.text === "string" ? args.text : "";
 			const atts = Array.isArray(args.atts) ? args.atts.slice(0, 20) : [];
 			if (text.trim() === "" && atts.length === 0) return;
@@ -2566,7 +2716,7 @@
 				if (chat.run !== run) return;
 				const at = Date.now();
 				chat.conv.endTurn(at, true);
-				if (!(error instanceof RpcFailure && error.code === -32e3)) chat.conv.note(`The agent could not finish: ${messageOf$1(error)}`, "error", at);
+				if (!(error instanceof RpcFailure && error.code === -32e3)) chat.conv.note(`The agent could not finish: ${messageOf$3(error)}`, "error", at);
 				this.settle(chat);
 			});
 		}
@@ -2584,7 +2734,7 @@
 		permit(instance, block, option) {
 			const chat = this.of(instance);
 			const answer = chat.answers.get(block);
-			if (!answer) fail$1(ERRORS.unknown, "That question is no longer open.");
+			if (!answer) fail$3(ERRORS.unknown, "That question is no longer open.");
 			chat.answers.delete(block);
 			answer({
 				outcome: "selected",
@@ -2596,21 +2746,9 @@
 		async set(instance, what, value) {
 			const chat = this.of(instance);
 			const running = chat.running;
-			if (!running || !chat.session) fail$1(ERRORS.notRunning, "The agent is not running.");
-			const source = chat.conv.sources[what];
-			try {
-				if (source !== void 0) {
-					const options = await running.client.setConfig(chat.session, source, value);
-					if (options) chat.conv.config(options);
-				} else if (what === "mode") await running.client.setMode(chat.session, value);
-				else if (what === "model") await running.client.setModel(chat.session, value);
-				else fail$1(ERRORS.unknown, "This agent has no such choice.");
-			} catch (error) {
-				if (error instanceof lume.LumeError) throw error;
-				fail$1(ERRORS.protocol, `The agent did not take that: ${messageOf$1(error)}`);
-			}
-			chat.conv.offer[what] = value;
-			chat.conv.offerChanged = true;
+			if (!running || !chat.session) fail$3(ERRORS.notRunning, "The agent is not running.");
+			await setOne(running.client, chat.session, chat.conv, what, value);
+			if (what === "model" && chat.agent) this.env.recent?.picked(chat.agent.id, value);
 			this.touch(chat);
 			this.tellOffer(chat);
 		}
@@ -2618,10 +2756,10 @@
 		async choose(instance, agent, profile) {
 			const chat = this.of(instance);
 			const config = await this.env.config();
-			const picked = config.profiles.find((one) => one.id === profile) ?? null;
+			const picked = profileOf(config, profile);
 			const wanted = picked?.agent ?? agent;
 			const def = agentsOf(config).find((one) => one.id === wanted);
-			if (!def) fail$1(ERRORS.unknown, "There is no such agent.");
+			if (!def) fail$3(ERRORS.unknown, "There is no such agent.");
 			this.stop(chat, "another agent was chosen");
 			chat.agent = def;
 			chat.profile = picked;
@@ -2640,22 +2778,22 @@
 		/** The same agent again, from nothing or going on with what there was. */
 		async restart(instance, fresh) {
 			const chat = this.of(instance);
-			if (!chat.agent) fail$1(ERRORS.unknown, "No agent was chosen.");
+			if (!chat.agent) fail$3(ERRORS.unknown, "No agent was chosen.");
 			this.again(chat, fresh, "the conversation was started again");
 		}
 		/** Sets one of the agent's own options that is not its mode, model or effort. */
 		async setOption(instance, id, value) {
 			const chat = this.of(instance);
 			const running = chat.running;
-			if (!running || !chat.session) fail$1(ERRORS.notRunning, "The agent is not running.");
+			if (!running || !chat.session) fail$3(ERRORS.notRunning, "The agent is not running.");
 			const option = chat.conv.offer.options.find((one) => one.id === id);
-			if (!option) fail$1(ERRORS.unknown, "This agent has no such option.");
-			if (!(option.type === "boolean" ? typeof value === "boolean" : typeof value === "string" && (option.choices ?? []).some((choice) => choice.id === value))) fail$1("invalid", `That is not a value ${option.name} takes.`);
+			if (!option) fail$3(ERRORS.unknown, "This agent has no such option.");
+			if (!(option.type === "boolean" ? typeof value === "boolean" : typeof value === "string" && (option.choices ?? []).some((choice) => choice.id === value))) fail$3("invalid", `That is not a value ${option.name} takes.`);
 			let options;
 			try {
 				options = await running.client.setConfig(chat.session, id, value);
 			} catch (error) {
-				fail$1(ERRORS.protocol, `The agent did not take that: ${messageOf$1(error)}`);
+				fail$3(ERRORS.protocol, `The agent did not take that: ${messageOf$3(error)}`);
 			}
 			if (options) chat.conv.config(options);
 			else {
@@ -2677,14 +2815,14 @@
 			const agent = chat.agent;
 			const known = chat.signIn;
 			const method = known?.methods.find((one) => one.id === id && usable(one));
-			if (!agent?.acp || !known || !method) fail$1(ERRORS.unknown, "That way of signing in is not offered any more.");
+			if (!agent?.acp || !known || !method) fail$3(ERRORS.unknown, "That way of signing in is not offered any more.");
 			if (byAgent(method)) {
 				const running = chat.running;
 				if (running && chat.phase === "ready") {
 					try {
 						await running.client.authenticate(method.id);
 					} catch (error) {
-						fail$1(ERRORS.signIn, `Signing in did not work: ${messageOf$1(error)}`);
+						fail$3(ERRORS.signIn, `Signing in did not work: ${messageOf$3(error)}`);
 					}
 					chat.conv.note("Signed in.", "info", Date.now());
 					this.touch(chat);
@@ -2694,8 +2832,8 @@
 				this.again(chat, false, "the user signs in");
 				return null;
 			}
-			if (chat.phase === "working") fail$1(ERRORS.busy, "The agent is working. Stop it first, or wait.");
-			if (!chat.cwd) fail$1(ERRORS.noFolder, "There is no folder to work in.");
+			if (chat.phase === "working") fail$3(ERRORS.busy, "The agent is working. Stop it first, or wait.");
+			if (!chat.cwd) fail$3(ERRORS.noFolder, "There is no folder to work in.");
 			const command = signInCommand(known.program, agent.acp.args, method);
 			return {
 				chat: chat.id,
@@ -2734,8 +2872,8 @@
 		*/
 		async release(instance) {
 			const chat = this.of(instance);
-			if (!chat.agent || !chat.cwd) fail$1(ERRORS.notRunning, "There is no agent to show in a terminal.");
-			if (chat.phase === "working") fail$1(ERRORS.busy, "The agent is working. Stop it first, or wait.");
+			if (!chat.agent || !chat.cwd) fail$3(ERRORS.notRunning, "There is no agent to show in a terminal.");
+			if (chat.phase === "working") fail$3(ERRORS.busy, "The agent is working. Stop it first, or wait.");
 			await this.save(chat);
 			this.stop(chat, "the conversation moved to a terminal");
 			chat.phase = "choose";
@@ -2777,6 +2915,7 @@
 				signIn: null,
 				signInWith: void 0,
 				notesDue: false,
+				kick: null,
 				views: /* @__PURE__ */ new Set(),
 				answers: /* @__PURE__ */ new Map(),
 				sent: "",
@@ -2807,7 +2946,7 @@
 			const config = await this.env.config();
 			const workspace = await this.env.workspace();
 			const agents = agentsOf(config);
-			const profile = config.profiles.find((one) => one.id === (state.profile ?? kept?.profile)) ?? null;
+			const profile = profileOf(config, state.profile ?? kept?.profile);
 			const wanted = state.agent ?? kept?.agent ?? profile?.agent;
 			chat.agent = agents.find((agent) => agent.id === wanted) ?? null;
 			chat.profile = profile;
@@ -2847,7 +2986,7 @@
 			try {
 				await lume.fs.write(this.file(chat.id), text);
 			} catch (error) {
-				lume.log.warn(`a conversation could not be kept: ${messageOf$1(error)}`);
+				lume.log.warn(`a conversation could not be kept: ${messageOf$3(error)}`);
 			}
 		}
 		async choices() {
@@ -2866,6 +3005,7 @@
 		}
 		meta(chat) {
 			const offer = chat.conv.offer;
+			const recent = chat.agent ? (this.env.recent?.of(chat.agent.id) ?? []).filter((id) => offer.models.some((one) => one.id === id)) : [];
 			return {
 				phase: chat.phase,
 				...chat.agent ? { agent: {
@@ -2876,10 +3016,14 @@
 				...chat.cwd ? { cwd: chat.cwd } : {},
 				...chat.session ? { session: chat.session } : {},
 				...offer.title ? { title: offer.title } : {},
-				modes: offer.modes,
+				modes: offer.modes.map((mode) => ({
+					...mode,
+					kind: modeKind(chat.agent?.id, mode.id, mode.name)
+				})),
 				...offer.mode !== void 0 ? { mode: offer.mode } : {},
 				models: offer.models,
 				...offer.model !== void 0 ? { model: offer.model } : {},
+				...recent.length > 0 ? { recent } : {},
 				efforts: offer.efforts,
 				...offer.effort !== void 0 ? { effort: offer.effort } : {},
 				options: offer.options,
@@ -2934,7 +3078,7 @@
 				ops
 			};
 			for (const instance of chat.views) lume.views.post(instance, EVENTS.chat, event).catch((error) => {
-				if (codeOf$1(error) !== "not_found") lume.log.warn(`a view was not told of a change: ${messageOf$1(error)}`);
+				if (codeOf$1(error) !== "not_found") lume.log.warn(`a view was not told of a change: ${messageOf$3(error)}`);
 			});
 		}
 		settle(chat) {
@@ -2963,7 +3107,23 @@
 				...hint ? { hint } : {},
 				...auth ? { auth } : {}
 			};
+			const kick = chat.kick;
+			chat.kick = null;
+			if (kick && !kick.gone) kick.done(false, message);
 			this.touch(chat);
+		}
+		/** Says what the conversation was opened to say, now that its agent is ready. */
+		deliverKick(chat) {
+			const kick = chat.kick;
+			if (!kick || chat.phase !== "ready") return;
+			chat.kick = null;
+			if (kick.gone) return;
+			try {
+				this.sendIn(chat, { text: kick.text });
+				kick.done(true);
+			} catch (error) {
+				kick.done(false, messageOf$3(error));
+			}
 		}
 		/** The same agent again, from nothing or going on with what there was. */
 		again(chat, fresh, why) {
@@ -3036,8 +3196,8 @@
 				else if (kind === "not_found") this.broken(chat, ERRORS.notInstalled, `\`${command.program}\` was not found on this machine.`, agent.install ? `Install it with: ${agent.install}` : `Install ${agent.label}, or change its command in the settings.`);
 				else if (kind === "greeting") {
 					const said = error instanceof LinkFailure ? error.stderrTail : "";
-					this.broken(chat, ERRORS.protocol, `${agent.label} did not start a conversation: ${messageOf$1(error)}`, said !== "" ? said : void 0);
-				} else this.broken(chat, ERRORS.protocol, `${agent.label} could not be started: ${messageOf$1(error)}`);
+					this.broken(chat, ERRORS.protocol, `${agent.label} did not start a conversation: ${messageOf$3(error)}`, said !== "" ? said : void 0);
+				} else this.broken(chat, ERRORS.protocol, `${agent.label} could not be started: ${messageOf$3(error)}`);
 				return;
 			}
 			if (chat.run !== run) {
@@ -3083,12 +3243,14 @@
 				chat.phase = "ready";
 				this.touch(chat);
 				await this.applyProfile(chat, launch.skipped, opened.how === "new");
-				if (chat.run === run) this.tellOffer(chat);
+				if (chat.run !== run) return;
+				this.tellOffer(chat);
+				this.deliverKick(chat);
 			} catch (error) {
 				if (chat.run !== run) return;
 				const said = link.stderr();
 				this.stop(chat, "it could not be started");
-				this.broken(chat, ERRORS.protocol, `${agent.label} did not start a conversation: ${messageOf$1(error)}`, said !== "" ? said : void 0);
+				this.broken(chat, ERRORS.protocol, `${agent.label} did not start a conversation: ${messageOf$3(error)}`, said !== "" ? said : void 0);
 			}
 		}
 		/** The agent will not open a session until the user is signed in: the chat offers how. */
@@ -3110,51 +3272,21 @@
 		async applyProfile(chat, before, say) {
 			const profile = chat.profile;
 			const agent = chat.agent;
-			if (!profile || !agent) return;
-			const [instance] = chat.views;
-			if (instance === void 0) return;
+			const running = chat.running;
+			if (!profile || !agent || !running || !chat.session) return;
 			const run = chat.run;
-			const offer = chat.conv.offer;
-			const wanted = chatSettings(agent, profile, {
-				models: offer.models.map((one) => one.id),
-				modes: offer.modes.map((one) => one.id),
-				efforts: offer.efforts.map((one) => one.id)
+			const skipped = await applyProfile({
+				agent,
+				profile,
+				client: running.client,
+				session: chat.session,
+				conv: chat.conv,
+				before,
+				live: () => chat.run === run
 			});
-			const skipped = [...before, ...wanted.skipped];
-			const failed = /* @__PURE__ */ new Set();
-			for (const what of [
-				"mode",
-				"effort",
-				"model"
-			]) {
-				const value = wanted[what];
-				if (value === void 0 || chat.conv.offer[what] === value) continue;
-				try {
-					await this.set(instance, what, value);
-				} catch (error) {
-					if (chat.run !== run) return;
-					failed.add(what);
-					skipped.push({
-						part: what,
-						value,
-						why: `the agent did not take it (${messageOf$1(error)})`
-					});
-				}
-			}
-			for (const what of [
-				"mode",
-				"effort",
-				"model"
-			]) {
-				const value = wanted[what];
-				const now = chat.conv.offer[what];
-				if (value !== void 0 && now !== value && !failed.has(what)) skipped.push({
-					part: what,
-					value,
-					why: `the agent uses ${now ?? "its own"} with the rest of these settings`
-				});
-			}
-			if (chat.run !== run || !say) return;
+			if (skipped === null || chat.run !== run) return;
+			this.touch(chat);
+			if (!say) return;
 			const note = skippedNote(profile, skipped);
 			if (note !== void 0) {
 				chat.conv.note(note, "warn", Date.now());
@@ -3182,6 +3314,658 @@
 			this.broken(chat, ERRORS.protocol, `${chat.agent?.label ?? "The agent"}'s program ended${code === null ? "" : ` with code ${code}`}.`, said !== "" ? said : void 0);
 		}
 	};
+	// src/host/cli.ts
+	var RUN_USAGE = "usage: lume agent run [--profile <name>] [--cwd <folder>] [--allow-edits] \"prompt\"";
+	/**
+	* Reads what was typed after `lume agent run`. The words that are no option are the
+	* prompt, joined; what was piped in comes after them, or is the prompt by itself.
+	*/
+	function parseRun(argv, stdin) {
+		const words = [];
+		let profile;
+		let cwd;
+		let allow = "deny";
+		let plain = false;
+		for (let at = 0; at < argv.length; at += 1) {
+			const word = argv[at];
+			if (plain || !word.startsWith("-") || word === "-") {
+				words.push(word);
+				continue;
+			}
+			if (word === "--") {
+				plain = true;
+				continue;
+			}
+			if (word === "--help" || word === "-h") return {
+				ok: false,
+				help: true,
+				why: ""
+			};
+			if (word === "--allow-edits") {
+				allow = "profile";
+				continue;
+			}
+			const [name, given] = word.includes("=") ? [word.slice(0, word.indexOf("=")), word.slice(word.indexOf("=") + 1)] : [word, void 0];
+			if (name !== "--profile" && name !== "-p" && name !== "--cwd") return {
+				ok: false,
+				help: false,
+				why: `${name} is not an option of this command.`
+			};
+			let value = given;
+			if (value === void 0) {
+				at += 1;
+				value = argv[at];
+			}
+			if (value === void 0 || value === "") return {
+				ok: false,
+				help: false,
+				why: `${name} needs a value.`
+			};
+			if (name === "--cwd") cwd = value;
+			else profile = value;
+		}
+		const typed = words.join(" ").trim();
+		const piped = (stdin ?? "").trim() === "" ? "" : stdin;
+		const prompt = typed !== "" && piped !== "" ? `${typed}\n\n${piped}` : typed !== "" ? typed : piped;
+		if (prompt.trim() === "") return {
+			ok: false,
+			help: false,
+			why: "There is no prompt."
+		};
+		return {
+			ok: true,
+			...profile !== void 0 ? { profile } : {},
+			...cwd !== void 0 ? { cwd } : {},
+			allow,
+			prompt
+		};
+	}
+	/** A folder that was typed, from the folder it was typed in. */
+	function folderFrom(base, typed) {
+		if (typed === void 0) return base;
+		if (/^([A-Za-z]:[\\/]|[\\/])/.test(typed) || base === "") return typed;
+		const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
+		return `${base.replace(/[\\/]+$/, "")}${sep}${typed}`;
+	}
+	/**
+	* A folder as a path. A shell may say where it is as an address, `file://host/C:/src`,
+	* and a program is not started in an address.
+	*/
+	function folderOf(cwd) {
+		const address = /^file:\/\/[^/]*(\/.*)$/i.exec(cwd);
+		if (!address) return cwd;
+		let path = address[1];
+		try {
+			path = decodeURIComponent(path);
+		} catch {}
+		const drive = /^\/([A-Za-z]:)(\/.*)?$/.exec(path);
+		return drive ? `${drive[1]}${(drive[2] ?? "/").replace(/\//g, "\\")}` : path;
+	}
+	function messageOf$2(error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+	function record$1(value) {
+		return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+	}
+	/** Why an answer that ended is not whole, where it is not. */
+	var CUT = {
+		max_tokens: "the answer was cut off: it reached the model's limit",
+		max_turn_requests: "the agent stopped after as many steps as it takes in one turn",
+		refusal: "the agent declined to go on with this",
+		output_limit: "the answer was cut off: it was longer than a run collects"
+	};
+	/** One call of `lume agent run`'s command. */
+	async function runVerb(runs, args) {
+		const asked = record$1(args);
+		const next = asked["next"];
+		if (next === void 0 || next === null) {
+			const parsed = parseRun(Array.isArray(asked["argv"]) ? asked["argv"].filter((word) => typeof word === "string") : [], typeof asked["stdin"] === "string" ? asked["stdin"] : void 0);
+			if (!parsed.ok) {
+				if (parsed.help) return {
+					out: `${RUN_USAGE}\n`,
+					code: 0
+				};
+				return {
+					err: `lume agent run: ${parsed.why}\n${RUN_USAGE}\n`,
+					code: 2
+				};
+			}
+			try {
+				return { next: {
+					ticket: (await runs.start({
+						...parsed.profile !== void 0 ? { profile: parsed.profile } : {},
+						cwd: folderFrom(typeof asked["cwd"] === "string" ? asked["cwd"] : "", parsed.cwd),
+						allow: parsed.allow,
+						prompt: parsed.prompt
+					})).ticket,
+					at: 0,
+					line: true
+				} };
+			} catch (error) {
+				return {
+					err: `lume agent run: ${messageOf$2(error)}\n`,
+					code: 1
+				};
+			}
+		}
+		const held = record$1(next);
+		const ticket = typeof held["ticket"] === "string" ? held["ticket"] : "";
+		const from = typeof held["at"] === "number" ? held["at"] : 0;
+		let step;
+		try {
+			step = await runs.step(ticket, from, asked["cancel"] === true);
+		} catch (error) {
+			return {
+				err: `lume agent run: ${messageOf$2(error)}\n`,
+				code: 1
+			};
+		}
+		const line = step.text === "" ? held["line"] !== false : step.text.endsWith("\n");
+		const out = step.text;
+		if (step.state === "running") return {
+			...out !== "" ? { out } : {},
+			next: {
+				ticket,
+				at: step.at,
+				line
+			}
+		};
+		const ended = `${out}${line ? "" : "\n"}`;
+		const printed = ended !== "" ? { out: ended } : {};
+		if (step.state === "cancelled") return {
+			...printed,
+			code: 130
+		};
+		if (step.state === "failed") return {
+			...printed,
+			err: `lume agent run: ${step.message ?? "the run failed"}\n`,
+			code: 1
+		};
+		const cut = step.stop !== void 0 ? CUT[step.stop] : void 0;
+		return {
+			...printed,
+			...cut !== void 0 ? { err: `lume agent run: ${cut}\n` } : {},
+			code: 0
+		};
+	}
+	var STATE_WORDS = {
+		ready: "ready",
+		limited: "terminal-only",
+		missing: "missing",
+		unknown: "unknown",
+		off: "off"
+	};
+	/** The lines of `lume agent list`: one for each profile, then one for each agent. */
+	function listLines(rows) {
+		const cells = rows.map((row) => [
+			row.kind,
+			row.id,
+			row.agent ?? "-",
+			STATE_WORDS[row.state],
+			row.name
+		]);
+		const widths = [
+			0,
+			1,
+			2,
+			3
+		].map((column) => Math.max(0, ...cells.map((row) => row[column].length)));
+		return cells.map((row) => row.map((cell, column) => column < 4 ? cell.padEnd(widths[column]) : cell).join("  ").trimEnd()).map((line) => `${line}\n`).join("");
+	}
+	// src/host/runs.ts
+	/**
+	* Runs without a pane: a profile's agent is started, given one message, and what it
+	* answers is collected as text until it is done. Whoever started a run asks for the text
+	* a piece at a time by the run's ticket, and may cancel it.
+	*
+	* A run answers the agent's questions itself, by a rule set when it starts: it says no,
+	* unless it was told that the profile decides and the profile lets edits through. An
+	* agent that does not ask can still act; a run does not stand in its way.
+	*/
+	var LIMITS = {
+		live: 3,
+		wallMs: 6e5,
+		textMax: 1048576,
+		holdMs: 2e4,
+		keepMs: 12e4,
+		pieceMax: 6e4,
+		promptMax: 524288
+	};
+	/** How long text is let gather before an ask that waited for it is answered. */
+	var GATHER_MS = 60;
+	function fail$2(code, message, data) {
+		throw new lume.LumeError(code, message, data);
+	}
+	function messageOf$1(error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+	/**
+	* The answer to an agent's question by a run's rule: the option that says no once, or
+	* else that the question was dropped; the option that says yes once only where the run
+	* leaves it to a profile that lets edits through.
+	*/
+	function answerFor(request, allow, profile) {
+		const options = Array.isArray(request.options) ? request.options : [];
+		if (allow === "profile" && profile?.mode === "auto") {
+			const yes = options.find((option) => option.kind === "allow_once");
+			if (yes) return {
+				outcome: "selected",
+				optionId: yes.optionId
+			};
+		}
+		const no = options.find((option) => option.kind === "reject_once");
+		return no ? {
+			outcome: "selected",
+			optionId: no.optionId
+		} : { outcome: "cancelled" };
+	}
+	var Runs = class {
+		env;
+		limits;
+		runs = /* @__PURE__ */ new Map();
+		serial = 0;
+		constructor(env, limits = LIMITS) {
+			this.env = env;
+			this.limits = limits;
+		}
+		/** How many runs are under way. */
+		get live() {
+			let count = 0;
+			for (const run of this.runs.values()) if (run.state === "running") count += 1;
+			return count;
+		}
+		/**
+		* Starts a run and gives its ticket at once. What goes wrong with what was asked for
+		* is thrown here; what goes wrong with the agent is the run's own end.
+		*/
+		async start(args) {
+			const prompt = typeof args.prompt === "string" ? args.prompt : "";
+			if (prompt.trim() === "") fail$2("invalid", "A run has a prompt.");
+			if (prompt.length > this.limits.promptMax) fail$2("too_large", "That is more than a run is given at once.");
+			const picked = await this.pick(args);
+			const workspace = await this.env.workspace();
+			const cwd = (typeof args.cwd === "string" && args.cwd !== "" ? args.cwd : void 0) ?? workspace.root ?? await this.env.folder();
+			if (!cwd) fail$2(ERRORS.noFolder, "There is no folder to work in: name one, or set the workspace's folder.");
+			if (this.live >= this.limits.live) fail$2(ERRORS.busy, `${this.limits.live} runs are under way already. Wait for one to end.`);
+			this.serial += 1;
+			const run = {
+				ticket: `r${Date.now().toString(36)}${this.serial.toString(36)}${Math.floor(Math.random() * 46656).toString(36)}`,
+				allow: args.allow === "profile" ? "profile" : "deny",
+				profile: picked.profile,
+				state: "running",
+				text: "",
+				stop: void 0,
+				code: void 0,
+				kind: void 0,
+				message: void 0,
+				link: null,
+				starting: null,
+				session: void 0,
+				asking: false,
+				waiters: /* @__PURE__ */ new Set(),
+				wallTimer: null,
+				dropTimer: null
+			};
+			this.runs.set(run.ticket, run);
+			run.wallTimer = lume.timers.setTimeout(() => {
+				run.wallTimer = null;
+				this.finish(run, "failed", {
+					stop: "time_limit",
+					message: `The run was stopped: it took longer than ${Math.round(this.limits.wallMs / 6e4)} minutes.`
+				});
+			}, this.limits.wallMs);
+			this.go(run, picked.agent, cwd, prompt);
+			return {
+				ticket: run.ticket,
+				agent: picked.agent.id,
+				...picked.profile ? { profile: picked.profile.id } : {}
+			};
+		}
+		/**
+		* The text of a run since `after`, held open a while when there is none yet and the
+		* run goes on. With `cancel` the run is stopped first.
+		*/
+		async step(ticket, after = 0, cancel = false) {
+			const run = this.runs.get(ticket);
+			if (!run) fail$2("not_found", "There is no such run: it never was, or it ended a while ago.");
+			if (cancel) this.finish(run, "cancelled", {});
+			const from = Math.max(0, Math.min(Number.isFinite(after) ? Math.floor(after) : 0, run.text.length));
+			if (run.state === "running" && run.text.length <= from) {
+				await new Promise((resolve) => {
+					let timer = null;
+					const wake = () => {
+						run.waiters.delete(wake);
+						if (timer !== null) lume.timers.clearTimeout(timer);
+						resolve();
+					};
+					timer = lume.timers.setTimeout(() => {
+						timer = null;
+						wake();
+					}, this.limits.holdMs);
+					run.waiters.add(wake);
+				});
+				if (run.state === "running") await new Promise((resolve) => lume.timers.setTimeout(() => resolve(), GATHER_MS));
+			}
+			const text = run.text.slice(from, from + this.limits.pieceMax);
+			const at = from + text.length;
+			if (run.state === "running" || at < run.text.length) return {
+				state: "running",
+				text,
+				at
+			};
+			return {
+				state: run.state,
+				text,
+				at,
+				...run.stop !== void 0 ? { stop: run.stop } : {},
+				...run.code !== void 0 ? { code: run.code } : {},
+				...run.kind !== void 0 ? { kind: run.kind } : {},
+				...run.message !== void 0 ? { message: run.message } : {}
+			};
+		}
+		/** Every run is stopped, as the plugin stops. */
+		shutdown() {
+			for (const run of this.runs.values()) {
+				this.finish(run, "cancelled", { message: "The plugin was stopped." });
+				if (run.dropTimer !== null) lume.timers.clearTimeout(run.dropTimer);
+			}
+			this.runs.clear();
+		}
+		/** The agent and profile a run is with, from what was asked for. */
+		async pick(args) {
+			const config = await this.env.config();
+			const workspace = await this.env.workspace();
+			const agents = agentsOf(config).filter((agent) => enabled(config, workspace.key, agent.id));
+			let agent;
+			let profile = null;
+			if (args.profile !== void 0) {
+				profile = profileOf(config, args.profile);
+				if (!profile) fail$2(ERRORS.noProfile, `There is no profile called ${args.profile}.`);
+				agent = agents.find((one) => one.id === profile?.agent) ?? null;
+				if (!agent) fail$2(ERRORS.noProfile, `The agent of the profile ${profile.name} is turned off or is not there.`);
+			} else {
+				const job = args.job ?? "sessions";
+				const found = await Promise.all(agents.map((one) => this.env.found(one)));
+				const usable = (one) => {
+					const at = agents.findIndex((other) => other.id === one.id);
+					return one.acp !== null && at >= 0 && (found[at]?.acp === true || found[at]?.unknown === true);
+				};
+				const resolved = resolve(config, workspace.key, "ui", job, usable);
+				if (job !== "sessions" && !resolved.profile) fail$2(ERRORS.jobOff, "No profile is chosen for that kind of work, so it is not done.", { job });
+				agent = resolved.agent;
+				profile = resolved.profile;
+				if (!agent) fail$2(ERRORS.notInstalled, "There is no agent to run: none is turned on.");
+			}
+			if (!agent.acp) fail$2(ERRORS.notInstalled, `${agent.label} can only be used in a terminal: it has no program set that speaks for it.`, agent.install ? { install: agent.install } : void 0);
+			return {
+				agent,
+				profile
+			};
+		}
+		async go(run, agent, cwd, prompt) {
+			const over = () => run.state !== "running";
+			const launch = chatLaunch(agent, run.profile);
+			const command = launch.command;
+			if (!command) {
+				this.finish(run, "failed", {
+					kind: ERRORS.notInstalled,
+					message: `${agent.label} has no program set that speaks for it.`
+				});
+				return;
+			}
+			const conv = new Conversation();
+			let link;
+			try {
+				link = await openLink({
+					...agent,
+					acp: command
+				}, cwd, launch.env, {
+					update: (session, update) => {
+						if (over() || run.session !== void 0 && session !== run.session) return;
+						this.took(run, conv, update);
+					},
+					permission: async (request) => over() ? { outcome: "cancelled" } : answerFor(request, run.allow, run.profile),
+					ended: (code, said) => {
+						this.finish(run, "failed", {
+							...code === null ? {} : { code },
+							kind: ERRORS.protocol,
+							message: `${agent.label}'s program ended${code === null ? "" : ` with code ${code}`}.${said !== "" ? `\n${said}` : ""}`
+						});
+					},
+					spawned: (kill) => {
+						if (over()) kill();
+						else run.starting = kill;
+					}
+				});
+			} catch (error) {
+				run.starting = null;
+				const kind = error instanceof LinkFailure ? error.kind : "failed";
+				const said = error instanceof LinkFailure && error.stderrTail !== "" ? `\n${error.stderrTail}` : "";
+				if (kind === "denied") this.finish(run, "failed", {
+					kind: ERRORS.notAllowed,
+					message: `Lume has not been allowed to run \`${command.program}\` for this plugin. Allow it in the plugin's settings view.`
+				});
+				else if (kind === "not_found") this.finish(run, "failed", {
+					kind: ERRORS.notInstalled,
+					message: `\`${command.program}\` was not found on this machine.${agent.install ? ` Install it with: ${agent.install}` : ""}`
+				});
+				else this.finish(run, "failed", {
+					kind: ERRORS.protocol,
+					message: `${agent.label} could not be started: ${messageOf$1(error)}${said}`
+				});
+				return;
+			}
+			run.starting = null;
+			if (over()) {
+				link.stop("the run was over before its agent answered");
+				return;
+			}
+			run.link = link;
+			try {
+				const opened = await openSession(link.client, {
+					cwd,
+					fromTerminal: false,
+					label: agent.label
+				}, {
+					conv,
+					session: (id) => {
+						run.session = id;
+					},
+					now: () => Date.now(),
+					live: () => !over()
+				});
+				if (over()) return;
+				if (opened.kind === "sign-in") {
+					this.finish(run, "failed", {
+						kind: ERRORS.signIn,
+						message: `${agent.label} wants you to sign in first.` + (opened.failed !== void 0 ? ` Signing in did not work: ${opened.failed}.` : "") + (agent.tui.program !== "" ? ` Run \`${agent.tui.program}\` in a terminal once and sign in, or open a chat with it in Lume, then run this again.` : " Open a chat with it in Lume and sign in there, then run this again.")
+					});
+					return;
+				}
+				run.session = opened.session;
+				conv.setup(opened.setup);
+				if (run.profile) {
+					await applyProfile({
+						agent,
+						profile: run.allow === "deny" && run.profile.mode === "auto" ? {
+							...run.profile,
+							mode: "ask"
+						} : run.profile,
+						client: link.client,
+						session: opened.session,
+						conv,
+						before: launch.skipped,
+						live: () => !over()
+					});
+					if (over()) return;
+				}
+				const said = [];
+				const notes = run.profile?.notes;
+				if (notes) said.push({
+					type: "text",
+					text: `${notes.trimEnd()}\n\n`
+				});
+				said.push({
+					type: "text",
+					text: prompt
+				});
+				run.asking = true;
+				const reason = await link.client.prompt(opened.session, said);
+				run.asking = false;
+				if (over()) return;
+				if (reason === "cancelled") this.finish(run, "cancelled", { stop: reason });
+				else this.finish(run, "done", { stop: reason });
+			} catch (error) {
+				run.asking = false;
+				if (over()) return;
+				if (error instanceof RpcFailure && error.code === -32e3) return;
+				const said = link.stderr();
+				this.finish(run, "failed", {
+					kind: ERRORS.protocol,
+					message: `${agent.label} could not finish: ${messageOf$1(error)}${said !== "" ? `\n${said}` : ""}`
+				});
+			}
+		}
+		/** Something the agent said: its answer's text is kept, and what it offers followed. */
+		took(run, conv, update) {
+			const kind = update.sessionUpdate;
+			if (kind === "current_mode_update" || kind === "config_option_update") {
+				conv.apply(update, Date.now());
+				return;
+			}
+			if (kind !== "agent_message_chunk" || !run.asking) return;
+			const content = update.content;
+			if (!content || content.type !== "text" || typeof content.text !== "string" || content.text === "") return;
+			const room = this.limits.textMax - run.text.length;
+			if (content.text.length <= room) {
+				run.text += content.text;
+				this.wake(run);
+				return;
+			}
+			run.text += content.text.slice(0, Math.max(0, room));
+			const mib = this.limits.textMax / 1048576;
+			run.text += `\n[Stopped here: a run collects ${Number.isInteger(mib) ? `${mib} MiB` : `${this.limits.textMax} characters`} of text at most.]\n`;
+			this.finish(run, "done", { stop: "output_limit" });
+		}
+		wake(run) {
+			for (const waiter of [...run.waiters]) waiter();
+		}
+		/** A run ends, once: its agent is let go of, and whoever waits for its text is told. */
+		finish(run, state, with_) {
+			if (run.state !== "running") return;
+			run.state = state;
+			run.stop = with_.stop;
+			run.code = with_.code;
+			run.kind = with_.kind;
+			run.message = with_.message;
+			if (run.wallTimer !== null) {
+				lume.timers.clearTimeout(run.wallTimer);
+				run.wallTimer = null;
+			}
+			const link = run.link;
+			const starting = run.starting;
+			run.link = null;
+			run.starting = null;
+			starting?.();
+			if (link) {
+				if (run.asking && run.session !== void 0) try {
+					link.client.cancel(run.session);
+				} catch {}
+				link.stop(`the run ${state === "done" ? "ended" : `was ${state}`}`, run.session).catch(() => {});
+			}
+			this.wake(run);
+			run.dropTimer = lume.timers.setTimeout(() => {
+				run.dropTimer = null;
+				this.runs.delete(run.ticket);
+			}, this.limits.keepMs);
+		}
+	};
+	// src/host/services.ts
+	/**
+	* What other plugins are told they can address: the agent sessions that are open, what
+	* a new one can be started with, and the profile each kind of work uses. Nothing here
+	* calls anything: the plugin's code gathers what is open and asks these to shape it.
+	*/
+	var WORK_JOBS = [
+		"review",
+		"commit",
+		"pr"
+	];
+	/** Whether an agent can be shown as a chat, from which of its programs were found. */
+	function chatReady(agent, found) {
+		return agent.acp !== null && (found?.acp === true || found?.unknown === true);
+	}
+	/** What a new session can be: the profiles first, then the agents, each usable as a chat. */
+	function startsOf(config, workspace, found) {
+		const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id) && chatReady(agent, found(agent)));
+		return [...config.profiles.filter((profile) => agents.some((agent) => agent.id === profile.agent)).map((profile) => ({
+			profile: profile.id,
+			agent: profile.agent,
+			label: profile.name
+		})), ...agents.map((agent) => ({
+			agent: agent.id,
+			label: agent.label
+		}))];
+	}
+	/** The profile each kind of work uses here, where one is chosen and is there. */
+	function jobsOf(config, workspace) {
+		const uses = usesFor(config, workspace);
+		const jobs = {};
+		for (const job of WORK_JOBS) {
+			const profile = profileOf(config, uses[job]);
+			if (profile && enabled(config, workspace, profile.agent)) jobs[job] = {
+				profile: profile.id,
+				label: profile.name
+			};
+		}
+		return jobs;
+	}
+	function fail$1(code, message, data) {
+		throw new lume.LumeError(code, message, data);
+	}
+	/**
+	* What a new session is started with: the profile that was named, or else the one the
+	* named kind of work uses, or else the named agent, or else what new sessions use. It
+	* must be an agent that can be shown as a chat.
+	*/
+	function pickStart(config, workspace, found, args) {
+		const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id));
+		const usable = (agent) => chatReady(agent, found(agent));
+		let agent = null;
+		let profile = null;
+		if (args.profile !== void 0) {
+			profile = profileOf(config, args.profile);
+			if (!profile) fail$1(ERRORS.noProfile, `There is no profile called ${args.profile}.`);
+			agent = agents.find((one) => one.id === profile?.agent) ?? null;
+			if (!agent) fail$1(ERRORS.noProfile, `The agent of the profile ${profile.name} is turned off or is not there.`);
+		} else if (args.job !== void 0 && args.job !== "sessions") {
+			const resolved = resolve(config, workspace, "ui", args.job, usable);
+			if (!resolved.profile || !resolved.agent) fail$1(ERRORS.jobOff, `No profile is chosen for ${JOB_LABELS[args.job].toLowerCase()}, so it is not done.`, { job: args.job });
+			agent = resolved.agent;
+			profile = resolved.profile;
+		} else if (args.agent !== void 0) {
+			agent = agents.find((one) => one.id === args.agent) ?? null;
+			if (!agent) fail$1(ERRORS.unknown, `There is no agent called ${args.agent}, or it is turned off.`);
+		} else {
+			const resolved = resolve(config, workspace, "ui", "sessions", usable);
+			agent = resolved.agent;
+			profile = resolved.profile;
+			if (!agent) fail$1(ERRORS.notInstalled, "There is no agent to start: none is turned on.");
+		}
+		if (!usable(agent)) fail$1(ERRORS.notInstalled, `${agent.label} cannot be shown as a chat here: the program that speaks for it was not found.`, agent.install ? { install: agent.install } : void 0);
+		return {
+			agent,
+			profile
+		};
+	}
+	/** The most of a message that the question about sending it shows. */
+	var SHOWN_MAX = 600;
+	/** The start of a message, as the user is shown it before it is sent to a chat. */
+	function shownText(text) {
+		const trimmed = text.trim();
+		if (trimmed.length <= SHOWN_MAX) return trimmed;
+		return `${trimmed.slice(0, SHOWN_MAX)}…\n\n(${trimmed.length - SHOWN_MAX} more characters)`;
+	}
 	// src/host.ts
 	/**
 	* The plugin's code. It keeps the conversations of the chat views, each with an
@@ -3366,8 +4150,20 @@
 	}
 	/** A folder some terminal is in, for when the workspace has no folder of its own. */
 	async function someFolder() {
-		return (await lume.sessions.list().catch(() => [])).find((session) => !session.exited && session.cwd)?.cwd ?? void 0;
+		const cwd = (await lume.sessions.list().catch(() => [])).find((session) => !session.exited && session.cwd)?.cwd;
+		return cwd ? folderOf(cwd) : void 0;
 	}
+	var RECENT_KEY = "recent-models";
+	/** The most models that are kept as last picked, for each agent. */
+	var RECENT_MAX = 4;
+	/** The models that were last picked for each agent, newest first. */
+	var recentModels = /* @__PURE__ */ new Map();
+	lume.kv.get(RECENT_KEY).then((kept) => {
+		for (const [agent, models] of Object.entries(record(kept))) {
+			if (!Array.isArray(models) || recentModels.has(agent)) continue;
+			recentModels.set(agent, models.filter((one) => typeof one === "string").slice(0, RECENT_MAX));
+		}
+	}).catch(() => {});
 	var chats = new Chats({
 		config: readConfig,
 		workspace,
@@ -3376,9 +4172,28 @@
 		folder: someFolder,
 		offered: (agent, provider, offer) => {
 			keepOffer(agent, provider, offer).catch(() => {});
+		},
+		recent: {
+			of: (agent) => recentModels.get(agent) ?? [],
+			picked: (agent, model) => {
+				const before = recentModels.get(agent) ?? [];
+				if (before[0] === model) return;
+				recentModels.set(agent, [model, ...before.filter((one) => one !== model)].slice(0, RECENT_MAX));
+				lume.kv.set(RECENT_KEY, Object.fromEntries(recentModels)).catch(() => {});
+			}
 		}
 	});
-	lume.onDeactivate(() => chats.shutdown());
+	/** The runs that have no pane: a profile, one message, and the text of the answer. */
+	var runs = new Runs({
+		config: readConfig,
+		workspace,
+		found: foundOf,
+		folder: someFolder
+	});
+	lume.onDeactivate(() => {
+		chats.shutdown();
+		runs.shutdown();
+	});
 	/** The program in the front of each session, as the sessions last reported it. */
 	var front = /* @__PURE__ */ new Map();
 	/** The terminals opened to sign in to an agent, by session: the conversation that waits, and the pane. */
@@ -3600,15 +4415,203 @@
 	/** The sends that were asked for, by ticket, until their outcome was read. */
 	var sends = /* @__PURE__ */ new Map();
 	var nextTicket = 1;
+	function newTicket() {
+		return `s${Date.now().toString(36)}${nextTicket++}`;
+	}
+	/** How long a chat that was out of sight is given to have its agent running again. */
+	var CHAT_WAKE_MS = 15e3;
+	/** How long a session that was started for a message is given to take it. */
+	var START_WAIT_MS = 12e4;
+	function pause(ms) {
+		return new Promise((resolve) => lume.timers.setTimeout(() => resolve(), ms));
+	}
+	/**
+	* A message for an agent that is shown as a chat. The user is asked first, with the
+	* agent's name and the start of the text; then it is said in the chat as if typed there.
+	*/
+	async function sendToChat(pane, chat, agentId, text) {
+		const about = chats.about(chat);
+		if (about?.busy) throw new lume.LumeError(ERRORS.busy, "The agent in that chat is still working on the last message.", { pane });
+		const label = about?.label ?? agentsOf(await readConfig()).find((one) => one.id === agentId)?.label ?? "the agent";
+		const ticket = newTicket();
+		const outcome = { state: "waiting" };
+		sends.set(ticket, outcome);
+		(async () => {
+			if (!await lume.ui.confirm(`Send this to ${label}?`.slice(0, 80), shownText(text), { confirm: "Send" })) {
+				outcome.state = "declined";
+				return;
+			}
+			if (!chats.about(chat)?.ready) {
+				await lume.layout.apply({
+					type: "focus",
+					target: {
+						type: "pane",
+						pane
+					}
+				}).catch(() => {});
+				const until = Date.now() + CHAT_WAKE_MS;
+				while (!chats.about(chat)?.ready && Date.now() < until) await pause(250);
+			}
+			chats.sendTo(chat, text);
+			outcome.state = "sent";
+		})().catch((error) => {
+			outcome.state = "failed";
+			outcome.message = messageOf(error);
+		});
+		return {
+			ticket,
+			pane,
+			program: agentId ?? "agent"
+		};
+	}
+	/** Every agent session a caller can address, and what a new one or a run can be. */
+	async function targets() {
+		const current = await readConfig();
+		const here = await workspace();
+		const defs = agentsOf(current);
+		const found = /* @__PURE__ */ new Map();
+		await Promise.all(defs.map(async (agent) => found.set(agent.id, await foundOf(agent))));
+		const sessions = (await terminalAgents().catch(() => [])).map((one) => ({
+			id: one.pane,
+			pane: one.pane,
+			kind: "terminal",
+			...one.agent ? { agent: one.agent } : {},
+			label: defs.find((agent) => agent.id === one.agent)?.label ?? one.program,
+			title: one.title,
+			...one.cwd ? { cwd: one.cwd } : {}
+		}));
+		for (const [pane, known] of await paneRecords()) {
+			if (known.form !== "ui" || known.chat === void 0 || known.agent === void 0) continue;
+			const about = chats.about(known.chat);
+			const label = about?.label ?? defs.find((agent) => agent.id === known.agent)?.label ?? known.agent;
+			const cwd = about?.cwd ?? known.cwd;
+			sessions.push({
+				id: known.chat,
+				pane,
+				kind: "chat",
+				agent: known.agent,
+				label,
+				title: about?.title ?? label,
+				...cwd ? { cwd } : {},
+				busy: about?.busy === true
+			});
+		}
+		return {
+			sessions,
+			starts: startsOf(current, here.key, (agent) => found.get(agent.id)),
+			jobs: jobsOf(current, here.key)
+		};
+	}
+	lume.services.export("targets", () => targets());
+	lume.services.export("start", async (args) => {
+		const asked = record(args);
+		const text = asked["text"];
+		if (typeof text !== "string" || text.trim() === "") throw new lume.LumeError("invalid", "A session is started with some text to say in it.");
+		if (text.length > TEXT_MAX) throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
+		const job = asked["job"];
+		const current = await readConfig();
+		const here = await workspace();
+		const defs = agentsOf(current);
+		const found = /* @__PURE__ */ new Map();
+		await Promise.all(defs.map(async (agent) => found.set(agent.id, await foundOf(agent))));
+		const picked = pickStart(current, here.key, (agent) => found.get(agent.id), {
+			...typeof asked["profile"] === "string" ? { profile: asked["profile"] } : {},
+			...typeof asked["agent"] === "string" ? { agent: asked["agent"] } : {},
+			...job === "review" || job === "commit" || job === "pr" || job === "sessions" ? { job } : {}
+		});
+		const cwd = typeof asked["cwd"] === "string" && asked["cwd"] !== "" ? asked["cwd"] : await folderForNew();
+		const ticket = newTicket();
+		const outcome = { state: "waiting" };
+		sends.set(ticket, outcome);
+		chats.expect(ticket, text, (sent, message) => {
+			if (outcome.state !== "waiting") return;
+			outcome.state = sent ? "sent" : "failed";
+			if (!sent && message !== void 0) outcome.message = message;
+		});
+		lume.timers.setTimeout(() => {
+			if (outcome.state !== "waiting") return;
+			chats.forget(ticket);
+			outcome.state = "failed";
+			outcome.message = `${picked.agent.label} was not ready to take the message in time. It is not sent; the chat is open.`;
+		}, START_WAIT_MS);
+		const state = {
+			agent: picked.agent.id,
+			...picked.profile ? { profile: picked.profile.id } : {},
+			cwd,
+			kick: ticket
+		};
+		let opened;
+		try {
+			opened = await lume.ui.openView(VIEWS.chat, {
+				state,
+				place: "tab",
+				title: picked.agent.label
+			});
+		} catch (error) {
+			chats.forget(ticket);
+			sends.delete(ticket);
+			throw error;
+		}
+		showPicture(opened.pane, picked.agent.id).catch(() => {});
+		return {
+			ticket,
+			pane: opened.pane
+		};
+	});
+	lume.services.export("run", async (args) => {
+		const asked = record(args);
+		const job = asked["job"];
+		return await runs.start({
+			prompt: typeof asked["prompt"] === "string" ? asked["prompt"] : "",
+			...typeof asked["profile"] === "string" ? { profile: asked["profile"] } : {},
+			...job === "review" || job === "commit" || job === "pr" || job === "sessions" ? { job } : {},
+			...typeof asked["cwd"] === "string" ? { cwd: asked["cwd"] } : {},
+			allow: asked["allow"] === "profile" ? "profile" : "deny"
+		});
+	});
+	lume.services.export("result", async (args) => {
+		const asked = record(args);
+		const ticket = asked["ticket"];
+		if (typeof ticket !== "string") throw new lume.LumeError("invalid", "A run is asked about by its ticket.");
+		return await runs.step(ticket, typeof asked["after"] === "number" ? asked["after"] : 0, asked["cancel"] === true);
+	});
+	lume.commands.register("cli-run", async (args) => await runVerb(runs, args));
+	lume.commands.register("cli-list", async (args) => {
+		if (record(args)["next"] !== void 0) return { code: 0 };
+		const current = await readConfig();
+		const here = await workspace();
+		const defs = agentsOf(current);
+		const states = /* @__PURE__ */ new Map();
+		await Promise.all(defs.map(async (agent) => {
+			states.set(agent.id, enabled(current, here.key, agent.id) ? agentState(await foundOf(agent)) : "off");
+		}));
+		return {
+			out: listLines([...current.profiles.map((profile) => ({
+				kind: "profile",
+				id: profile.id,
+				agent: profile.agent,
+				name: profile.name,
+				state: states.get(profile.agent) ?? "missing"
+			})), ...defs.map((agent) => ({
+				kind: "agent",
+				id: agent.id,
+				name: agent.label,
+				state: states.get(agent.id) ?? "missing"
+			}))]),
+			code: 0
+		};
+	});
 	lume.services.export("send", async (args) => {
 		const asked = args;
 		const pane = asked?.pane;
 		const text = asked?.text;
 		if (typeof pane !== "string" || typeof text !== "string" || text.trim() === "") throw new lume.LumeError("invalid", "A send names a pane and has some text.");
 		if (text.length > TEXT_MAX) throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
+		const shown = (await paneRecords()).get(pane);
+		if (shown?.form === "ui" && shown.chat !== void 0) return sendToChat(pane, shown.chat, shown.agent, text);
 		const agent = (await terminalAgents()).find((one) => one.pane === pane);
 		if (!agent) throw new lume.LumeError(ERRORS.notRunning, "No coding agent is running in that pane.", { pane });
-		const ticket = `s${Date.now().toString(36)}${nextTicket++}`;
+		const ticket = newTicket();
 		const outcome = { state: "waiting" };
 		sends.set(ticket, outcome);
 		const typed = `\x1b[200~${text.replace(/\x1b/g, "")}\x1b[201~\r`;

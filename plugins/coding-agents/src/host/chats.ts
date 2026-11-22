@@ -28,9 +28,11 @@ import {
   type SignInMethod,
 } from "../shared.ts";
 import type { AuthMethod, ContentBlock, PermissionOutcome } from "./acp.ts";
-import { agentsOf, canResume, enabled } from "./agents.ts";
+import { agentsOf, canResume, enabled, profileOf } from "./agents.ts";
+import { applyProfile, setOne } from "./apply.ts";
+import { modeKind } from "./catalogue.ts";
 import { Conversation, settled } from "./conversation.ts";
-import { chatLaunch, chatSettings, type Skipped, skippedNote } from "./launch.ts";
+import { chatLaunch, type Skipped, skippedNote } from "./launch.ts";
 import { type Link, LinkFailure, openLink } from "./link.ts";
 import { openSession } from "./opening.ts";
 import { CLOSED, RpcFailure } from "./rpc.ts";
@@ -46,6 +48,8 @@ export interface Env {
   folder(): Promise<string | undefined>;
   /** A running agent said what it offers, for the provider it was started with. */
   offered(agent: string, provider: string, offer: Offer): void;
+  /** The models that were last picked for an agent, newest first; and one more. */
+  recent?: { of(agent: string): readonly string[]; picked(agent: string, model: string): void };
 }
 
 /** What a running agent offers, as it is kept for choosing from when none runs. */
@@ -98,6 +102,8 @@ interface Chat {
   signInWith: string | undefined;
   /** The profile's instructions have yet to be sent, with the session's first message. */
   notesDue: boolean;
+  /** What is said in it as soon as its agent is ready, where it was opened to say it. */
+  kick: Kick | null;
   views: Set<string>;
   answers: Map<string, (outcome: PermissionOutcome) => void>;
   /** The meta the views were last sent, to send it only when it changed. */
@@ -106,6 +112,27 @@ interface Chat {
   lingerTimer: number | null;
   saveTimer: number | null;
   loaded: boolean;
+}
+
+/** A first message held for a conversation that is being opened for it. */
+interface Kick {
+  readonly text: string;
+  /** Told once: whether it was said, and why not where it was not. */
+  readonly done: (sent: boolean, message?: string) => void;
+  /** Nobody waits for it any more. */
+  gone: boolean;
+}
+
+/** A conversation as other plugins are told of it. */
+export interface ChatAbout {
+  readonly agent?: string;
+  readonly label?: string;
+  readonly title?: string;
+  readonly cwd?: string;
+  /** A turn is under way. */
+  readonly busy: boolean;
+  /** Its agent runs and takes a message. */
+  readonly ready: boolean;
 }
 
 interface Kept {
@@ -145,6 +172,8 @@ export class Chats {
   private readonly chats = new Map<string, Chat>();
   /** Which conversation each open view shows. */
   private readonly shown = new Map<string, string>();
+  /** First messages for conversations that have yet to be opened, by the name each goes by. */
+  private readonly kicks = new Map<string, Kick>();
   private serial = 0;
 
   constructor(private readonly env: Env) {}
@@ -159,6 +188,12 @@ export class Chats {
       chat = this.make(wanted);
       this.chats.set(wanted, chat);
       await this.restore(chat, state ?? {});
+      // A view keeps the name of its first message; the message itself is said once.
+      const kick = typeof state?.kick === "string" ? this.kicks.get(state.kick) : undefined;
+      if (kick && typeof state?.kick === "string") {
+        this.kicks.delete(state.kick);
+        chat.kick = kick;
+      }
     } else if (state?.fromTerminal === true && !chat.running) {
       // It was let go of for the agent's terminal, and comes back from there.
       chat.fromTerminal = true;
@@ -203,10 +238,54 @@ export class Chats {
     }
   }
 
+  // ---- what other plugins ask for ------------------------------------------------
+
+  /**
+   * Holds a first message for a conversation that is about to be opened under `kick`:
+   * it is said as soon as that conversation's agent is ready, and `done` is told.
+   */
+  expect(kick: string, text: string, done: Kick["done"]): void {
+    this.kicks.set(kick, { text, done, gone: false });
+  }
+
+  /** Nobody waits for a first message any more: it is not said if it has not been. */
+  forget(kick: string): void {
+    const held = this.kicks.get(kick);
+    if (held) held.gone = true;
+    this.kicks.delete(kick);
+    for (const chat of this.chats.values()) {
+      if (chat.kick && chat.kick === held) chat.kick = null;
+    }
+  }
+
+  /** What is told of a conversation, or null where it is not open. */
+  about(id: string): ChatAbout | null {
+    const chat = this.chats.get(id);
+    if (!chat) return null;
+    return {
+      ...(chat.agent ? { agent: chat.agent.id, label: chat.agent.label } : {}),
+      ...(chat.conv.offer.title ? { title: chat.conv.offer.title } : {}),
+      ...(chat.cwd ? { cwd: chat.cwd } : {}),
+      busy: chat.phase === "working" || chat.phase === "starting",
+      ready: chat.phase === "ready" && chat.running !== null,
+    };
+  }
+
+  /** Says something in a conversation, by its id. */
+  sendTo(id: string, text: string): void {
+    const chat = this.chats.get(id);
+    if (!chat) fail(ERRORS.noSession, "That conversation is not open.");
+    this.sendIn(chat, { text });
+  }
+
   // ---- what a view asks for ------------------------------------------------------
 
   async send(instance: string, args: SendArgs): Promise<void> {
-    const chat = this.of(instance);
+    this.sendIn(this.of(instance), args);
+  }
+
+  /** Says something in a conversation, whichever of its views, or none, it came from. */
+  private sendIn(chat: Chat, args: SendArgs): void {
     const running = chat.running;
     if (chat.phase === "working") fail(ERRORS.busy, "The agent is still working on the last message.");
     if (!running || chat.phase !== "ready" || !chat.session) {
@@ -293,24 +372,9 @@ export class Chats {
     const chat = this.of(instance);
     const running = chat.running;
     if (!running || !chat.session) fail(ERRORS.notRunning, "The agent is not running.");
-    const source = chat.conv.sources[what];
-    try {
-      if (source !== undefined) {
-        const options = await running.client.setConfig(chat.session, source, value);
-        if (options) chat.conv.config(options);
-      } else if (what === "mode") {
-        await running.client.setMode(chat.session, value);
-      } else if (what === "model") {
-        await running.client.setModel(chat.session, value);
-      } else {
-        fail(ERRORS.unknown, "This agent has no such choice.");
-      }
-    } catch (error) {
-      if (error instanceof lume.LumeError) throw error;
-      fail(ERRORS.protocol, `The agent did not take that: ${messageOf(error)}`);
-    }
-    chat.conv.offer[what] = value;
-    chat.conv.offerChanged = true;
+    await setOne(running.client, chat.session, chat.conv, what, value);
+    // A model the user picked is at hand the next time, in any chat with the agent.
+    if (what === "model" && chat.agent) this.env.recent?.picked(chat.agent.id, value);
     this.touch(chat);
     this.tellOffer(chat);
   }
@@ -319,7 +383,7 @@ export class Chats {
   async choose(instance: string, agent: string | undefined, profile: string | undefined): Promise<void> {
     const chat = this.of(instance);
     const config = await this.env.config();
-    const picked = config.profiles.find((one) => one.id === profile) ?? null;
+    const picked = profileOf(config, profile);
     const wanted = picked?.agent ?? agent;
     const def = agentsOf(config).find((one) => one.id === wanted);
     if (!def) fail(ERRORS.unknown, "There is no such agent.");
@@ -497,6 +561,7 @@ export class Chats {
       signIn: null,
       signInWith: undefined,
       notesDue: false,
+      kick: null,
       views: new Set(),
       answers: new Map(),
       sent: "",
@@ -529,7 +594,7 @@ export class Chats {
     const config = await this.env.config();
     const workspace = await this.env.workspace();
     const agents = agentsOf(config);
-    const profile = config.profiles.find((one) => one.id === (state.profile ?? kept?.profile)) ?? null;
+    const profile = profileOf(config, state.profile ?? kept?.profile);
     const wanted = state.agent ?? kept?.agent ?? profile?.agent;
     chat.agent = agents.find((agent) => agent.id === wanted) ?? null;
     chat.profile = profile;
@@ -589,6 +654,7 @@ export class Chats {
 
   private meta(chat: Chat): Meta {
     const offer = chat.conv.offer;
+    const recent = chat.agent ? (this.env.recent?.of(chat.agent.id) ?? []).filter((id) => offer.models.some((one) => one.id === id)) : [];
     return {
       phase: chat.phase,
       ...(chat.agent
@@ -597,10 +663,11 @@ export class Chats {
       ...(chat.cwd ? { cwd: chat.cwd } : {}),
       ...(chat.session ? { session: chat.session } : {}),
       ...(offer.title ? { title: offer.title } : {}),
-      modes: offer.modes,
+      modes: offer.modes.map((mode) => ({ ...mode, kind: modeKind(chat.agent?.id, mode.id, mode.name) })),
       ...(offer.mode !== undefined ? { mode: offer.mode } : {}),
       models: offer.models,
       ...(offer.model !== undefined ? { model: offer.model } : {}),
+      ...(recent.length > 0 ? { recent } : {}),
       efforts: offer.efforts,
       ...(offer.effort !== undefined ? { effort: offer.effort } : {}),
       options: offer.options,
@@ -687,7 +754,25 @@ export class Chats {
   private broken(chat: Chat, code: string, message: string, hint?: string, auth?: NonNullable<Meta["problem"]>["auth"]): void {
     chat.phase = "stopped";
     chat.problem = { code, message, ...(hint ? { hint } : {}), ...(auth ? { auth } : {}) };
+    // What was to be said first cannot be: whoever waits for it is told why.
+    const kick = chat.kick;
+    chat.kick = null;
+    if (kick && !kick.gone) kick.done(false, message);
     this.touch(chat);
+  }
+
+  /** Says what the conversation was opened to say, now that its agent is ready. */
+  private deliverKick(chat: Chat): void {
+    const kick = chat.kick;
+    if (!kick || chat.phase !== "ready") return;
+    chat.kick = null;
+    if (kick.gone) return;
+    try {
+      this.sendIn(chat, { text: kick.text });
+      kick.done(true);
+    } catch (error) {
+      kick.done(false, messageOf(error));
+    }
   }
 
   /** The same agent again, from nothing or going on with what there was. */
@@ -841,7 +926,9 @@ export class Chats {
       chat.phase = "ready";
       this.touch(chat);
       await this.applyProfile(chat, launch.skipped, opened.how === "new");
-      if (chat.run === run) this.tellOffer(chat);
+      if (chat.run !== run) return;
+      this.tellOffer(chat);
+      this.deliverKick(chat);
     } catch (error) {
       if (chat.run !== run) return;
       const said = link.stderr();
@@ -880,40 +967,21 @@ export class Chats {
   private async applyProfile(chat: Chat, before: readonly Skipped[], say: boolean): Promise<void> {
     const profile = chat.profile;
     const agent = chat.agent;
-    if (!profile || !agent) return;
-    const [instance] = chat.views;
-    if (instance === undefined) return;
+    const running = chat.running;
+    if (!profile || !agent || !running || !chat.session) return;
     const run = chat.run;
-    const offer = chat.conv.offer;
-    const wanted = chatSettings(agent, profile, {
-      models: offer.models.map((one) => one.id),
-      modes: offer.modes.map((one) => one.id),
-      efforts: offer.efforts.map((one) => one.id),
+    const skipped = await applyProfile({
+      agent,
+      profile,
+      client: running.client,
+      session: chat.session,
+      conv: chat.conv,
+      before,
+      live: () => chat.run === run,
     });
-    const skipped: Skipped[] = [...before, ...wanted.skipped];
-    // The model goes last: an agent may change it itself when its mode or effort is set
-    // to something the model that was chosen does not have.
-    const failed = new Set<string>();
-    for (const what of ["mode", "effort", "model"] as const) {
-      const value = wanted[what];
-      if (value === undefined || chat.conv.offer[what] === value) continue;
-      try {
-        await this.set(instance, what, value);
-      } catch (error) {
-        if (chat.run !== run) return;
-        failed.add(what);
-        skipped.push({ part: what, value, why: `the agent did not take it (${messageOf(error)})` });
-      }
-    }
-    // What the agent changed back as something else was set is said too.
-    for (const what of ["mode", "effort", "model"] as const) {
-      const value = wanted[what];
-      const now = chat.conv.offer[what];
-      if (value !== undefined && now !== value && !failed.has(what)) {
-        skipped.push({ part: what, value, why: `the agent uses ${now ?? "its own"} with the rest of these settings` });
-      }
-    }
-    if (chat.run !== run || !say) return;
+    if (skipped === null || chat.run !== run) return;
+    this.touch(chat);
+    if (!say) return;
     const note = skippedNote(profile, skipped);
     if (note !== undefined) {
       chat.conv.note(note, "warn", Date.now());

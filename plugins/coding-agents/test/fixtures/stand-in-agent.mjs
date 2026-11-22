@@ -302,6 +302,15 @@ function serve() {
       await say(session, "agent_message_chunk", "A short answer, as asked.");
       return "end_turn";
     }
+    if (/\bendless\b/i.test(text)) {
+      // More than anyone reads: for whoever collects it to stop at some point.
+      const line = `${"All work and no play. ".repeat(12)}\n`;
+      for (let n = 0; n < 4000 && !session.cancelled; n += 1) {
+        update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: line } });
+        if (n % 50 === 0) await sleep(5);
+      }
+      return session.cancelled ? "cancelled" : "end_turn";
+    }
     if (/\bslow\b/i.test(text)) {
       await say(session, "agent_message_chunk", "Counting slowly. ");
       for (let n = 1; n <= 40 && !session.cancelled; n += 1) {

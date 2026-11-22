@@ -356,10 +356,18 @@ export type Block =
   | { readonly id: string; readonly t: "plan"; readonly entries: readonly PlanEntry[] }
   | { readonly id: string; readonly t: "note"; readonly text: string; readonly tone?: "info" | "warn" | "error" };
 
+/**
+ * What a mode of an agent lets it do unasked, as far as that can be told: nothing,
+ * edit files, only plan, or everything. It says how the mode is drawn, nothing more.
+ */
+export type ModeKind = "ask" | "edits" | "plan" | "auto" | "other";
+
 export interface Mode {
   readonly id: string;
   readonly name: string;
   readonly description?: string;
+  /** Set on an agent's modes, where the conversation shows them. */
+  readonly kind?: ModeKind;
 }
 
 export interface Model {
@@ -431,6 +439,8 @@ export interface Meta {
   readonly mode?: string;
   readonly models: readonly Model[];
   readonly model?: string;
+  /** The models that were last picked for this agent, newest first, by id. */
+  readonly recent?: readonly string[];
   /** How hard the model thinks, where the agent lets it be chosen. */
   readonly efforts: readonly Mode[];
   readonly effort?: string;
@@ -501,6 +511,8 @@ export interface ChatState {
   readonly draft?: string;
   /** The conversation came from the agent's terminal, whose conversation is wanted. */
   readonly fromTerminal?: boolean;
+  /** The name of a first message the plugin's code holds for it, said once it is ready. */
+  readonly kick?: string;
 }
 
 export interface SendArgs {

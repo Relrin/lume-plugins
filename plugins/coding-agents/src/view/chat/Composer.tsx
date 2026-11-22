@@ -4,123 +4,28 @@
  */
 
 import { useView } from "@lume/plugin-kit";
-import { type ClipboardEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ClipboardEvent, type KeyboardEvent, type MouseEvent, useCallback, useEffect, useRef, useState } from "react";
 
-import { type AgentOption, type Attachment, CALLS, type FileHit, type Meta, type Mode } from "../../shared.ts";
+import { type Attachment, CALLS, type FileHit, type Meta } from "../../shared.ts";
 import { cx, Icon } from "../common.tsx";
-import { type ChatActions, short } from "./store.ts";
+import { ContextPanel, fillOf, Ring } from "./pickers/ContextMeter.tsx";
+import { Menu, Options } from "./pickers/Menu.tsx";
+import { kindOf, ModeIcon, ModeMenu, PLACEHOLDERS } from "./pickers/ModeMenu.tsx";
+import { ModelPicker } from "./pickers/ModelPicker.tsx";
+import type { ChatActions } from "./store.ts";
 import { Chip } from "./Transcript.tsx";
 
 /** The most of a picture that is sent along, as base64: a call holds a megabyte. */
 const IMAGE_MAX = 700_000;
+/** How long a menu takes to go, where it was closed with the pointer. */
+const LEAVE_MS = 120;
+/** How long the mode or the model flickers on its button after it was picked. */
+const SWAP_MS = 180;
 
 type Pop = "attach" | "mode" | "context" | "model" | "options" | "mention" | "slash" | null;
 
-function Menu({ children, side, label, onClose, wide }: { children: ReactNode; side: "left" | "right"; label: string; onClose(): void; wide?: boolean }) {
-  const element = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const away = (event: PointerEvent) => {
-      const target = event.target as Element | null;
-      if (element.current && target && !element.current.contains(target) && !target.closest("[data-pop]")) onClose();
-    };
-    document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
-  }, [onClose]);
-  return (
-    <div
-      ref={element}
-      className={cx("ca-pop", side === "left" ? "ca-pl0" : "ca-pr0", wide && "ca-modepop")}
-      role="menu"
-      aria-label={label}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
-    >
-      {children}
-    </div>
-  );
-}
-
-function Radio({ options, value, onPick, twoLines }: { options: readonly Mode[]; value: string | undefined; onPick(id: string): void; twoLines?: boolean }) {
-  return (
-    <>
-      {options.map((option) => (
-        <button
-          key={option.id}
-          type="button"
-          className={cx("ca-mi", twoLines && "ca-mrow")}
-          role="menuitemradio"
-          aria-checked={option.id === value}
-          onClick={() => onPick(option.id)}
-        >
-          <span className="ca-mt">
-            <span className="ca-ml">{option.name}</span>
-            {option.description ? <span className="ca-d">{option.description}</span> : null}
-          </span>
-          <span className="ca-chk">{option.id === value ? <Icon name="check" /> : null}</span>
-        </button>
-      ))}
-    </>
-  );
-}
-
-/** The agent's own options: one that is on or off as a switch, one with values as a list. */
-function Options({ options, onSet }: { options: readonly AgentOption[]; onSet(id: string, value: string | boolean): void }) {
-  return (
-    <>
-      {options.map((option, index) =>
-        option.type === "boolean" ? (
-          <button
-            key={option.id}
-            type="button"
-            className="ca-mi"
-            role="menuitemcheckbox"
-            aria-checked={option.value === true}
-            onClick={() => onSet(option.id, option.value !== true)}
-          >
-            <span className="ca-mt">
-              <span className="ca-ml">{option.name}</span>
-              {option.description ? <span className="ca-d">{option.description}</span> : null}
-            </span>
-            <span className="ca-switch" aria-hidden="true" />
-          </button>
-        ) : (
-          <div key={option.id} role="group" aria-label={option.name}>
-            {index > 0 ? <hr className="ca-hr" /> : null}
-            <div className="ca-gh" title={option.description}>
-              {option.name}
-            </div>
-            <Radio options={option.choices ?? []} value={typeof option.value === "string" ? option.value : undefined} onPick={(id) => onSet(option.id, id)} />
-          </div>
-        ),
-      )}
-    </>
-  );
-}
-
-function Ring({ fraction }: { fraction: number }) {
-  const round = 2 * Math.PI * 7;
-  const tone = fraction >= 0.9 ? "var(--lume-color-status-danger)" : fraction >= 0.7 ? "var(--lume-color-status-warning)" : "var(--lume-color-accent)";
-  return (
-    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-      <circle cx="9" cy="9" r="7" fill="none" stroke="var(--lume-color-border)" strokeWidth="2.4" />
-      <circle
-        cx="9"
-        cy="9"
-        r="7"
-        fill="none"
-        stroke={tone}
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        strokeDasharray={`${Math.min(1, fraction) * round} ${round}`}
-        transform="rotate(-90 9 9)"
-        style={{ transition: "stroke-dasharray 240ms cubic-bezier(.23,1,.32,1)" }}
-      />
-    </svg>
-  );
+function stillMotion(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 export function Composer({
@@ -139,6 +44,14 @@ export function Composer({
 }) {
   const view = useView();
   const [pop, setPop] = useState<Pop>(null);
+  /** The menu that is open was opened with the pointer: it grows in, and shrinks out. */
+  const [byPointer, setByPointer] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  /** Which of the buttons shows something that was just picked. */
+  const [swapped, setSwapped] = useState<"mode" | "model" | null>(null);
+  /** The warning about a mode that asks nothing was read and put away. */
+  const [warned, setWarned] = useState(false);
+  const timers = useRef<{ leave?: number; swap?: number }>({});
   const [atts, setAtts] = useState<Attachment[]>([]);
   const [hits, setHits] = useState<FileHit[]>([]);
   const [query, setQuery] = useState("");
@@ -149,7 +62,35 @@ export function Composer({
 
   const busy = meta.phase === "working";
   const ready = meta.phase === "ready";
-  const close = useCallback(() => setPop(null), []);
+  const close = useCallback(() => {
+    window.clearTimeout(timers.current.leave);
+    setLeaving(false);
+    setPop(null);
+  }, []);
+  /** Closes the menu that is open the way it was opened: at once, or shrinking away. */
+  const dismiss = useCallback(() => {
+    if (!byPointer || stillMotion()) {
+      close();
+      return;
+    }
+    setLeaving(true);
+    window.clearTimeout(timers.current.leave);
+    timers.current.leave = window.setTimeout(close, LEAVE_MS);
+  }, [byPointer, close]);
+
+  useEffect(() => {
+    const held = timers.current;
+    return () => {
+      window.clearTimeout(held.leave);
+      window.clearTimeout(held.swap);
+    };
+  }, []);
+
+  const swap = (which: "mode" | "model") => {
+    setSwapped(which);
+    window.clearTimeout(timers.current.swap);
+    timers.current.swap = window.setTimeout(() => setSwapped(null), SWAP_MS);
+  };
 
   useEffect(() => {
     box.current?.focus({ preventScroll: true });
@@ -312,7 +253,10 @@ export function Composer({
   const otherOptions = meta.options.filter((option) => option.category !== "model_config");
   const ways = meta.signIn ?? [];
   const usage = meta.usage;
-  const fraction = usage?.used !== undefined && usage.size ? usage.used / usage.size : null;
+  const fill = fillOf(usage);
+  const kind = kindOf(mode);
+  // A mode that asks nothing is said once, where it is seen: on the message box itself.
+  const unasked = kind === "auto" && (ready || busy);
   const placeholder =
     meta.phase === "starting"
       ? "Starting the agent…"
@@ -320,18 +264,26 @@ export function Composer({
         ? "The agent is not running"
         : busy
           ? "The agent is working. Esc stops it"
-          : (mode?.description ?? `Message ${meta.agent?.label ?? "the agent"}. @ mentions a file`);
+          : (PLACEHOLDERS[kind] ?? mode?.description ?? `Message ${meta.agent?.label ?? "the agent"}. @ mentions a file`);
 
-  const toggle = (which: Exclude<Pop, null>) => () => {
+  const toggle = (which: Exclude<Pop, null>) => (event: MouseEvent) => {
     setQuery("");
-    setPop(pop === which ? null : which);
+    if (pop === which) {
+      dismiss();
+      return;
+    }
+    window.clearTimeout(timers.current.leave);
+    setLeaving(false);
+    // A press of the keyboard on the button counts no clicks.
+    setByPointer(event.detail !== 0);
+    setPop(which);
   };
 
   return (
     <div className="ca-cwrap">
-      <div className="ca-card">
+      <div className={cx("ca-card", unasked && "auto")}>
         {pop === "attach" ? (
-          <Menu side="left" label="Attach" onClose={close}>
+          <Menu side="left" label="Attach" onClose={close} entered={byPointer}>
             <button
               type="button"
               className="ca-mi"
@@ -436,95 +388,52 @@ export function Composer({
           </Menu>
         ) : null}
         {pop === "mode" ? (
-          <Menu side="left" label="Mode" onClose={close} wide>
-            <Radio
-              options={meta.modes}
+          <Menu side="left" label="Permission mode" onClose={dismiss} className="ca-modepop" entered={byPointer} leaving={leaving}>
+            <ModeMenu
+              modes={meta.modes}
               value={meta.mode}
-              twoLines
               onPick={(id) => {
-                actions.set("mode", id);
-                close();
+                if (id !== meta.mode) {
+                  actions.set("mode", id);
+                  if (byPointer) swap("mode");
+                }
+                dismiss();
+                box.current?.focus();
               }}
             />
-            <div className="ca-mfoot">
-              <span className="ca-kbd">shift+tab</span> cycles modes from the message box
-            </div>
           </Menu>
         ) : null}
-        {pop === "context" && usage ? (
-          <Menu side="right" label="Context" onClose={close}>
-            <div className="ca-gh">
-              Context
-              <span className="ca-ghr">{usage.size ? `${short(usage.size)} tokens` : ""}</span>
-            </div>
-            {fraction !== null ? (
-              <div className="ca-cbar">
-                <span style={{ width: `${Math.min(100, fraction * 100)}%` }} />
-              </div>
-            ) : null}
-            {usage.used !== undefined ? (
-              <div className="ca-crow">
-                In use<span className="ca-cv">{short(usage.used)}</span>
-              </div>
-            ) : null}
-            {usage.used !== undefined && usage.size ? (
-              <div className="ca-crow">
-                Free<span className="ca-cv">{short(Math.max(0, usage.size - usage.used))}</span>
-              </div>
-            ) : null}
-            {usage.cost ? (
-              <div className="ca-crow">
-                Cost so far<span className="ca-cv">{usage.cost}</span>
-              </div>
-            ) : null}
-            {fraction !== null && fraction >= 0.9 ? <div className="ca-cwarn">The context is nearly full. The agent will summarise what came before.</div> : null}
+        {pop === "context" && usage && fill ? (
+          <Menu side="right" label="Context usage" role="dialog" onClose={dismiss} entered={byPointer} leaving={leaving}>
+            <ContextPanel usage={usage} fill={fill} model={model?.name} />
           </Menu>
         ) : null}
         {pop === "model" ? (
-          <Menu side="right" label="Model and effort" onClose={close}>
-            {meta.models.length > 0 ? (
-              <>
-                <div className="ca-gh">Model</div>
-                <Radio
-                  options={meta.models}
-                  value={meta.model}
-                  onPick={(id) => {
-                    actions.set("model", id);
-                    close();
-                  }}
-                />
-              </>
-            ) : null}
-            {meta.efforts.length > 0 ? (
-              <>
-                {meta.models.length > 0 ? <hr className="ca-hr" /> : null}
-                <div className="ca-gh">Effort</div>
-                <div className="ca-eff" role="radiogroup" aria-label="Effort">
-                  {meta.efforts.map((option) => (
-                    <button
-                      key={option.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={option.id === meta.effort}
-                      aria-pressed={option.id === meta.effort}
-                      onClick={() => actions.set("effort", option.id)}
-                    >
-                      {option.name}
-                    </button>
-                  ))}
-                </div>
-              </>
-            ) : null}
-            {modelOptions.length > 0 ? (
-              <>
-                {meta.models.length > 0 || meta.efforts.length > 0 ? <hr className="ca-hr" /> : null}
-                <Options options={modelOptions} onSet={actions.setOption} />
-              </>
-            ) : null}
+          <Menu side="right" label="Choose a model" role="dialog" onClose={dismiss} className="ca-mp" entered={byPointer} leaving={leaving}>
+            <ModelPicker
+              models={meta.models}
+              model={meta.model}
+              recent={meta.recent ?? []}
+              efforts={meta.efforts}
+              effort={meta.effort}
+              options={modelOptions}
+              onModel={(id) => {
+                if (id !== meta.model) {
+                  actions.set("model", id);
+                  if (byPointer) swap("model");
+                }
+                dismiss();
+                box.current?.focus();
+              }}
+              onEffort={(id) => {
+                if (id !== meta.effort) actions.set("effort", id);
+              }}
+              onSetOption={actions.setOption}
+            />
           </Menu>
         ) : null}
         {pop === "options" && (otherOptions.length > 0 || ways.length > 0) ? (
-          <Menu side="right" label="Options of the agent" onClose={close}>
+          <Menu side="right" label="Options of the agent" onClose={dismiss} entered={byPointer} leaving={leaving}>
             <div className="ca-opts">
               <Options options={otherOptions} onSet={actions.setOption} />
               {ways.length > 0 ? (
@@ -561,6 +470,16 @@ export function Composer({
             ))}
           </div>
         ) : null}
+        {unasked && !warned ? (
+          <div className="ca-awarn" role="status">
+            <span>
+              {mode?.name ?? "This mode"} runs edits and commands without asking. <span className="ca-kbd">shift+tab</span> switches back.
+            </span>
+            <button type="button" className="ca-x" onClick={() => setWarned(true)} aria-label="Dismiss">
+              <Icon name="x" size={12} />
+            </button>
+          </div>
+        ) : null}
         <textarea
           ref={box}
           className="ca-ta"
@@ -574,39 +493,70 @@ export function Composer({
           aria-label="Message"
         />
         <div className="ca-tb">
-          <button type="button" className="ca-ibtn" data-pop onClick={toggle("attach")} aria-label="Attach a file of the workspace or a picture" title="Attach">
+          <button type="button" className="ca-ibtn" data-pop aria-expanded={pop === "attach"} onClick={toggle("attach")} aria-label="Attach a file of the workspace or a picture" title="Attach">
             <Icon name="attach" size={15} />
           </button>
           {meta.modes.length > 0 ? (
-            <button type="button" className="ca-ibtn ca-modeb" data-pop onClick={toggle("mode")} aria-label={`Mode: ${mode?.name ?? meta.mode ?? ""}`} title="Mode (shift+tab)">
-              <Icon name="shield" size={15} />
+            <button
+              type="button"
+              className={cx("ca-ibtn", "ca-modeb", swapped === "mode" && "ca-swap")}
+              data-pop
+              aria-haspopup="menu"
+              aria-expanded={pop === "mode"}
+              onClick={toggle("mode")}
+              aria-label={`Permission mode: ${mode?.name ?? meta.mode ?? ""}`}
+              title="Permission mode (shift+tab)"
+            >
+              <ModeIcon mode={mode} />
               <span className="ca-lbl">{mode?.name ?? meta.mode}</span>
             </button>
           ) : null}
           <span className="ca-grow" />
-          {fraction !== null ? (
+          {fill ? (
+            <button
+              type="button"
+              className="ca-ibtn ca-ctxb"
+              data-pop
+              aria-haspopup="dialog"
+              aria-expanded={pop === "context"}
+              onClick={toggle("context")}
+              aria-label={`Context ${fill.percent}% used`}
+              title={`${fill.percent}% of the context is in use`}
+            >
+              <Ring fill={fill} />
+              <span className="ca-lbl ca-ctxn" data-tone={fill.tone}>
+                {fill.percent}%
+              </span>
+            </button>
+          ) : null}
+          {otherOptions.length > 0 || ways.length > 0 ? (
             <button
               type="button"
               className="ca-ibtn"
               data-pop
-              onClick={toggle("context")}
-              aria-label={`Context ${Math.round(fraction * 100)}% used`}
-              title="How full the agent's context is"
+              aria-haspopup="menu"
+              aria-expanded={pop === "options"}
+              onClick={toggle("options")}
+              aria-label="Options of the agent"
+              title="Options"
             >
-              <Ring fraction={fraction} />
-              <span className="ca-lbl">{Math.round(fraction * 100)}%</span>
-            </button>
-          ) : null}
-          {otherOptions.length > 0 || ways.length > 0 ? (
-            <button type="button" className="ca-ibtn" data-pop onClick={toggle("options")} aria-label="Options of the agent" title="Options">
               <Icon name="sliders" size={15} />
             </button>
           ) : null}
           {meta.models.length > 0 || meta.efforts.length > 0 || modelOptions.length > 0 ? (
-            <button type="button" className="ca-ibtn ca-modelb" data-pop onClick={toggle("model")} aria-label={`Model and effort: ${model?.name ?? ""}`} title={model?.name ?? "Model"}>
+            <button
+              type="button"
+              className={cx("ca-ibtn", "ca-modelb", swapped === "model" && "ca-swap")}
+              data-pop
+              aria-haspopup="dialog"
+              aria-expanded={pop === "model"}
+              onClick={toggle("model")}
+              aria-label={`Model and effort: ${model?.name ?? ""}${effort ? `, ${effort.name}` : ""}`}
+              title={model?.name ?? "Model"}
+            >
               <span className="ca-mname">{model?.name ?? meta.model ?? "Model"}</span>
               {effort ? <span className="ca-effl">· {effort.name}</span> : null}
-              <span className="ca-chv">
+              <span className={cx("ca-chv", pop === "model" && "open")}>
                 <Icon name="chevron" size={11} strokeWidth={2.2} />
               </span>
             </button>

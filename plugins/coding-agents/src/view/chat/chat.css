@@ -1004,6 +1004,42 @@
   transition: box-shadow 140ms ease;
 }
 
+/* A mode that runs everything unasked is seen on the message box itself. */
+.ca-card.auto,
+.ca-card.auto:focus-within {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--ca-warn) 55%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--ca-warn) 7%, transparent),
+    0 10px 30px color-mix(in srgb, #000 22%, transparent);
+}
+
+.ca-awarn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 10px 0;
+  padding: 5px 5px 5px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ca-warn) 8%, transparent);
+  color: color-mix(in srgb, var(--ca-warn) 78%, var(--lume-color-text));
+  font-size: 12px;
+}
+
+.ca-awarn > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.ca-awarn .ca-kbd {
+  border-color: color-mix(in srgb, var(--ca-warn) 35%, transparent);
+}
+
+.ca-awarn .ca-x {
+  width: 24px;
+  height: 24px;
+  color: inherit;
+}
+
 .ca-card:focus-within {
   box-shadow:
     inset 0 0 0 1px color-mix(in srgb, var(--lume-color-text) 30%, var(--ca-line)),
@@ -1157,6 +1193,42 @@
 
 .ca-chv {
   display: flex;
+  transition: transform 160ms var(--ca-ease);
+}
+
+.ca-chv.open {
+  transform: rotate(180deg);
+}
+
+/* The picture of a mode, in the colour of what the mode lets through. */
+.ca-modei {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--lume-color-text-muted);
+}
+
+.ca-modei[data-kind="edits"] {
+  color: var(--lume-color-tab-purple, var(--lume-color-accent));
+}
+
+.ca-modei[data-kind="plan"] {
+  color: var(--lume-color-tab-blue, var(--lume-color-status-info));
+}
+
+.ca-modei[data-kind="auto"] {
+  color: var(--ca-warn);
+}
+
+/* What was just picked with the pointer settles onto its button. */
+.ca-swap > :not(.ca-chv) {
+  animation: ca-swap 160ms ease-out;
+}
+
+@keyframes ca-swap {
+  from {
+    opacity: 0.35;
+    filter: blur(2px);
+  }
 }
 
 .ca-send {
@@ -1203,7 +1275,20 @@
   border: 1px solid var(--ca-line);
   box-shadow: var(--lume-shadow-popover, 0 18px 50px rgb(0 0 0 / 0.5));
   font-size: 12.5px;
+}
+
+/* Opened with the pointer, a menu grows from what opened it; from the keyboard it is there. */
+.ca-pop.in {
   animation: ca-popin 150ms var(--ca-ease);
+}
+
+.ca-pop.out {
+  opacity: 0;
+  transform: scale(0.97);
+  transition:
+    opacity 120ms ease-out,
+    transform 120ms var(--ca-ease);
+  pointer-events: none;
 }
 
 .ca-pl0 {
@@ -1319,6 +1404,261 @@
   background: var(--ca-hover);
 }
 
+.ca-mrow .ca-chk {
+  margin-left: auto;
+}
+
+.ca-mi:focus-visible,
+.ca-mpg:focus-visible,
+.ca-mpi:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--lume-color-accent) 60%, transparent);
+  outline-offset: -2px;
+}
+
+/* The model picker: a field to search in, the models, and the effort under them. */
+.ca-pop.ca-mp {
+  width: 360px;
+  max-width: calc(100cqw - 8px);
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 14px;
+}
+
+.ca-mproot {
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+.ca-mps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  margin: 8px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: var(--ca-code-bg);
+  box-shadow: inset 0 0 0 1px var(--ca-line-soft);
+  color: var(--lume-color-text-muted);
+  cursor: text;
+  transition: box-shadow 120ms ease;
+}
+
+.ca-mps:focus-within {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--lume-color-accent) 55%, var(--ca-line)),
+    0 0 0 3px color-mix(in srgb, var(--lume-color-accent) 12%, transparent);
+}
+
+.ca-mps input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--lume-color-text);
+  font: 12.5px var(--lume-font-ui-family), system-ui, sans-serif;
+}
+
+.ca-mps input::placeholder {
+  color: var(--lume-color-text-muted);
+  opacity: 0.7;
+}
+
+.ca-mpl {
+  --fb: 0px;
+  max-height: min(280px, 40vh);
+  overflow-y: auto;
+  padding: 0 6px 4px;
+  scroll-padding-top: 30px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ca-line) transparent;
+  /* The end of the list fades while there is more below it. */
+  mask-image: linear-gradient(#000 calc(100% - var(--fb)), transparent);
+}
+
+.ca-mpl.few {
+  padding-top: 6px;
+}
+
+.ca-mph {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 4px;
+  background: var(--lume-color-popover, var(--ca-raise));
+  color: var(--lume-color-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ca-mpn {
+  color: var(--lume-color-text-muted);
+  opacity: 0.7;
+  font-weight: 400;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ca-mpg,
+.ca-mpi {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.ca-mpg {
+  height: 30px;
+  padding: 0 8px;
+  gap: 8px;
+  color: var(--lume-color-text);
+}
+
+.ca-mpi {
+  height: 32px;
+  padding: 0 8px;
+}
+
+.ca-mpi.in {
+  padding-left: 26px;
+  animation: ca-mprow 200ms var(--ca-ease);
+}
+
+@keyframes ca-mprow {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.ca-mpg[aria-selected="true"],
+.ca-mpi[aria-selected="true"] {
+  background: var(--ca-hover);
+}
+
+.ca-mpi:active,
+.ca-mpg:active {
+  background: color-mix(in srgb, var(--lume-color-text) 11%, transparent);
+}
+
+.ca-mpc {
+  display: flex;
+  color: var(--lume-color-text-muted);
+  transform: rotate(-90deg);
+  transition: transform 180ms var(--ca-ease);
+}
+
+.ca-mpc.open {
+  transform: none;
+}
+
+.ca-mpname {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ca-mpname mark {
+  background: none;
+  color: var(--lume-color-text);
+  font-weight: 600;
+}
+
+.ca-mpi .ca-mpname {
+  color: color-mix(in srgb, var(--lume-color-text) 88%, transparent);
+}
+
+.ca-mpw,
+.ca-mpcur {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--lume-color-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ca-mpcur {
+  color: var(--lume-color-accent);
+  font-size: 10.5px;
+}
+
+.ca-mpi .ca-chk {
+  margin-left: 0;
+}
+
+.ca-mpi .ca-mpname + .ca-chk {
+  margin-left: auto;
+}
+
+.ca-mpe {
+  padding: 18px 12px 22px;
+  text-align: center;
+  color: var(--lume-color-text-muted);
+  font-size: 12px;
+}
+
+.ca-mpe b {
+  color: var(--lume-color-text);
+  font-weight: 600;
+}
+
+.ca-mpo {
+  padding: 4px 6px;
+  border-top: 1px solid var(--ca-line-soft);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.ca-mpf {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--ca-line-soft);
+}
+
+.ca-mproot > .ca-mpf:first-child {
+  border-top: 0;
+}
+
+.ca-mpfl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px 6px;
+  color: var(--lume-color-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ca-mpfl .ca-kbd {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.ca-mpk {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  padding: 0 10px 9px;
+  color: var(--lume-color-text-muted);
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.ca-mpk .ca-kbd {
+  font-size: 10px;
+}
+
 .ca-mfoot {
   padding: 6px 14px 4px;
   color: var(--lume-color-text-muted);
@@ -1346,30 +1686,53 @@
   box-shadow: inset 0 0 0 1px var(--ca-line);
 }
 
+/* The efforts side by side, with a mark that slides to the one in force. */
 .ca-eff {
+  --n: 4;
+  --i: 0;
+  position: relative;
   display: flex;
   gap: 2px;
   padding: 2px;
-  margin: 2px 6px 6px;
   border-radius: 8px;
   background: var(--ca-code-bg);
   box-shadow: inset 0 0 0 1px var(--ca-line-soft);
 }
 
+.ca-effi {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc((100% - 4px - (var(--n) - 1) * 2px) / var(--n));
+  height: 26px;
+  border-radius: 6px;
+  background: var(--ca-raise);
+  box-shadow: inset 0 0 0 1px var(--ca-line);
+  transform: translateX(calc(var(--i) * (100% + 2px)));
+  transition: transform 200ms var(--ca-ease);
+}
+
+.ca-eff[data-set="false"] .ca-effi {
+  display: none;
+}
+
 .ca-eff button {
-  flex: 1;
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
   height: 26px;
   border-radius: 6px;
   color: var(--lume-color-text-muted);
   font-size: 12px;
   text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   transition: color 120ms ease;
 }
 
-.ca-eff button[aria-pressed="true"] {
+.ca-eff button[aria-checked="true"] {
   color: var(--lume-color-text);
-  background: var(--ca-raise);
-  box-shadow: inset 0 0 0 1px var(--ca-line);
 }
 
 .ca-cbar {
@@ -1383,7 +1746,69 @@
 .ca-cbar span {
   display: block;
   height: 100%;
+  border-radius: 4px;
   background: var(--lume-color-accent);
+  transition: width 240ms var(--ca-ease);
+}
+
+.ca-cbar[data-tone="filling"] span,
+.ca-cdot[data-tone="filling"] {
+  background: var(--ca-warn);
+}
+
+.ca-cbar[data-tone="full"] span,
+.ca-cdot[data-tone="full"] {
+  background: var(--ca-bad);
+}
+
+.ca-cnum {
+  font: 11.5px var(--ca-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ca-cdot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--lume-color-accent);
+}
+
+.ca-cdot.free {
+  background: var(--ca-code-bg);
+  box-shadow: inset 0 0 0 1px var(--ca-line);
+}
+
+.ca-cdot.none {
+  background: none;
+}
+
+/* The ring beside the model: how full the context is. */
+.ca-ring-track {
+  stroke: var(--ca-line);
+}
+
+.ca-ring-fill {
+  stroke: var(--lume-color-accent);
+  transition:
+    stroke-dasharray 240ms var(--ca-ease),
+    stroke 160ms ease;
+}
+
+.ca-ring[data-tone="filling"] .ca-ring-fill {
+  stroke: var(--ca-warn);
+}
+
+.ca-ring[data-tone="full"] .ca-ring-fill {
+  stroke: var(--ca-bad);
+}
+
+.ca-ctxn {
+  font-variant-numeric: tabular-nums;
+}
+
+.ca-ctxn[data-tone="full"] {
+  color: var(--ca-bad);
 }
 
 .ca-crow {
@@ -1474,7 +1899,8 @@
   .ca-tb .ca-chv {
     display: none;
   }
-  .ca-modeb {
+  .ca-modeb,
+  .ca-ctxb {
     padding: 0;
     width: 30px;
   }
@@ -1509,7 +1935,18 @@
   .ca-btn,
   .ca-opt,
   .ca-ibtn,
-  .ca-send {
+  .ca-send,
+  .ca-chv,
+  .ca-mpc,
+  .ca-effi,
+  .ca-ring-fill,
+  .ca-cbar span,
+  .ca-pop.out {
     transition: none;
+  }
+  .ca-pop.in,
+  .ca-mpi.in,
+  .ca-swap > :not(.ca-chv) {
+    animation: none;
   }
 }
