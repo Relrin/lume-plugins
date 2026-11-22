@@ -5,6 +5,8 @@
   "license": "Apache-2.0",
   "packageManager": "pnpm@12.18.0",
   "scripts": {
+    "preinstall": "node scripts/vendor.mjs",
+    "vendor": "node scripts/vendor.mjs",
     "new": "node scripts/new-plugin.mjs",
     "build": "pnpm -r run build",
     "typecheck": "pnpm -r run typecheck",
