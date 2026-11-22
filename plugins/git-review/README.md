@@ -38,6 +38,8 @@ A rejected change in a new file that git does not know yet deletes the file; the
 | The branch              | Switches branch, or follows another repository of the workspace.                                  |
 | Push                    | Push, force push with lease, pull (fast-forward only), fetch.                                     |
 | Commit                  | Commit, commit and push, amend, undo the last commit, stash all or only what is staged.           |
+| Write message           | Has an agent write the commit message from what is staged. See below.                             |
+| Create pull request…    | In the Push menu: pushes the branch and has an agent write a title and a description for it.      |
 
 ## Which repository
 
@@ -69,15 +71,57 @@ The arrow beside the button sends everything to one recipient instead.
 
 With an older Coding agents plugin, one that only knows terminals, notes go to terminals as before.
 
+## What agents write
+
+The Coding agents settings have a profile for each of three kinds of work here: **Commit
+messages**, **PR descriptions** and **Git review**. Each shows only while its profile is chosen;
+set to Off, its button is gone. The agent is given the changes as git shows them (the list of files
+whole, the patch up to about 200 KB) and answers in text. Whatever it asks leave for is declined,
+so a run changes nothing. That is the agent's promise more than a wall: an agent that does not ask
+could still act.
+
+**Write message**, beside the count of staged files, writes the commit message from what is staged
+and the last few commits' subjects, for their style. The text comes into the box as it is written.
+Press the button again, or `Esc`, to stop and keep what has come. With a message already in the
+box you are asked whether to replace it or add below; a replaced message comes back with **Undo**.
+Nothing is committed for you.
+
+**Create pull request…** pushes the branch if the server lacks commits of it, then writes a title
+and a description from the commits and changes the branch has over the main branch (the one
+`origin/HEAD` names, else `main`, else `master`). Both are yours to change. **Copy title** and
+**Copy description** put them on the clipboard. For a repository on github.com, **Open on GitHub**
+opens the page that compares the two branches, with the title and description filled in where the
+page's address can carry them (about 2000 characters); what does not fit is left on the clipboard
+to paste. The plugin does not make the pull request, has no token and does not use `gh` or
+GitHub's API: you make it on that page.
+
+**`lume review`** reviews commits from any terminal and prints what the agent finds:
+
+```sh
+lume review main...HEAD            # what the branch adds to main
+lume review HEAD~3..               # the last three commits
+lume review 1a2b3c4                # one commit
+lume review                        # what the branch adds to the one it follows, or else
+                                   # what is not committed yet
+lume review --profile careful main...HEAD
+```
+
+It runs in the folder it is typed in, with the **Git review** profile or the one named. It ends
+with 0 when the review is printed, 1 when the agent could not be run (with no profile chosen:
+"No profile is set for Git review. Choose one in Coding agents settings."), 2 when the folder is
+no repository or the range is none git knows, and 130 when interrupted.
+
 ## What it may do
 
 | Permission                  | Why                                                                                                         |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Run `git`                   | Everything it does to the repository is done by the git on your machine.                                    |
 | See the workspace           | To find the repository from the folders the terminals are in, and to read it again when a command finishes. |
-| Use Coding agents' services | To send a review, where that plugin is installed.                                                           |
+| Use Coding agents' services | To send a review, and to have an agent write, where that plugin is installed.                               |
+| Change the layout           | To open the page on GitHub where a pull request is made. Nothing else is opened or moved.                   |
+| Write the clipboard         | The copy buttons of a pull request, and what its page's address could not carry.                            |
 
-It reads no files itself and connects to nothing. A program such as git can do anything you can,
+It reads no files itself and connects to nothing: the page on GitHub is opened by your browser. A program such as git can do anything you can,
 which the install prompt says too.
 
 Reviews (marks and notes) are kept in the plugin's own data, by repository.
@@ -94,9 +138,11 @@ lume plugin link plugins/git-review                # while working on it
 
 - `plugin.toml`: the manifest.
 - `src/host.ts`, `src/host/`: the plugin's code. `git.ts` runs git, `patch.ts` reads what it
-  prints, `review.ts` writes what an agent is sent.
-- `src/view/`: both views. `Review.tsx` and `Diff.tsx` are the review, `Changes.tsx` and
-  `History.tsx` the panel, `model.ts` what they work out before drawing.
+  prints, `review.ts` writes what an agent is sent, `prompts.ts` what one is asked to write,
+  `jobs.ts` runs such a piece of work, `remote.ts` reads where the repository is kept, and
+  `cli.ts` with `range.ts` is `lume review`.
+- `src/view/`: both views. `Review.tsx` and `Diff.tsx` are the review, `Changes.tsx`,
+  `History.tsx` and `PullRequest.tsx` the panel, `model.ts` what they work out before drawing.
 - `src/shared.ts`: the calls, the events, the shapes and the plugin's own kinds of failure.
 - `ui/`: the two pages, which name the built script and stylesheet.
 

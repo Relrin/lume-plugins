@@ -5,12 +5,13 @@
  */
 
 import { Checkbox, type Checked, Menu, Popover } from "@lume/plugin-kit";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   type Args,
   type Branch,
   CALLS,
+  type Drafted,
   type FileEntry,
   type Snapshot,
   type Stash,
@@ -18,8 +19,9 @@ import {
 import { History } from "./History.tsx";
 import { Icon } from "./icons.tsx";
 import { ago, count, keyFor, matches, rowsOf, splitPath, stateOf, toReview } from "./model.ts";
+import { PullRequest } from "./PullRequest.tsx";
 import { StatusLetter } from "./StatusLetter.tsx";
-import { useReview } from "./store.tsx";
+import { useReview, type Writing } from "./store.tsx";
 
 /** A section's heading, which folds it away. */
 function Section({
@@ -351,10 +353,23 @@ function BranchButton({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
-function CommitBox({ snapshot }: { snapshot: Snapshot }) {
-  const { run, call, say, busy } = useReview();
+/**
+ * The box a commit is made from. Where a profile is chosen for commit messages, a
+ * button has it write the message from what is staged: the text comes into the box as
+ * it is written, and is the user's to change and to commit.
+ */
+function CommitBox({ snapshot, onPull }: { snapshot: Snapshot; onPull: () => void }) {
+  const { run, call, say, draft, busy } = useReview();
   const [message, setMessage] = useState("");
   const [menu, setMenu] = useState<"push" | "commit" | null>(null);
+  /** What is being written: what stays above it in the box, and what has come. */
+  const [writing, setWriting] = useState<{ base: string; text: string } | null>(null);
+  /** Whether the user is asked what to do with what they wrote themselves. */
+  const [asking, setAsking] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const replace = useRef<HTMLButtonElement>(null);
+  const under = useRef<Writing<Drafted> | null>(null);
+  const writer = snapshot.jobs.commit;
   const repository = snapshot.repository;
   const staged = snapshot.files.filter((file) => file.staged).length;
   const tracked = snapshot.files.filter((file) => !file.untracked).length;
@@ -362,7 +377,74 @@ function CommitBox({ snapshot }: { snapshot: Snapshot }) {
   const branch = repository?.branch ?? "";
   const upstream = repository?.upstream ?? (branch === "" ? "origin" : `origin/${branch}`);
 
+  const toField = () => {
+    setTimeout(() => {
+      const box = field.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    }, 0);
+  };
+
+  const write = (mode: "fresh" | "replace" | "below") => {
+    const before = message;
+    const base = mode === "below" ? `${before.trimEnd()}\n\n` : "";
+    setAsking(false);
+    setWriting({ base, text: "" });
+    const mine = draft<Drafted>(CALLS.draftCommit, (text) => {
+      setWriting((now) => (now === null ? now : { ...now, text: now.text + text }));
+    });
+    under.current = mine;
+    mine.done.then(
+      (answer) => {
+        under.current = null;
+        setWriting(null);
+        toField();
+        if (answer.message === "") {
+          if (!answer.stopped) say("The agent wrote nothing", true);
+          return;
+        }
+        setMessage(base + answer.message);
+        if (mode === "replace" && before.trim() !== "") {
+          say("Message replaced", false, () => {
+            setMessage(before);
+            toField();
+          });
+        }
+      },
+      () => {
+        under.current = null;
+        setWriting(null);
+      },
+    );
+  };
+  const stop = () => under.current?.stop();
+  const pressed = () => {
+    if (writing !== null) {
+      stop();
+    } else if (staged === 0) {
+      return;
+    } else if (message.trim() !== "") {
+      setAsking(true);
+      setTimeout(() => replace.current?.focus(), 0);
+    } else {
+      write("fresh");
+    }
+  };
+  const keep = () => {
+    setAsking(false);
+    toField();
+  };
+  // A draft nobody is there to read any more is stopped.
+  useEffect(() => () => under.current?.stop(), []);
+  // What is being written is followed to its end.
+  const arrived = writing?.text.length ?? 0;
+  useEffect(() => {
+    if (arrived > 0 && field.current) field.current.scrollTop = field.current.scrollHeight;
+  }, [arrived]);
+
   const commit = (how: { amend?: boolean; push?: boolean }) => {
+    if (writing !== null) return;
     if (staged === 0 && !how.amend) {
       say("Stage at least one file first");
       return;
@@ -446,6 +528,9 @@ function CommitBox({ snapshot }: { snapshot: Snapshot }) {
                 { separator: true },
                 { id: "pull", label: "Pull" },
                 { id: "fetch", label: "Fetch" },
+                ...(snapshot.jobs.pr && branch !== ""
+                  ? [{ separator: true as const }, { id: "request", label: "Create pull request…" }]
+                  : []),
               ]}
               onSelect={(id) => {
                 setMenu(null);
@@ -453,6 +538,7 @@ function CommitBox({ snapshot }: { snapshot: Snapshot }) {
                 else if (id === "force") {
                   run(CALLS.push, { force: true }, `Force-pushed ${branch} (with lease)`);
                 } else if (id === "pull") run(CALLS.pull, null, `Pulled from ${upstream}`);
+                else if (id === "request") onPull();
                 else run(CALLS.fetch, null, "Fetched");
               }}
             />
@@ -460,28 +546,113 @@ function CommitBox({ snapshot }: { snapshot: Snapshot }) {
         </span>
       </div>
       <textarea
-        className="rv-ta rv-mono"
+        ref={field}
+        className={writing === null ? "rv-ta rv-mono" : "rv-ta rv-mono rv-wm-ing"}
         rows={3}
         placeholder="Commit message"
         aria-label="Commit message"
         spellCheck={false}
-        value={message}
-        onChange={(event) => setMessage(event.target.value)}
+        readOnly={writing !== null}
+        value={writing === null ? message : writing.base + writing.text}
+        onChange={(event) => {
+          if (writing === null) setMessage(event.target.value);
+        }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          if (event.key === "Escape" && writing !== null) {
+            event.preventDefault();
+            stop();
+          } else if (event.key === "Escape" && asking) {
+            event.preventDefault();
+            setAsking(false);
+          } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             commit({});
           }
         }}
       />
+      {writer && (
+        <div
+          className="rv-wm-strip"
+          data-on={asking}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            keep();
+          }}
+        >
+          <div>
+            <div className="rv-wm-ask rv-dim">
+              <span className="rv-wm-q" title="Replace what you wrote?">
+                Replace what you wrote?
+              </span>
+              <button
+                ref={replace}
+                type="button"
+                className="rv-btn rv-xs rv-ghost"
+                onClick={() => write("replace")}
+              >
+                Replace
+              </button>
+              <button type="button" className="rv-btn rv-xs rv-ghost" onClick={() => write("below")}>
+                Add below
+              </button>
+              <button
+                type="button"
+                className="rv-wm-x"
+                aria-label="Keep what I wrote"
+                title="Keep what I wrote"
+                onClick={keep}
+              >
+                <Icon name="x" size={10} weight={2.4} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="rv-crow">
         <span className="rv-dim">{staged > 0 ? `${staged} staged` : "Nothing staged"}</span>
+        {writer && (
+          <button
+            type="button"
+            className="rv-btn rv-sm rv-ghost rv-wm"
+            data-run={writing !== null}
+            disabled={staged === 0 && writing === null}
+            title={
+              writing !== null
+                ? "Stop writing (Esc)"
+                : staged === 0
+                  ? "Stage a change first"
+                  : `Write the message from the staged changes · ${writer.label}`
+            }
+            aria-label={writing !== null ? "Stop writing" : "Write message"}
+            aria-busy={writing !== null}
+            onClick={pressed}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || writing === null) return;
+              event.preventDefault();
+              stop();
+            }}
+          >
+            <span className="rv-wm-ic">
+              <span className="rv-wm-spark">
+                <Icon name="wand" size={12} />
+              </span>
+              <span className="rv-wm-spin" aria-hidden="true" />
+              <span className="rv-wm-stop" aria-hidden="true" />
+            </span>
+            <span className="rv-wm-lbl" aria-hidden="true">
+              <span data-when="idle">Write message</span>
+              <span data-when="run">Writing…</span>
+              <span data-when="stop">Stop</span>
+            </span>
+          </button>
+        )}
         <span className="rv-space" />
         <span className="rv-split">
           <button
             type="button"
             className={canCommit ? "rv-btn rv-sm rv-pri" : "rv-btn rv-sm"}
-            data-off={!canCommit || busy}
+            data-off={!canCommit || busy || writing !== null}
             aria-disabled={!canCommit}
             onClick={() => commit({})}
           >
@@ -499,6 +670,7 @@ function CommitBox({ snapshot }: { snapshot: Snapshot }) {
                 type="button"
                 className={canCommit ? "rv-btn rv-sm rv-pri rv-chev" : "rv-btn rv-sm rv-chev"}
                 data-on={menu === "commit"}
+                data-off={writing !== null}
                 aria-haspopup="menu"
                 aria-label="More commit options"
                 onClick={() => setMenu(menu === "commit" ? null : "commit")}
@@ -569,6 +741,7 @@ export function ChangesView() {
   const [tree, setTree] = useState(true);
   const [filtering, setFiltering] = useState(false);
   const [query, setQuery] = useState("");
+  const [pulling, setPulling] = useState(false);
   const repository = snapshot.repository;
 
   const visible = useMemo(
@@ -780,7 +953,8 @@ export function ChangesView() {
       ) : (
         <History />
       )}
-      <CommitBox snapshot={snapshot} />
+      <CommitBox snapshot={snapshot} onPull={() => setPulling(true)} />
+      {pulling && <PullRequest snapshot={snapshot} onClose={() => setPulling(false)} />}
     </main>
   );
 }

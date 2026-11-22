@@ -4,12 +4,16 @@
 # stashes and the commit box in a panel beside it. The button wears GitHub's mark, and
 # counts the changed files on it while the "Notifications" setting is on.
 #
+# Where the Coding agents plugin has a profile chosen for it, an agent writes the commit
+# message from what is staged, writes a pull request for the branch, and reviews a
+# range of commits from the command line: `lume review main...HEAD`.
+#
 # Everything it does to the repository is done by the git on this machine. It reads no
 # file itself and connects to nothing.
 schema = 1
 id = "addons.git-review"
 name = "Git review"
-version = "1.1.0"
+version = "1.2.0"
 description = "Review, stage and commit changes: diffs with notes for your agents, history, stashes."
 icon = "icons/git.svg"
 license = "Apache-2.0"
@@ -21,6 +25,7 @@ activation = [
   "onView:changes",
   "onCommand:open",
   "onCommand:refresh",
+  "onCommand:cli-review",
 ]
 
 [permissions]
@@ -29,8 +34,13 @@ activation = [
 # Which folders the terminals are in, to find the repository, and when a command in
 # one of them has finished, to read it again.
 "workspace.read" = true
-# Sending a review to an agent goes through the agents plugin, where one is installed.
+# Sending a review to an agent goes through the agents plugin, where one is installed;
+# so does having one write a commit message, a pull request or a review.
 "services.use" = ["addons.coding-agents"]
+# Opening the page on GitHub where a pull request is made, in the browser.
+"layout.write" = true
+# The copy buttons of a pull request's title and description.
+"clipboard.write" = true
 
 [dependencies]
 "addons.coding-agents" = { version = "1", optional = true }
@@ -63,6 +73,20 @@ category = "Git"
 id = "refresh"
 title = "Read the Repository Again"
 category = "Git"
+
+# The command behind `lume review`. It is not for the palette: it is given what was
+# typed and answers with what to print.
+[[contributes.commands]]
+id = "cli-review"
+title = "Review a Range of Commits"
+category = "Git"
+palette = false
+
+[[contributes.cli]]
+verb = "review"
+command = "cli-review"
+summary = "Review a range of commits with the Git review profile"
+usage = "lume review [--profile <name>] [<range>]"
 
 # The button in the top bar: GitHub's mark, with how many files changed on it while
 # notifications are on. It opens the review.

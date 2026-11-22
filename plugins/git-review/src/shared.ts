@@ -47,6 +47,16 @@ export const CALLS = {
   commitFiles: "commit-files",
   /** What the views keep of how the user likes diffs shown. */
   setDisplay: "set-display",
+  /** Has an agent write the commit message from what is staged: a `Drafted`. */
+  draftCommit: "draft-commit",
+  /** Pushes the branch and has an agent write a pull request for it: a `PullDraft`. */
+  draftPull: "draft-pull",
+  /** Stops a draft that is being written, by the ticket it was asked with. */
+  cancelDraft: "cancel-draft",
+  /** Puts text on the clipboard. */
+  copy: "copy",
+  /** Opens the page a pull request is made on, with what was written: an `Opened`. */
+  openPull: "open-pull",
 } as const;
 
 /** The events the plugin's code sends its views. */
@@ -55,6 +65,8 @@ export const EVENTS = {
   snapshot: "snapshot",
   /** One of the calls that take their time is over: an `Outcome`. */
   outcome: "outcome",
+  /** More of a draft that is being written: a `DraftPiece`. */
+  draft: "draft",
 } as const;
 
 /**
@@ -72,7 +84,56 @@ export const SLOW: readonly string[] = [
   CALLS.pull,
   CALLS.fetch,
   CALLS.stashAct,
+  CALLS.draftCommit,
+  CALLS.draftPull,
 ];
+
+/** The kinds of work an agent does here, as the agents plugin names them. */
+export type Job = "review" | "commit" | "pr";
+
+/** What the agents plugin's settings call each. */
+export const JOB_LABELS: Readonly<Record<Job, string>> = {
+  review: "Git review",
+  commit: "Commit messages",
+  pr: "PR descriptions",
+};
+
+/** More of a draft, for the view that asked for it with `ticket`. */
+export interface DraftPiece {
+  readonly ticket: string;
+  readonly text: string;
+}
+
+/** A commit message an agent wrote. */
+export interface Drafted {
+  readonly message: string;
+  /** The user stopped it: this is what had come by then. */
+  readonly stopped: boolean;
+}
+
+/** Where a repository is kept, read from the address of its remote. */
+export interface Remote {
+  readonly host: string;
+  readonly owner: string;
+  readonly repo: string;
+}
+
+/** A pull request an agent wrote, and what it would merge. */
+export interface PullDraft {
+  readonly title: string;
+  readonly body: string;
+  readonly stopped: boolean;
+  /** The branch it would merge into, and the one it is made from. */
+  readonly base: string;
+  readonly branch: string;
+  /** Whether the remote is one whose page for a new pull request is known. */
+  readonly canOpen: boolean;
+}
+
+/** How much of a pull request's text the address of its page could carry. */
+export interface Opened {
+  readonly carried: "all" | "title" | "none";
+}
 
 /** How a slow call went. */
 export type Outcome =
@@ -107,6 +168,8 @@ export const FAILURES = {
   declined: "git.declined",
   /** No agents plugin is installed, or no agent is running. */
   noAgent: "git.no-agent",
+  /** No profile is chosen for this kind of work; `data` is `{ job }`. */
+  jobOff: "git.job-off",
 } as const;
 
 /** What a failure of `git.failed` or `git.patch-rejected` says of itself. */
@@ -231,6 +294,9 @@ export interface JobProfile {
   readonly label: string;
 }
 
+/** The kinds of work that have a profile chosen. One that has none is off. */
+export type Jobs = { readonly [job in Job]?: JobProfile };
+
 /** How a review that was sent went, recipient by recipient. */
 export interface SendAnswer {
   /** How many notes went. */
@@ -293,7 +359,7 @@ export interface Snapshot {
   /** What a new session for a note can be started with. */
   readonly starts: readonly Start[];
   /** The profiles the kinds of work use, where the agents plugin has them chosen. */
-  readonly jobs: { readonly review?: JobProfile };
+  readonly jobs: Jobs;
   /** Whether a plugin that reaches agents is installed and can be used at all. */
   readonly canSend: boolean;
   readonly display: Display;
@@ -412,4 +478,7 @@ export interface Args {
   readonly stash: { readonly message?: string; readonly staged?: boolean };
   readonly stashAct: { readonly index: number; readonly act: "pop" | "apply" | "drop" };
   readonly history: { readonly skip?: number; readonly limit?: number };
+  readonly cancelDraft: { readonly ticket: string };
+  readonly copy: { readonly text: string };
+  readonly openPull: { readonly title: string; readonly body: string };
 }

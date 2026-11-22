@@ -5,14 +5,14 @@
  * are, and these decide who gets what and in what order they are asked.
  */
 
-import type { JobProfile, Note, Recipient, Start, Target } from "../shared.ts";
+import type { Job, JobProfile, Jobs, Note, Recipient, Start, Target } from "../shared.ts";
 import { tidyPath } from "./patch.ts";
 
 /** Everyone a note can be sent to now. */
 export interface Reach {
   readonly sessions: readonly Target[];
   readonly starts: readonly Start[];
-  readonly jobs: { readonly review?: JobProfile };
+  readonly jobs: Jobs;
 }
 
 export const NOBODY: Reach = { sessions: [], starts: [], jobs: {} };
@@ -72,14 +72,13 @@ export function fromTargets(found: unknown): Reach {
       label: text(one.label) ?? agent,
     });
   }
-  const review = (told["jobs"] as { review?: JobProfile } | undefined)?.review;
-  const profile = text(review?.profile);
-  return {
-    sessions,
-    starts,
-    jobs:
-      profile === undefined ? {} : { review: { profile, label: text(review?.label) ?? profile } },
-  };
+  const chosen = (told["jobs"] ?? {}) as { readonly [job in Job]?: Partial<JobProfile> };
+  const jobs: { [job in Job]?: JobProfile } = {};
+  for (const job of ["review", "commit", "pr"] as const) {
+    const profile = text(chosen[job]?.profile);
+    if (profile !== undefined) jobs[job] = { profile, label: text(chosen[job]?.label) ?? profile };
+  }
+  return { sessions, starts, jobs };
 }
 
 /** A recipient as a view gave it, or none if it is not one. */

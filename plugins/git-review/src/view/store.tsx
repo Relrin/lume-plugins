@@ -17,7 +17,9 @@ import {
 } from "react";
 
 import {
+  type Args,
   CALLS,
+  type DraftPiece,
   EVENTS,
   FAILURES,
   type GitFailure,
@@ -25,10 +27,20 @@ import {
   SLOW,
   type Snapshot,
 } from "../shared.ts";
+import { Icon } from "./icons.tsx";
 
-/** How long a message stays. */
+/** How long a message stays: one that says what was done, one with a way back, a failure. */
 const TOAST_MS = 2600;
+const UNDO_MS = 5000;
 const PROBLEM_MS = 6000;
+
+/** Something an agent is writing for this view. */
+export interface Writing<T> {
+  /** How it ended. A failure is said in the view, and thrown. */
+  readonly done: Promise<T>;
+  /** Stops it; `done` then gives what had come. */
+  stop(): void;
+}
 
 export interface Review {
   readonly snapshot: Snapshot;
@@ -36,7 +48,10 @@ export interface Review {
   call<T = unknown>(name: string, args?: unknown): Promise<T>;
   /** The same, for when nothing more is done with the answer or the failure. */
   run(name: string, args?: unknown, done?: string | ((answer: unknown) => string | null)): void;
-  say(message: string, problem?: boolean): void;
+  /** With `undo`, the message offers to take back what it tells of. */
+  say(message: string, problem?: boolean, undo?: () => void): void;
+  /** Has an agent write something, telling `onText` each piece as it comes. */
+  draft<T>(name: string, onText: (text: string) => void): Writing<T>;
   /** Whether something asked for is still under way. */
   readonly busy: boolean;
 }
@@ -77,7 +92,12 @@ function isSnapshot(value: unknown): value is Snapshot {
 export function ReviewProvider({ children }: { children: ReactNode }) {
   const view = useView();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [toast, setToast] = useState<{ text: string; problem: boolean; id: number } | null>(null);
+  const [toast, setToast] = useState<{
+    text: string;
+    problem: boolean;
+    undo?: () => void;
+    id: number;
+  } | null>(null);
   const [pending, setPending] = useState(0);
   const next = useRef(1);
 
@@ -101,12 +121,21 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     else waiting.reject(new HostError(outcome.code, outcome.message, outcome.data));
   });
 
-  const say = useCallback((text: string, problem = false) => {
-    setToast({ text, problem, id: next.current++ });
+  // What an agent writes comes piece by piece: who is told the pieces of which.
+  const pieces = useRef(new Map<string, (text: string) => void>());
+  useHostEvent<DraftPiece>(EVENTS.draft, (piece) => {
+    pieces.current.get(piece.ticket)?.(piece.text);
+  });
+
+  const say = useCallback((text: string, problem = false, undo?: () => void) => {
+    setToast({ text, problem, ...(undo ? { undo } : {}), id: next.current++ });
   }, []);
   useEffect(() => {
     if (toast === null) return undefined;
-    const timer = setTimeout(() => setToast(null), toast.problem ? PROBLEM_MS : TOAST_MS);
+    const timer = setTimeout(
+      () => setToast(null),
+      toast.problem ? PROBLEM_MS : toast.undo ? UNDO_MS : TOAST_MS,
+    );
     return () => clearTimeout(timer);
   }, [toast]);
 
@@ -159,9 +188,37 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     [call, say],
   );
 
+  const draft = useCallback(
+    <T,>(name: string, onText: (text: string) => void): Writing<T> => {
+      const ticket = `t${next.current++}`;
+      pieces.current.set(ticket, onText);
+      const over = new Promise<unknown>((resolve, reject) => {
+        slow.current.set(ticket, { resolve, reject });
+      });
+      const done = view.host
+        .call(name, { ticket })
+        .then(() => over)
+        .catch((error: unknown) => {
+          slow.current.delete(ticket);
+          say(words(error), true);
+          throw error;
+        })
+        .finally(() => pieces.current.delete(ticket)) as Promise<T>;
+      return {
+        done,
+        stop: () => {
+          view.host
+            .call(CALLS.cancelDraft, { ticket } satisfies Args["cancelDraft"])
+            .catch(() => undefined);
+        },
+      };
+    },
+    [view, say],
+  );
+
   const review = useMemo<Review | null>(
-    () => (snapshot === null ? null : { snapshot, call, run, say, busy: pending > 0 }),
-    [snapshot, call, run, say, pending],
+    () => (snapshot === null ? null : { snapshot, call, run, say, draft, busy: pending > 0 }),
+    [snapshot, call, run, say, draft, pending],
   );
 
   if (review === null) return <div className="rv-wait" role="status" />;
@@ -170,7 +227,26 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
       {children}
       {toast !== null && (
         <div key={toast.id} className="rv-toast" data-problem={toast.problem} role="status">
-          {toast.text}
+          {toast.problem && (
+            <span className="rv-toastbad">
+              <Icon name="alert" size={14} />
+            </span>
+          )}
+          <span className="rv-toastt" title={toast.text}>
+            {toast.text}
+          </span>
+          {toast.undo && (
+            <button
+              type="button"
+              className="rv-toastu"
+              onClick={() => {
+                toast.undo?.();
+                setToast(null);
+              }}
+            >
+              Undo
+            </button>
+          )}
         </div>
       )}
     </ReviewContext.Provider>

@@ -1430,6 +1430,8 @@ button.rv-dh-exp:hover {
 
 .rv-cbox .rv-ta {
   min-height: 58px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rv-ring) transparent;
 }
 
 .rv-crow {
@@ -1470,6 +1472,306 @@ button.rv-dh-exp:hover {
   flex-shrink: 0;
 }
 
+/*
+ * Write message: a quiet button that has the profile chosen for commit messages write
+ * one. Its picture and its words change in place, so the button keeps its width.
+ */
+
+.rv-btn.rv-wm:disabled {
+  background: none;
+  color: var(--rv-faint);
+  cursor: default;
+}
+
+.rv-btn.rv-wm:disabled:active {
+  transform: none;
+}
+
+.rv-wm-ic {
+  position: relative;
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+}
+
+.rv-wm-ic > * {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  transition: opacity 120ms ease;
+}
+
+.rv-wm-ic > .rv-wm-spin,
+.rv-wm-ic > .rv-wm-stop {
+  opacity: 0;
+}
+
+.rv-wm-spin {
+  box-sizing: border-box;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: rv-spin 800ms linear infinite;
+}
+
+.rv-wm-ic > .rv-wm-stop {
+  inset: 1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.rv-wm[data-run="true"] .rv-wm-spark {
+  opacity: 0;
+}
+
+.rv-wm[data-run="true"] .rv-wm-spin {
+  opacity: 1;
+}
+
+.rv-wm-lbl {
+  display: inline-grid;
+  justify-items: start;
+}
+
+.rv-wm-lbl > span {
+  grid-area: 1 / 1;
+}
+
+.rv-wm-lbl > [data-when="run"],
+.rv-wm-lbl > [data-when="stop"],
+.rv-wm[data-run="true"] .rv-wm-lbl > [data-when="idle"] {
+  visibility: hidden;
+}
+
+.rv-wm[data-run="true"] .rv-wm-lbl > [data-when="run"] {
+  visibility: visible;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rv-wm[data-run="true"]:hover .rv-wm-spin {
+    opacity: 0;
+  }
+
+  .rv-wm[data-run="true"]:hover .rv-wm-stop {
+    opacity: 1;
+  }
+
+  .rv-wm[data-run="true"]:hover .rv-wm-lbl > [data-when="run"] {
+    visibility: hidden;
+  }
+
+  .rv-wm[data-run="true"]:hover .rv-wm-lbl > [data-when="stop"] {
+    visibility: visible;
+  }
+}
+
+@container (max-width: 279px) {
+  .rv-wm-lbl {
+    display: none;
+  }
+
+  .rv-btn.rv-sm.rv-wm {
+    justify-content: center;
+    width: 24px;
+    padding: 0;
+  }
+}
+
+.rv-ta.rv-wm-ing,
+.rv-ta.rv-wm-ing:focus {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rv-accent) 35%, transparent);
+  cursor: default;
+}
+
+/* Asked under the box when there is a message in it already. */
+
+.rv-wm-strip {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-top: -8px;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows 120ms var(--rv-ease),
+    opacity 100ms ease,
+    margin-top 120ms var(--rv-ease),
+    visibility 0s linear 120ms;
+}
+
+.rv-wm-strip[data-on="true"] {
+  grid-template-rows: 1fr;
+  margin-top: 0;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows 160ms var(--rv-ease),
+    opacity 160ms ease,
+    margin-top 160ms var(--rv-ease),
+    visibility 0s;
+}
+
+.rv-wm-strip > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rv-wm-ask {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  height: 22px;
+}
+
+.rv-wm-q {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rv-wm-ask .rv-btn.rv-xs {
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 6px;
+}
+
+/* The strip cuts what reaches past it, so the mark of the keyboard is drawn inside. */
+.rv-wm-ask button:focus-visible {
+  outline-offset: -1px;
+}
+
+.rv-wm-x {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--rv-dim);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rv-wm-x:hover {
+    background-color: var(--rv-hover);
+    color: var(--rv-text);
+  }
+}
+
+@keyframes rv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The sheet a pull request is written on, over the whole panel. */
+
+.rv-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--lume-color-card);
+  animation: rv-sheet 180ms var(--rv-ease);
+}
+
+@keyframes rv-sheet {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.rv-sheet-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  align-items: center;
+  height: 38px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--rv-line);
+}
+
+.rv-sheet-head .rv-dim {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rv-sheet-t {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.rv-sheet-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 12px 10px 10px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rv-ring) transparent;
+}
+
+.rv-sheet-l {
+  color: var(--rv-dim);
+  font-size: 11.5px;
+}
+
+.rv-sheet-l:not(:first-child) {
+  margin-top: 6px;
+}
+
+.rv-ta.rv-sheet-in {
+  min-height: 0;
+  height: 30px;
+}
+
+.rv-ta.rv-sheet-ta {
+  flex: 1;
+  min-height: 140px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rv-ring) transparent;
+}
+
+.rv-sheet .rv-ta[data-writing="true"],
+.rv-sheet .rv-ta[data-writing="true"]:focus {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rv-accent) 35%, transparent);
+  cursor: default;
+}
+
+.rv-sheet-note {
+  margin: 4px 0 0;
+  color: var(--rv-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.rv-sheet-foot {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 24px;
+  padding: 10px;
+  border-top: 1px solid var(--rv-line);
+}
+
+.rv-sheet-spin {
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  color: var(--rv-accent);
+}
+
 /* What was just done, said at the bottom of the view. */
 
 .rv-toast {
@@ -1477,6 +1779,9 @@ button.rv-dh-exp:hover {
   bottom: 58px;
   left: 50%;
   z-index: 60;
+  display: flex;
+  gap: 8px;
+  align-items: center;
   box-sizing: border-box;
   max-width: calc(100% - 24px);
   padding: 9px 14px;
@@ -1497,6 +1802,32 @@ button.rv-dh-exp:hover {
     var(--lume-shadow-popover);
 }
 
+.rv-toastbad {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--rv-del);
+}
+
+.rv-toastt {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rv-toastu {
+  flex-shrink: 0;
+  padding: 0 2px;
+  color: color-mix(in srgb, var(--rv-accent) 80%, var(--rv-text));
+  font-weight: 500;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rv-toastu:hover {
+    color: color-mix(in srgb, var(--rv-accent) 55%, var(--rv-text));
+  }
+}
+
 @keyframes rv-toast {
   from {
     opacity: 0;
@@ -1507,8 +1838,19 @@ button.rv-dh-exp:hover {
 @media (prefers-reduced-motion: reduce) {
   .rv-toast,
   .rv-btn,
-  .rv-chevw {
+  .rv-chevw,
+  .rv-sheet {
     transition: none;
     animation: none;
+  }
+
+  .rv-wm-spin {
+    animation: none;
+  }
+
+  .rv-wm-strip,
+  .rv-wm-strip[data-on="true"],
+  .rv-wm-ic > * {
+    transition: none;
   }
 }

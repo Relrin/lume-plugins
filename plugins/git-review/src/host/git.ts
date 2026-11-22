@@ -323,6 +323,126 @@ export function diffOf(
   return git(root, diffArgs(file, whole ? "-U1000000" : "-U3"), { accept: [1] });
 }
 
+/** The most of a patch that is read for an agent: a little more than it is given. */
+const FOR_AGENT_MAX = 256 * 1024;
+
+/** The tree with nothing in it, which a repository's first commit is compared with. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/** Some changes as an agent is shown them: the list of files whole, the patch perhaps cut. */
+export interface Shown {
+  readonly stat: string;
+  readonly patch: string;
+  readonly cut: boolean;
+}
+
+/**
+ * The changes `git diff` shows for `what`: `["--cached"]` for what is staged, or
+ * commits. Anything in it the user typed must have been looked at first; it is given
+ * to git after the mark that ends its options.
+ */
+export async function changesOf(root: string, what: readonly string[]): Promise<Shown> {
+  const [stat, patch] = await Promise.all([
+    git(root, ["diff", "--no-color", "--no-ext-diff", "--stat=120", "-M", ...what]),
+    git(root, ["diff", "--no-color", "--no-ext-diff", "--patch", "-U3", "-M", ...what], {
+      maxOutput: FOR_AGENT_MAX,
+    }),
+  ]);
+  return { stat: stat.stdout, patch: patch.stdout, cut: patch.truncated };
+}
+
+/** Commits as `git diff` is given them, after the mark that ends its options. */
+export function commits(...revisions: string[]): string[] {
+  return ["--end-of-options", ...revisions, "--"];
+}
+
+/** Whether `revision` names a commit. */
+export async function isCommit(root: string, revision: string): Promise<boolean> {
+  const ran = await git(
+    root,
+    ["rev-parse", "-q", "--verify", "--end-of-options", `${revision}^{commit}`],
+    { accept: [1, 128] },
+  );
+  return ran.code === 0;
+}
+
+/** What one commit changed, compared with its first parent, or with nothing if it has none. */
+export async function commitChanges(root: string, revision: string): Promise<Shown> {
+  const parent = (await isCommit(root, `${revision}^`)) ? `${revision}^` : EMPTY_TREE;
+  return changesOf(root, commits(parent, revision));
+}
+
+/** The subjects of the last commits, newest first; none in a repository without any. */
+export async function lastSubjects(root: string, count: number): Promise<string[]> {
+  const ran = await git(root, ["log", `-n${count}`, "--format=%s"], { accept: [128] });
+  return ran.code === 0 ? ran.stdout.split("\n").filter((line) => line.trim() !== "") : [];
+}
+
+/** The commits `git log` lists for `what`, each with its subject and what it says below. */
+export async function commitsText(root: string, what: readonly string[]): Promise<string> {
+  const ran = await git(root, ["log", "--no-merges", "-n100", "--format=- %h %s%n%w(0,4,4)%b", ...what], {
+    maxOutput: FOR_AGENT_MAX,
+    accept: [128],
+  });
+  return ran.code === 0
+    ? ran.stdout
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .join("\n")
+    : "";
+}
+
+/** The branch this one follows on the server, as `origin/main`, where it follows one. */
+export async function upstreamOf(root: string): Promise<string | null> {
+  const ran = await git(root, ["rev-parse", "-q", "--verify", "--abbrev-ref", "@{upstream}"], {
+    accept: [1, 128],
+  });
+  const name = ran.stdout.trim();
+  return ran.code === 0 && name !== "" ? name : null;
+}
+
+/** The files git does not know yet, so many of them at most. */
+export async function untrackedPaths(root: string, most: number): Promise<string[]> {
+  const ran = await git(root, ["ls-files", "--others", "--exclude-standard", "-z"], {
+    maxOutput: 256 * 1024,
+  });
+  return ran.stdout
+    .split("\0")
+    .filter((path) => path !== "")
+    .slice(0, most);
+}
+
+/** The branch pull requests are merged into: its name there, and how it is named here. */
+export interface Base {
+  readonly name: string;
+  readonly ref: string;
+}
+
+/**
+ * The branch a pull request would merge into: the one the server calls its main
+ * branch, or else `main`, or else `master`, on the server before here.
+ */
+export async function baseOf(root: string): Promise<Base | null> {
+  const head = await git(root, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], {
+    accept: [1, 128],
+  });
+  const main = head.stdout.trim();
+  if (head.code === 0 && main.startsWith("origin/")) {
+    return { name: main.slice("origin/".length), ref: main };
+  }
+  for (const ref of ["origin/main", "origin/master", "main", "master"]) {
+    if (await isCommit(root, ref)) return { name: ref.replace(/^origin\//, ""), ref };
+  }
+  return null;
+}
+
+/** The address of the remote called `origin`, where there is one. */
+export async function remoteAddress(root: string): Promise<string | null> {
+  const ran = await git(root, ["remote", "get-url", "origin"], { accept: [1, 2, 128] });
+  const address = ran.stdout.trim();
+  return ran.code === 0 && address !== "" ? address : null;
+}
+
 /** What a commit did to one file, as a patch. */
 export function commitDiffOf(
   root: string,

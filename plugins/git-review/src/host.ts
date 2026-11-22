@@ -15,6 +15,8 @@ import {
   CALLS,
   type Display,
   DISPLAY_DEFAULT,
+  type Drafted,
+  type DraftPiece,
   EVENTS,
   FAILURES,
   type FileDiff,
@@ -23,8 +25,11 @@ import {
   type HistoryStream,
   type Mark,
   markKey,
+  type Job,
   type Note,
+  type Opened,
   type Outcome,
+  type PullDraft,
   type Recipient,
   type SendAnswer,
   type Shown,
@@ -56,6 +61,10 @@ import {
   recipientOf,
 } from "./host/recipients.ts";
 import { reviewText, noteText } from "./host/review.ts";
+import { reviewVerb } from "./host/cli.ts";
+import { type Call, JobFailure, runJob } from "./host/jobs.ts";
+import { commitPrompt, pullPrompt, splitAnswer, tidyMessage } from "./host/prompts.ts";
+import { canOpen, compareUrl, parseRemote } from "./host/remote.ts";
 
 /** The plugin that reaches agents, by the id its manifest gives it. */
 const AGENTS_PLUGIN = "addons.coding-agents";
@@ -540,6 +549,72 @@ async function sendToAgent(to: Recipient, text: string): Promise<void> {
   fail(FAILURES.failed, "Nobody answered whether to send the review.");
 }
 
+// What an agent writes: a commit message, a pull request.
+
+const agents: Call = (name, args) => lume.services.call(AGENTS_PLUGIN, name, args as Json);
+
+/** The drafts being written, by the ticket the view asked with. */
+const drafts = new Map<string, { run?: string; stopped: boolean }>();
+
+/** The drafts that were stopped before they were under way. */
+const stoppedEarly = new Set<string>();
+
+const draftKey = (from: From, ticket: string) => `${from.instance}:${ticket}`;
+
+/**
+ * Has the profile chosen for a kind of work answer `prompt`, telling the view that
+ * asked each piece as it comes. A draft the user stops gives what had come by then.
+ */
+async function draft(
+  job: Job,
+  prompt: string,
+  ticket: string,
+  from: From,
+): Promise<{ text: string; stopped: boolean }> {
+  const key = draftKey(from, ticket);
+  const held: { run?: string; stopped: boolean } = { stopped: stoppedEarly.delete(key) };
+  drafts.set(key, held);
+  try {
+    return await runJob(agents, job, prompt, need(), {
+      onTicket: (run) => {
+        held.run = run;
+      },
+      onText: (text) => {
+        const piece: DraftPiece = { ticket, text };
+        lume.views.post(from.instance, EVENTS.draft, piece as unknown as Json).catch(() => undefined);
+      },
+      cancelled: () => held.stopped,
+    });
+  } catch (error) {
+    if (error instanceof JobFailure) {
+      throw new lume.LumeError(error.code, error.message, (error.data ?? null) as Json);
+    }
+    throw error;
+  } finally {
+    drafts.delete(key);
+  }
+}
+
+/** Where the repository is kept, read from the address of `origin`. */
+async function remoteOf(where: string) {
+  const address = await gitio.remoteAddress(where).catch(() => null);
+  return address === null ? null : parseRemote(address);
+}
+
+/** The branch here and the one a pull request from it would merge into. */
+async function pullEnds(where: string): Promise<{ branch: string; base: gitio.Base }> {
+  const branch = tree?.repository.branch;
+  if (!branch) fail(FAILURES.failed, "There is no branch checked out to make a pull request from.");
+  const base = await gitio.baseOf(where);
+  if (base === null) {
+    fail(FAILURES.failed, "There is no main or master branch to make a pull request into.");
+  }
+  if (base.name === branch) {
+    fail(FAILURES.failed, `This is ${branch} itself: a pull request is made from another branch.`);
+  }
+  return { branch, base };
+}
+
 // Reverting what was rejected.
 
 interface Revert {
@@ -1004,6 +1079,91 @@ const handlers: Record<string, Handler> = {
     publish();
     return null;
   },
+
+  [CALLS.draftCommit]: async (args: { ticket: string }, from: From): Promise<Drafted> => {
+    const where = need();
+    if (!(tree?.files ?? []).some((file) => file.staged)) {
+      fail(FAILURES.nothingToCommit, "Stage a change first.");
+    }
+    const [changes, subjects] = await Promise.all([
+      gitio.changesOf(where, ["--cached"]),
+      gitio.lastSubjects(where, 8),
+    ]);
+    const ran = await draft("commit", commitPrompt(changes, subjects), args.ticket, from);
+    return { message: tidyMessage(ran.text), stopped: ran.stopped };
+  },
+
+  [CALLS.draftPull]: async (args: { ticket: string }, from: From): Promise<PullDraft> => {
+    const where = need();
+    const { branch, base } = await pullEnds(where);
+    // The page compares what is on the server, so the branch goes there first.
+    if (tree?.repository.upstream === null || (tree?.repository.ahead ?? 0) > 0) {
+      await pushNow(where, false);
+      await changed();
+    }
+    const [changes, commits, remote] = await Promise.all([
+      gitio.changesOf(where, gitio.commits(`${base.ref}...HEAD`)),
+      gitio.commitsText(where, gitio.commits(`${base.ref}..HEAD`)),
+      remoteOf(where),
+    ]);
+    if (changes.patch.trim() === "" && changes.stat.trim() === "") {
+      fail(FAILURES.failed, `${branch} has nothing that ${base.name} lacks.`);
+    }
+    const ran = await draft(
+      "pr",
+      pullPrompt(branch, base.name, commits, changes),
+      args.ticket,
+      from,
+    );
+    return {
+      ...splitAnswer(ran.text),
+      stopped: ran.stopped,
+      base: base.name,
+      branch,
+      canOpen: canOpen(remote),
+    };
+  },
+
+  [CALLS.cancelDraft]: (args: Args["cancelDraft"], from: From) => {
+    const key = draftKey(from, String(args.ticket));
+    const held = drafts.get(key);
+    if (!held) {
+      // Git is still being read for it, or it is over; the first is stopped as it starts.
+      if (stoppedEarly.size > 32) stoppedEarly.clear();
+      stoppedEarly.add(key);
+      return null;
+    }
+    held.stopped = true;
+    // The run is asked after with a call that waits; this one ends the wait.
+    if (held.run !== undefined) {
+      agents("result", { ticket: held.run, after: 0, cancel: true }).catch(() => undefined);
+    }
+    return null;
+  },
+
+  [CALLS.copy]: async (args: Args["copy"]) => {
+    await lume.clipboard.write(String(args.text ?? ""));
+    return null;
+  },
+
+  [CALLS.openPull]: async (args: Args["openPull"]): Promise<Opened> => {
+    const where = need();
+    const { branch, base } = await pullEnds(where);
+    const remote = await remoteOf(where);
+    if (!canOpen(remote)) {
+      fail(FAILURES.failed, "This repository's remote is not on GitHub.");
+    }
+    const title = String(args.title ?? "").trim();
+    const body = String(args.body ?? "").trim();
+    const page = compareUrl(remote, base.name, branch, title, body);
+    // What the address cannot carry is left on the clipboard, to be pasted there.
+    if (page.carried === "title" && body !== "") await lume.clipboard.write(body);
+    if (page.carried === "none" && `${title}${body}` !== "") {
+      await lume.clipboard.write(body === "" ? title : `${title}\n\n${body}`);
+    }
+    await lume.commands.execute("lume.app.open", { uri: page.url });
+    return { carried: page.carried };
+  },
 };
 
 async function pushNow(where: string, force: boolean): Promise<void> {
@@ -1146,6 +1306,8 @@ lume.commands.register("open", async () => {
 lume.commands.register("refresh", async () => {
   await refresh(true);
 });
+
+lume.commands.register("cli-review", async (args) => (await reviewVerb(agents, args)) as never);
 
 void (async () => {
   const kept = (await lume.kv.get("display").catch(() => null)) as Partial<Display> | null;

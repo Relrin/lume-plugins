@@ -61,7 +61,7 @@ describe("what the agents plugin tells of", () => {
     expect(fromList(null).sessions).toEqual([]);
   });
 
-  it("takes sessions, starts and the review's profile, and leaves out what is not one", () => {
+  it("takes sessions, starts and the jobs' profiles, and leaves out what is not one", () => {
     const found = fromTargets({
       sessions: [
         { id: "c1", pane: "p1", kind: "chat", agent: "pi", label: "Pi", title: "Pi", busy: true },
@@ -74,7 +74,10 @@ describe("what the agents plugin tells of", () => {
       { id: "c1", pane: "p1", kind: "chat", agent: "pi", label: "Pi", title: "Pi", busy: true },
     ]);
     expect(found.starts).toEqual([{ profile: "review", agent: "claude", label: "Code review" }]);
-    expect(found.jobs).toEqual({ review: { profile: "review", label: "Code review" } });
+    expect(found.jobs).toEqual({
+      review: { profile: "review", label: "Code review" },
+      commit: { profile: "c", label: "c" },
+    });
     expect(fromTargets(undefined)).toEqual({ sessions: [], starts: [], jobs: {} });
   });
 

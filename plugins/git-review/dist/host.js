@@ -47,14 +47,26 @@
 		/** The files a commit changed: `FileEntry[]`. */
 		commitFiles: "commit-files",
 		/** What the views keep of how the user likes diffs shown. */
-		setDisplay: "set-display"
+		setDisplay: "set-display",
+		/** Has an agent write the commit message from what is staged: a `Drafted`. */
+		draftCommit: "draft-commit",
+		/** Pushes the branch and has an agent write a pull request for it: a `PullDraft`. */
+		draftPull: "draft-pull",
+		/** Stops a draft that is being written, by the ticket it was asked with. */
+		cancelDraft: "cancel-draft",
+		/** Puts text on the clipboard. */
+		copy: "copy",
+		/** Opens the page a pull request is made on, with what was written: an `Opened`. */
+		openPull: "open-pull"
 	};
 	/** The events the plugin's code sends its views. */
 	var EVENTS = {
 		/** The repository, its files, the marks or the notes changed: a new `Snapshot`. */
 		snapshot: "snapshot",
 		/** One of the calls that take their time is over: an `Outcome`. */
-		outcome: "outcome"
+		outcome: "outcome",
+		/** More of a draft that is being written: a `DraftPiece`. */
+		draft: "draft"
 	};
 	/**
 	* The calls that may take longer than a view may wait for an answer: those that go to
@@ -70,8 +82,16 @@
 		CALLS.push,
 		CALLS.pull,
 		CALLS.fetch,
-		CALLS.stashAct
+		CALLS.stashAct,
+		CALLS.draftCommit,
+		CALLS.draftPull
 	];
+	/** What the agents plugin's settings call each. */
+	var JOB_LABELS = {
+		review: "Git review",
+		commit: "Commit messages",
+		pr: "PR descriptions"
+	};
 	/** The plugin's views, by the names the manifest gives them. */
 	var VIEWS = {
 		review: "review",
@@ -95,7 +115,9 @@
 		/** The user said no when asked. */
 		declined: "git.declined",
 		/** No agents plugin is installed, or no agent is running. */
-		noAgent: "git.no-agent"
+		noAgent: "git.no-agent",
+		/** No profile is chosen for this kind of work; `data` is `{ job }`. */
+		jobOff: "git.job-off"
 	};
 	var DISPLAY_DEFAULT = {
 		layout: "stacked",
@@ -694,6 +716,145 @@
 	function diffOf(root, file, whole = false) {
 		return git(root, diffArgs(file, whole ? "-U1000000" : "-U3"), { accept: [1] });
 	}
+	/** The most of a patch that is read for an agent: a little more than it is given. */
+	var FOR_AGENT_MAX = 262144;
+	/** The tree with nothing in it, which a repository's first commit is compared with. */
+	var EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+	/**
+	* The changes `git diff` shows for `what`: `["--cached"]` for what is staged, or
+	* commits. Anything in it the user typed must have been looked at first; it is given
+	* to git after the mark that ends its options.
+	*/
+	async function changesOf(root, what) {
+		const [stat, patch] = await Promise.all([git(root, [
+			"diff",
+			"--no-color",
+			"--no-ext-diff",
+			"--stat=120",
+			"-M",
+			...what
+		]), git(root, [
+			"diff",
+			"--no-color",
+			"--no-ext-diff",
+			"--patch",
+			"-U3",
+			"-M",
+			...what
+		], { maxOutput: FOR_AGENT_MAX })]);
+		return {
+			stat: stat.stdout,
+			patch: patch.stdout,
+			cut: patch.truncated
+		};
+	}
+	/** Commits as `git diff` is given them, after the mark that ends its options. */
+	function commits(...revisions) {
+		return [
+			"--end-of-options",
+			...revisions,
+			"--"
+		];
+	}
+	/** Whether `revision` names a commit. */
+	async function isCommit(root, revision) {
+		return (await git(root, [
+			"rev-parse",
+			"-q",
+			"--verify",
+			"--end-of-options",
+			`${revision}^{commit}`
+		], { accept: [1, 128] })).code === 0;
+	}
+	/** What one commit changed, compared with its first parent, or with nothing if it has none. */
+	async function commitChanges(root, revision) {
+		return changesOf(root, commits(await isCommit(root, `${revision}^`) ? `${revision}^` : EMPTY_TREE, revision));
+	}
+	/** The subjects of the last commits, newest first; none in a repository without any. */
+	async function lastSubjects(root, count) {
+		const ran = await git(root, [
+			"log",
+			`-n${count}`,
+			"--format=%s"
+		], { accept: [128] });
+		return ran.code === 0 ? ran.stdout.split("\n").filter((line) => line.trim() !== "") : [];
+	}
+	/** The commits `git log` lists for `what`, each with its subject and what it says below. */
+	async function commitsText(root, what) {
+		const ran = await git(root, [
+			"log",
+			"--no-merges",
+			"-n100",
+			"--format=- %h %s%n%w(0,4,4)%b",
+			...what
+		], {
+			maxOutput: FOR_AGENT_MAX,
+			accept: [128]
+		});
+		return ran.code === 0 ? ran.stdout.split("\n").filter((line) => line.trim() !== "").join("\n") : "";
+	}
+	/** The branch this one follows on the server, as `origin/main`, where it follows one. */
+	async function upstreamOf(root) {
+		const ran = await git(root, [
+			"rev-parse",
+			"-q",
+			"--verify",
+			"--abbrev-ref",
+			"@{upstream}"
+		], { accept: [1, 128] });
+		const name = ran.stdout.trim();
+		return ran.code === 0 && name !== "" ? name : null;
+	}
+	/** The files git does not know yet, so many of them at most. */
+	async function untrackedPaths(root, most) {
+		return (await git(root, [
+			"ls-files",
+			"--others",
+			"--exclude-standard",
+			"-z"
+		], { maxOutput: 262144 })).stdout.split("\0").filter((path) => path !== "").slice(0, most);
+	}
+	/**
+	* The branch a pull request would merge into: the one the server calls its main
+	* branch, or else `main`, or else `master`, on the server before here.
+	*/
+	async function baseOf(root) {
+		const head = await git(root, [
+			"symbolic-ref",
+			"-q",
+			"--short",
+			"refs/remotes/origin/HEAD"
+		], { accept: [1, 128] });
+		const main = head.stdout.trim();
+		if (head.code === 0 && main.startsWith("origin/")) return {
+			name: main.slice(7),
+			ref: main
+		};
+		for (const ref of [
+			"origin/main",
+			"origin/master",
+			"main",
+			"master"
+		]) if (await isCommit(root, ref)) return {
+			name: ref.replace(/^origin\//, ""),
+			ref
+		};
+		return null;
+	}
+	/** The address of the remote called `origin`, where there is one. */
+	async function remoteAddress(root) {
+		const ran = await git(root, [
+			"remote",
+			"get-url",
+			"origin"
+		], { accept: [
+			1,
+			2,
+			128
+		] });
+		const address = ran.stdout.trim();
+		return ran.code === 0 && address !== "" ? address : null;
+	}
 	/** What a commit did to one file, as a patch. */
 	function commitDiffOf(root, hash, path, whole = false) {
 		return git(root, [
@@ -864,15 +1025,23 @@
 				label: text(one.label) ?? agent
 			});
 		}
-		const review = told["jobs"]?.review;
-		const profile = text(review?.profile);
+		const chosen = told["jobs"] ?? {};
+		const jobs = {};
+		for (const job of [
+			"review",
+			"commit",
+			"pr"
+		]) {
+			const profile = text(chosen[job]?.profile);
+			if (profile !== void 0) jobs[job] = {
+				profile,
+				label: text(chosen[job]?.label) ?? profile
+			};
+		}
 		return {
 			sessions,
 			starts,
-			jobs: profile === void 0 ? {} : { review: {
-				profile,
-				label: text(review?.label) ?? profile
-			} }
+			jobs
 		};
 	}
 	/** A recipient as a view gave it, or none if it is not one. */
@@ -1094,6 +1263,540 @@
 			"",
 			ask
 		].join("\n");
+	}
+	// src/host/jobs.ts
+	/**
+	* Work an agent does once and answers in text: a commit message, a pull request, a
+	* review. The agents plugin runs it with the profile the user chose for that kind of
+	* work, and declines whatever the agent asks leave for; this only starts the run and
+	* asks after it until it is over.
+	*/
+	/** A piece of work that did not get done, with the plugin's kind of failure. */
+	var JobFailure = class extends Error {
+		code;
+		data;
+		constructor(code, message, data) {
+			super(message);
+			this.code = code;
+			this.data = data;
+			this.name = "JobFailure";
+		}
+	};
+	function codeOf$1(error) {
+		const code = error?.code;
+		return typeof code === "string" ? code : "failed";
+	}
+	function wordsOf$1(error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+	/** The line that says a kind of work has no profile. */
+	function offLine(job) {
+		return `No profile is set for ${JOB_LABELS[job]}. Choose one in Coding agents settings.`;
+	}
+	/** A failure of the agents plugin as one of this plugin's. */
+	function failure(job, error) {
+		if (error instanceof JobFailure) return error;
+		const code = codeOf$1(error);
+		if (code === "agents.job-off") return new JobFailure(FAILURES.jobOff, offLine(job), { job });
+		if (code === "not_found" || code === "denied") return new JobFailure(FAILURES.noAgent, "The Coding agents add-on is not installed, or is older than this needs.");
+		return new JobFailure(FAILURES.failed, wordsOf$1(error));
+	}
+	/** Starts a run and gives its ticket. With a profile named, that one does the work. */
+	async function startJob(call, job, prompt, cwd, profile) {
+		try {
+			const started = await call("run", {
+				job,
+				...profile === void 0 ? {} : { profile },
+				prompt,
+				cwd,
+				allow: "deny"
+			});
+			if (typeof started?.ticket !== "string" || started.ticket === "") throw new JobFailure(FAILURES.failed, "The agents add-on did not start the run.");
+			return started.ticket;
+		} catch (error) {
+			throw failure(job, error);
+		}
+	}
+	/**
+	* Asks after a run: what the agent said since `after`, and whether it is over. The
+	* answer is waited for a while when there is nothing new. With `cancel` the run is
+	* stopped first.
+	*/
+	async function stepJob(call, job, ticket, after, cancel = false) {
+		let told;
+		try {
+			told = await call("result", {
+				ticket,
+				after,
+				...cancel ? { cancel: true } : {}
+			}) ?? {};
+		} catch (error) {
+			throw failure(job, error);
+		}
+		const state = told["state"];
+		return {
+			state: state === "done" || state === "failed" || state === "cancelled" ? state : "running",
+			text: typeof told["text"] === "string" ? told["text"] : "",
+			at: typeof told["at"] === "number" ? told["at"] : after,
+			...typeof told["stop"] === "string" ? { stop: told["stop"] } : {},
+			...typeof told["message"] === "string" ? { message: told["message"] } : {}
+		};
+	}
+	/** Runs a piece of work to its end and gives the whole answer. */
+	async function runJob(call, job, prompt, cwd, options = {}) {
+		const ticket = await startJob(call, job, prompt, cwd, options.profile);
+		options.onTicket?.(ticket);
+		let text = "";
+		let at = 0;
+		for (;;) {
+			const step = await stepJob(call, job, ticket, at, options.cancelled?.() === true);
+			at = step.at;
+			if (step.text !== "") {
+				text += step.text;
+				options.onText?.(step.text);
+			}
+			if (step.state === "running") continue;
+			if (step.state === "failed") throw new JobFailure(FAILURES.failed, step.message ?? "The agent could not finish.");
+			return {
+				text,
+				stopped: step.state === "cancelled",
+				...step.stop === void 0 ? {} : { stop: step.stop }
+			};
+		}
+	}
+	// src/host/prompts.ts
+	/**
+	* What an agent is asked when it writes a commit message, a pull request or a review:
+	* the changes as git shows them, and at the end the form the answer is wanted in. And
+	* what is made of the answer, since an agent does not always keep to the form.
+	*/
+	/** The most of a patch an agent is given, in characters. */
+	var PATCH_MAX$1 = 204800;
+	/** The most of a list of commits an agent is given. */
+	var LOG_MAX = 16384;
+	var CUT_NOTE = "[The patch was cut here: it is longer than is sent. The list of files above is complete.]";
+	/** A patch no longer than `max`, ended at the end of a line. */
+	function capPatch(patch, max = PATCH_MAX$1) {
+		if (patch.length <= max) return {
+			text: patch,
+			cut: false
+		};
+		const end = patch.lastIndexOf("\n", max);
+		return {
+			text: patch.slice(0, end <= 0 ? max : end + 1),
+			cut: true
+		};
+	}
+	/** A list of commits no longer than is sent. */
+	function capLog(log, max = LOG_MAX) {
+		const tidy = log.trim();
+		if (tidy.length <= max) return tidy;
+		const end = tidy.lastIndexOf("\n", max);
+		return `${tidy.slice(0, end <= 0 ? max : end)}\n[… more commits are not listed]`;
+	}
+	function changesText(changes) {
+		const patch = capPatch(changes.patch);
+		return [
+			"Files changed:",
+			changes.stat.trimEnd() === "" ? "(none listed)" : changes.stat.trimEnd(),
+			"",
+			"Patch:",
+			patch.text.trimEnd(),
+			...patch.cut || changes.cut === true ? [CUT_NOTE] : []
+		];
+	}
+	var HANDS_OFF = "Do not change any file and do not run anything that changes the repository.";
+	/** Asks for a commit message for what is staged. */
+	function commitPrompt(changes, subjects) {
+		return [
+			"Write the git commit message for the staged changes below.",
+			"",
+			"- A subject line in the imperative, 72 characters at most, with no full stop.",
+			"- Where the change needs explaining: an empty line, then a short body wrapped at 72 characters that says what changed and why.",
+			"- Write it the way this repository's recent commits are written, where they share a way (a prefix such as \"fix:\", capitals).",
+			"- No trailers: no Co-Authored-By, no Signed-off-by, nothing about who or what wrote it.",
+			`- ${HANDS_OFF} Everything needed is below.`,
+			"",
+			...subjects.length === 0 ? [] : [
+				"Recent commits here:",
+				...subjects.map((subject) => `  ${subject}`),
+				""
+			],
+			...changesText(changes),
+			"",
+			"Answer with the commit message only: no introduction, no code fence, no quotation marks."
+		].join("\n");
+	}
+	/** Asks for the title and description of a pull request. */
+	function pullPrompt(branch, base, commits, changes) {
+		return [
+			`Write the title and the description of a pull request that merges the branch "${branch}" into "${base}".`,
+			"",
+			"- The title: one line, 72 characters at most, saying what the branch does.",
+			"- The description, in Markdown: what changes and why, in a few sentences or a short list; then how it was tested, if the commits say. Leave out what is not known.",
+			`- ${HANDS_OFF} Everything needed is below.`,
+			"",
+			"Commits on the branch:",
+			capLog(commits) === "" ? "(none)" : capLog(commits),
+			"",
+			...changesText(changes),
+			"",
+			"Answer in this form and with nothing else: the first line is the title, then an empty line, then the description in Markdown."
+		].join("\n");
+	}
+	/** Asks for a review of some changes. `what` names them: "main...HEAD", "the uncommitted changes". */
+	function reviewPrompt(what, commits, changes, untracked = []) {
+		return [
+			`Review ${what} in this repository.`,
+			"",
+			"- Look for bugs, mistakes in the logic, cases that are not handled, and anything that would break what calls the changed code. Matters of taste come last, if at all.",
+			"- You may read other files here to understand the change.",
+			`- ${HANDS_OFF}`,
+			"",
+			...capLog(commits) === "" ? [] : [
+				"Commits:",
+				capLog(commits),
+				""
+			],
+			...changesText(changes),
+			...untracked.length === 0 ? [] : [
+				"",
+				"New files git does not know yet (read them if they matter):",
+				...untracked.map((path) => `  ${path}`)
+			],
+			"",
+			"Answer in plain text for a terminal: the findings, the most serious first, each with its file and line and what to do about it; then one line saying whether this is fit to merge. If nothing is wrong, say so in a line."
+		].join("\n");
+	}
+	/** An answer without the code fence some agents put around it. */
+	function unfenced(answer) {
+		const text = answer.trim();
+		const fenced = /^```[^\n]*\n([\s\S]*?)\n?```$/.exec(text);
+		return fenced ? fenced[1].trim() : text;
+	}
+	/** A commit message as it goes into the box. */
+	function tidyMessage(answer) {
+		return unfenced(answer).split("\n").map((line) => line.trimEnd()).join("\n");
+	}
+	/** A title without what an agent may dress it in: a heading's marks, a label, quotes. */
+	function bare(line) {
+		let title = line.trim().replace(/^#+\s*/, "").replace(/^(title|pr title)\s*:\s*/i, "");
+		title = title.replace(/^\*\*(.*)\*\*$/, "$1").trim();
+		const quoted = /^(["'`])(.*)\1$/.exec(title);
+		return (quoted ? quoted[2] : title).trim();
+	}
+	/** The title and the description in an agent's answer: the first line, and the rest. */
+	function splitAnswer(answer) {
+		const lines = unfenced(answer).split("\n");
+		const first = lines.findIndex((line) => line.trim() !== "");
+		if (first === -1) return {
+			title: "",
+			body: ""
+		};
+		const body = lines.slice(first + 1).join("\n").trim().replace(/^(description|body)\s*:\s*\n+/i, "");
+		return {
+			title: bare(lines[first]),
+			body
+		};
+	}
+	// src/host/range.ts
+	/**
+	* What is typed after `lume review`: a profile, and the commits to review. What is
+	* typed is given to git, so it is looked at first: nothing that git could take for an
+	* option, and nothing with spaces in it.
+	*/
+	var REVIEW_USAGE = "usage: lume review [--profile <name>] [<range>]";
+	/** The longest range that is taken. */
+	var RANGE_MAX = 256;
+	/** Why a range cannot be given to git, or null if it can. */
+	function checkRange(range) {
+		if (range === "") return "the range is empty";
+		if (range.length > RANGE_MAX) return "the range is too long";
+		if (range.startsWith("-")) return `${range} is not a range of commits`;
+		if (/[\s\u0000-\u001f\u007f]/.test(range)) return "a range has no spaces in it";
+		return null;
+	}
+	/** Whether what was typed is one commit and not the way from one to another. */
+	function isSingle(range) {
+		return !range.includes("..");
+	}
+	/** The same commits for `git log`, which reads three dots as either side's own. */
+	function forLog(range) {
+		return range.replace("...", "..");
+	}
+	/** Reads what was typed after `lume review`. */
+	function parseReview(argv) {
+		let profile;
+		let range;
+		let plain = false;
+		for (let at = 0; at < argv.length; at += 1) {
+			const word = argv[at];
+			if (!plain && word === "--") {
+				plain = true;
+				continue;
+			}
+			if (!plain && (word === "--help" || word === "-h")) return {
+				ok: false,
+				help: true,
+				why: ""
+			};
+			if (!plain && word.startsWith("-")) {
+				const cut = word.indexOf("=");
+				const name = cut === -1 ? word : word.slice(0, cut);
+				if (name !== "--profile" && name !== "-p") return {
+					ok: false,
+					help: false,
+					why: `${name} is not an option of this command.`
+				};
+				let value = cut === -1 ? void 0 : word.slice(cut + 1);
+				if (value === void 0) {
+					at += 1;
+					value = argv[at];
+				}
+				if (value === void 0 || value === "") return {
+					ok: false,
+					help: false,
+					why: `${name} needs the name of a profile.`
+				};
+				profile = value;
+				continue;
+			}
+			if (range !== void 0) return {
+				ok: false,
+				help: false,
+				why: "only one range of commits is reviewed at a time."
+			};
+			const wrong = checkRange(word);
+			if (wrong !== null) return {
+				ok: false,
+				help: false,
+				why: `${wrong}.`
+			};
+			range = word;
+		}
+		return {
+			ok: true,
+			...profile === void 0 ? {} : { profile },
+			...range === void 0 ? {} : { range }
+		};
+	}
+	// src/host/cli.ts
+	/**
+	* The plugin's word on the command line: `lume review`, which has the profile chosen
+	* for reviews look at some commits and prints what it finds as it comes.
+	*
+	* A word's command is called with what was typed, and then again and again with what
+	* it gave back as `next`, until it gives a code; each call is answered within a short
+	* while, so a long review is many calls.
+	*/
+	/** How many new files are named to the agent. */
+	var UNTRACKED_NAMED = 100;
+	/** Why an answer that ended is not whole, where it is not. */
+	var CUT = {
+		max_tokens: "the review was cut off: it reached the model's limit",
+		max_turn_requests: "the agent stopped after as many steps as it takes in one turn",
+		refusal: "the agent declined to go on with this",
+		output_limit: "the review was cut off: it was longer than a run collects"
+	};
+	function record(value) {
+		return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+	}
+	function wordsOf(error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+	function codeOf(error) {
+		const code = error?.code;
+		return typeof code === "string" ? code : "failed";
+	}
+	/** The changes that are not committed: staged, not staged, and the names of new files. */
+	async function uncommitted(root) {
+		const committed = await isCommit(root, "HEAD");
+		const [changes, untracked] = await Promise.all([changesOf(root, committed ? commits("HEAD") : ["--cached"]), untrackedPaths(root, UNTRACKED_NAMED)]);
+		return {
+			what: "the changes that are not committed yet",
+			commits: "",
+			changes,
+			untracked
+		};
+	}
+	/**
+	* What a range that was typed names. With none: what the branch has that the one it
+	* follows on the server has not, or else what is not committed.
+	*/
+	async function subjectOf(root, range) {
+		if (range === void 0) {
+			const upstream = await upstreamOf(root);
+			if (upstream !== null) {
+				const changes = await changesOf(root, commits(`${upstream}...HEAD`));
+				if (changes.patch.trim() !== "" || changes.stat.trim() !== "") return {
+					what: `what this branch adds to ${upstream} (${upstream}...HEAD)`,
+					commits: await commitsText(root, commits(`${upstream}..HEAD`)),
+					changes,
+					untracked: []
+				};
+			}
+			return uncommitted(root);
+		}
+		if (isSingle(range)) {
+			if (!await isCommit(root, range)) throw new lume.LumeError("invalid", `${range} is not a commit here.`);
+			return {
+				what: `the commit ${range}`,
+				commits: await commitsText(root, ["-n1", ...commits(range)]),
+				changes: await commitChanges(root, range),
+				untracked: []
+			};
+		}
+		return {
+			what: `the changes ${range}`,
+			commits: await commitsText(root, commits(forLog(range))),
+			changes: await changesOf(root, commits(range)),
+			untracked: []
+		};
+	}
+	/** One call of `lume review`'s command. */
+	async function reviewVerb(call, args) {
+		const asked = record(args);
+		const next = asked["next"];
+		if (next === void 0 || next === null) {
+			const parsed = parseReview(Array.isArray(asked["argv"]) ? asked["argv"].filter((word) => typeof word === "string") : []);
+			if (!parsed.ok) {
+				if (parsed.help) return {
+					out: `${REVIEW_USAGE}\n`,
+					code: 0
+				};
+				return {
+					err: `lume review: ${parsed.why}\n${REVIEW_USAGE}\n`,
+					code: 2
+				};
+			}
+			const cwd = typeof asked["cwd"] === "string" ? asked["cwd"] : "";
+			const root = cwd === "" ? null : await rootOf(cwd).catch(() => null);
+			if (root === null) return {
+				err: `lume review: not a git repository: ${cwd === "" ? "(no folder)" : cwd}\n`,
+				code: 2
+			};
+			let subject;
+			try {
+				subject = await subjectOf(root, parsed.range);
+			} catch (error) {
+				const typed = codeOf(error) === FAILURES.failed || codeOf(error) === "invalid";
+				return {
+					err: `lume review: ${wordsOf(error)}\n`,
+					code: typed ? 2 : 1
+				};
+			}
+			const { changes, untracked } = subject;
+			if (changes.patch.trim() === "" && changes.stat.trim() === "" && untracked.length === 0) return {
+				out: "Nothing to review.\n",
+				code: 0
+			};
+			try {
+				return { next: {
+					ticket: await startJob(call, "review", reviewPrompt(subject.what, subject.commits, changes, untracked), root, parsed.profile),
+					at: 0,
+					line: true
+				} };
+			} catch (error) {
+				return {
+					err: `lume review: ${wordsOf(error)}\n`,
+					code: 1
+				};
+			}
+		}
+		const held = record(next);
+		const ticket = typeof held["ticket"] === "string" ? held["ticket"] : "";
+		const from = typeof held["at"] === "number" ? held["at"] : 0;
+		let step;
+		try {
+			step = await stepJob(call, "review", ticket, from, asked["cancel"] === true);
+		} catch (error) {
+			return {
+				err: `lume review: ${wordsOf(error)}\n`,
+				code: 1
+			};
+		}
+		const line = step.text === "" ? held["line"] !== false : step.text.endsWith("\n");
+		if (step.state === "running") return {
+			...step.text !== "" ? { out: step.text } : {},
+			next: {
+				ticket,
+				at: step.at,
+				line
+			}
+		};
+		const ended = `${step.text}${line ? "" : "\n"}`;
+		const printed = ended !== "" ? { out: ended } : {};
+		if (step.state === "cancelled") return {
+			...printed,
+			code: 130
+		};
+		if (step.state === "failed") return {
+			...printed,
+			err: `lume review: ${step.message ?? "the review failed"}\n`,
+			code: 1
+		};
+		const cut = step.stop !== void 0 ? CUT[step.stop] : void 0;
+		return {
+			...printed,
+			...cut !== void 0 ? { err: `lume review: ${cut}\n` } : {},
+			code: 0
+		};
+	}
+	// src/host/remote.ts
+	/** The longest address the application opens, in bytes. */
+	var LINK_MAX = 2048;
+	function parts(host, path) {
+		const names = path.replace(/\.git\/?$/, "").split("/").filter((name) => name !== "");
+		const repo = names.pop();
+		if (host === "" || repo === void 0 || names.length === 0) return null;
+		return {
+			host: host.toLowerCase(),
+			owner: names.join("/"),
+			repo
+		};
+	}
+	/**
+	* Reads a remote's address in the forms git takes: `https://host/owner/repo.git`,
+	* `git@host:owner/repo.git`, `ssh://git@host:22/owner/repo`. None for a folder or
+	* anything else that names no host.
+	*/
+	function parseRemote(address) {
+		const text = address.trim();
+		const url = /^(?:https?|ssh|git|git\+ssh):\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(text);
+		if (url) return parts(url[1], url[2]);
+		const short = /^(?:[^@/\s]+@)?([^/:\s]{2,}):(?!\/)(.+)$/.exec(text);
+		if (short) return parts(short[1], short[2]);
+		return null;
+	}
+	/** Whether the page where a pull request is made is known for this remote. */
+	function canOpen(remote) {
+		return remote !== null && remote.host === "github.com";
+	}
+	/** A branch's name in an address: its slashes stay. */
+	function inPath(name) {
+		return name.split("/").map(encodeURIComponent).join("/");
+	}
+	/**
+	* The page on GitHub that compares `branch` with `base` and offers a pull request,
+	* with as much of the text filled in as the address can carry: the title and the
+	* description, or the title, or neither.
+	*/
+	function compareUrl(remote, base, branch, title, body, max = LINK_MAX) {
+		const page = `https://github.com/${inPath(remote.owner)}/${encodeURIComponent(remote.repo)}/compare/${inPath(base)}...${inPath(branch)}?expand=1`;
+		const withTitle = title === "" ? page : `${page}&title=${encodeURIComponent(title)}`;
+		const withAll = body === "" ? withTitle : `${withTitle}&body=${encodeURIComponent(body)}`;
+		if (withAll.length <= max) return {
+			url: withAll,
+			carried: "all"
+		};
+		if (title !== "" && withTitle.length <= max) return {
+			url: withTitle,
+			carried: "title"
+		};
+		return {
+			url: page,
+			carried: "none"
+		};
 	}
 	// src/host.ts
 	/**
@@ -1498,6 +2201,58 @@
 			if (outcome.state !== "waiting") fail(FAILURES.failed, outcome.message ?? "The review could not be sent.");
 		}
 		fail(FAILURES.failed, "Nobody answered whether to send the review.");
+	}
+	var agents = (name, args) => lume.services.call(AGENTS_PLUGIN, name, args);
+	/** The drafts being written, by the ticket the view asked with. */
+	var drafts = /* @__PURE__ */ new Map();
+	/** The drafts that were stopped before they were under way. */
+	var stoppedEarly = /* @__PURE__ */ new Set();
+	var draftKey = (from, ticket) => `${from.instance}:${ticket}`;
+	/**
+	* Has the profile chosen for a kind of work answer `prompt`, telling the view that
+	* asked each piece as it comes. A draft the user stops gives what had come by then.
+	*/
+	async function draft(job, prompt, ticket, from) {
+		const key = draftKey(from, ticket);
+		const held = { stopped: stoppedEarly.delete(key) };
+		drafts.set(key, held);
+		try {
+			return await runJob(agents, job, prompt, need(), {
+				onTicket: (run) => {
+					held.run = run;
+				},
+				onText: (text) => {
+					const piece = {
+						ticket,
+						text
+					};
+					lume.views.post(from.instance, EVENTS.draft, piece).catch(() => void 0);
+				},
+				cancelled: () => held.stopped
+			});
+		} catch (error) {
+			if (error instanceof JobFailure) throw new lume.LumeError(error.code, error.message, error.data ?? null);
+			throw error;
+		} finally {
+			drafts.delete(key);
+		}
+	}
+	/** Where the repository is kept, read from the address of `origin`. */
+	async function remoteOf(where) {
+		const address = await remoteAddress(where).catch(() => null);
+		return address === null ? null : parseRemote(address);
+	}
+	/** The branch here and the one a pull request from it would merge into. */
+	async function pullEnds(where) {
+		const branch = tree?.repository.branch;
+		if (!branch) fail(FAILURES.failed, "There is no branch checked out to make a pull request from.");
+		const base = await baseOf(where);
+		if (base === null) fail(FAILURES.failed, "There is no main or master branch to make a pull request into.");
+		if (base.name === branch) fail(FAILURES.failed, `This is ${branch} itself: a pull request is made from another branch.`);
+		return {
+			branch,
+			base
+		};
 	}
 	async function rejected() {
 		const reverts = [];
@@ -1928,6 +2683,71 @@
 			lume.kv.set("display", display).catch(() => void 0);
 			publish();
 			return null;
+		},
+		[CALLS.draftCommit]: async (args, from) => {
+			const where = need();
+			if (!(tree?.files ?? []).some((file) => file.staged)) fail(FAILURES.nothingToCommit, "Stage a change first.");
+			const [changes, subjects] = await Promise.all([changesOf(where, ["--cached"]), lastSubjects(where, 8)]);
+			const ran = await draft("commit", commitPrompt(changes, subjects), args.ticket, from);
+			return {
+				message: tidyMessage(ran.text),
+				stopped: ran.stopped
+			};
+		},
+		[CALLS.draftPull]: async (args, from) => {
+			const where = need();
+			const { branch, base } = await pullEnds(where);
+			if (tree?.repository.upstream === null || (tree?.repository.ahead ?? 0) > 0) {
+				await pushNow(where, false);
+				await changed();
+			}
+			const [changes, commits$1, remote] = await Promise.all([
+				changesOf(where, commits(`${base.ref}...HEAD`)),
+				commitsText(where, commits(`${base.ref}..HEAD`)),
+				remoteOf(where)
+			]);
+			if (changes.patch.trim() === "" && changes.stat.trim() === "") fail(FAILURES.failed, `${branch} has nothing that ${base.name} lacks.`);
+			const ran = await draft("pr", pullPrompt(branch, base.name, commits$1, changes), args.ticket, from);
+			return {
+				...splitAnswer(ran.text),
+				stopped: ran.stopped,
+				base: base.name,
+				branch,
+				canOpen: canOpen(remote)
+			};
+		},
+		[CALLS.cancelDraft]: (args, from) => {
+			const key = draftKey(from, String(args.ticket));
+			const held = drafts.get(key);
+			if (!held) {
+				if (stoppedEarly.size > 32) stoppedEarly.clear();
+				stoppedEarly.add(key);
+				return null;
+			}
+			held.stopped = true;
+			if (held.run !== void 0) agents("result", {
+				ticket: held.run,
+				after: 0,
+				cancel: true
+			}).catch(() => void 0);
+			return null;
+		},
+		[CALLS.copy]: async (args) => {
+			await lume.clipboard.write(String(args.text ?? ""));
+			return null;
+		},
+		[CALLS.openPull]: async (args) => {
+			const where = need();
+			const { branch, base } = await pullEnds(where);
+			const remote = await remoteOf(where);
+			if (!canOpen(remote)) fail(FAILURES.failed, "This repository's remote is not on GitHub.");
+			const title = String(args.title ?? "").trim();
+			const body = String(args.body ?? "").trim();
+			const page = compareUrl(remote, base.name, branch, title, body);
+			if (page.carried === "title" && body !== "") await lume.clipboard.write(body);
+			if (page.carried === "none" && `${title}${body}` !== "") await lume.clipboard.write(body === "" ? title : `${title}\n\n${body}`);
+			await lume.commands.execute("lume.app.open", { uri: page.url });
+			return { carried: page.carried };
 		}
 	};
 	async function pushNow(where, force) {
@@ -2058,6 +2878,7 @@
 	lume.commands.register("refresh", async () => {
 		await refresh(true);
 	});
+	lume.commands.register("cli-review", async (args) => await reviewVerb(agents, args));
 	(async () => {
 		const kept = await lume.kv.get("display").catch(() => null);
 		if (kept && typeof kept === "object") display = {
