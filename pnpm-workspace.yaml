@@ -1,2 +1,4 @@
 packages:
   - "plugins/*"
+minimumReleaseAgeExclude:
+  - "@agentclientprotocol/sdk@2.9.0"

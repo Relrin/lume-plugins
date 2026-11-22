@@ -188,6 +188,15 @@ interface TerminalAgent {
 /** The program in the front of each session, as the sessions last reported it. */
 const front = new Map<string, string>();
 
+/** The terminals opened to sign in to an agent, by session: the conversation that waits, and the pane. */
+const signIns = new Map<string, { chat: string; pane: string }>();
+
+/** The code a session's program ended with, where it ended with one. */
+function exitCode(details: unknown): number | null {
+  const code = record(details)["code"];
+  return typeof code === "number" ? code : null;
+}
+
 async function programNames(): Promise<string[]> {
   const set = await lume.settings.get("programs").catch(() => null);
   const listed = (typeof set === "string" ? set : "")
@@ -293,6 +302,14 @@ lume.sessions.onEvent((report) => {
   } else if (report.kind === "exit") {
     front.delete(report.session);
     offerSoon();
+    const signedIn = signIns.get(report.session);
+    if (signedIn !== undefined) {
+      signIns.delete(report.session);
+      const code = exitCode(report.details);
+      chats.signedIn(signedIn.chat, code);
+      // A terminal that did what it was opened for is in the way; one that failed says why.
+      if (code === 0) lume.layout.apply({ type: "close", pane: signedIn.pane }).catch(() => {});
+    }
   } else if (report.kind === "state") {
     offerSoon();
   }
@@ -387,6 +404,7 @@ async function openTerminal(agent: AgentDef, cwd: string, session: string | unde
       program: agent.tui.program,
       args: tuiArgs(agent, session),
       cwd,
+      ...(agent.env && Object.keys(agent.env).length > 0 ? { env: { ...agent.env } } : {}),
       place: beside === undefined ? "tab" : "right",
       ...(beside === undefined ? {} : { pane: beside }),
     });
@@ -693,6 +711,47 @@ for (const [call, what] of [
     return null;
   });
 }
+
+lume.views.handle(CALLS.setOption, async (args, from) => {
+  const { id, value } = record(args);
+  if (typeof id !== "string" || (typeof value !== "string" && typeof value !== "boolean")) {
+    fail("invalid", "An option is named, and set to a value or to on or off.");
+  }
+  await chats.setOption(from.instance, id, value);
+  return null;
+});
+
+// Signing in: the agent does it itself, or its program is run in a terminal beside the
+// chat with what the agent's way of signing in adds, and the chat starts again once
+// that program ends well.
+lume.views.handle(CALLS.signIn, async (args, from) => {
+  const method = record(args)["method"];
+  if (typeof method !== "string") fail("invalid", "A way of signing in is named.");
+  const terminal = await chats.signIn(from.instance, method);
+  if (terminal === null) return null;
+  let opened: Awaited<ReturnType<typeof lume.sessions.spawn>>;
+  try {
+    opened = await lume.sessions.spawn(undefined, {
+      program: terminal.program,
+      args: terminal.args,
+      cwd: terminal.cwd,
+      ...(Object.keys(terminal.env).length > 0 ? { env: terminal.env } : {}),
+      place: from.pane === undefined ? "tab" : "down",
+      ...(from.pane === undefined ? {} : { pane: from.pane }),
+    });
+  } catch (error) {
+    const code = codeOf(error);
+    if (code === "not_found") fail(ERRORS.notInstalled, `\`${terminal.program}\` was not found on this machine.`);
+    if (code === "denied") {
+      fail(ERRORS.notAllowed, `Lume has not been allowed to run \`${terminal.program}\` for this plugin. Allow it in the plugin's settings view.`);
+    }
+    throw error;
+  }
+  lume.layout.apply({ type: "pane_rename", pane: opened.pane, title: terminal.title }).catch(() => {});
+  // Without the session's name its end cannot be told: the user starts the chat again.
+  if (opened.session !== undefined) signIns.set(opened.session, { chat: terminal.chat, pane: opened.pane });
+  return null;
+});
 
 lume.views.handle(CALLS.choose, async (args, from) => {
   const { agent, profile } = record(args);

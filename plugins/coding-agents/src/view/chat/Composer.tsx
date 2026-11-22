@@ -6,7 +6,7 @@
 import { useView } from "@lume/plugin-kit";
 import { type ClipboardEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
-import { type Attachment, CALLS, type FileHit, type Meta, type Mode } from "../../shared.ts";
+import { type AgentOption, type Attachment, CALLS, type FileHit, type Meta, type Mode } from "../../shared.ts";
 import { cx, Icon } from "../common.tsx";
 import { type ChatActions, short } from "./store.ts";
 import { Chip } from "./Transcript.tsx";
@@ -14,7 +14,7 @@ import { Chip } from "./Transcript.tsx";
 /** The most of a picture that is sent along, as base64: a call holds a megabyte. */
 const IMAGE_MAX = 700_000;
 
-type Pop = "attach" | "mode" | "context" | "model" | "mention" | "slash" | null;
+type Pop = "attach" | "mode" | "context" | "model" | "options" | "mention" | "slash" | null;
 
 function Menu({ children, side, label, onClose, wide }: { children: ReactNode; side: "left" | "right"; label: string; onClose(): void; wide?: boolean }) {
   const element = useRef<HTMLDivElement | null>(null);
@@ -63,6 +63,40 @@ function Radio({ options, value, onPick, twoLines }: { options: readonly Mode[];
           <span className="ca-chk">{option.id === value ? <Icon name="check" /> : null}</span>
         </button>
       ))}
+    </>
+  );
+}
+
+/** The agent's own options: one that is on or off as a switch, one with values as a list. */
+function Options({ options, onSet }: { options: readonly AgentOption[]; onSet(id: string, value: string | boolean): void }) {
+  return (
+    <>
+      {options.map((option, index) =>
+        option.type === "boolean" ? (
+          <button
+            key={option.id}
+            type="button"
+            className="ca-mi"
+            role="menuitemcheckbox"
+            aria-checked={option.value === true}
+            onClick={() => onSet(option.id, option.value !== true)}
+          >
+            <span className="ca-mt">
+              <span className="ca-ml">{option.name}</span>
+              {option.description ? <span className="ca-d">{option.description}</span> : null}
+            </span>
+            <span className="ca-switch" aria-hidden="true" />
+          </button>
+        ) : (
+          <div key={option.id} role="group" aria-label={option.name}>
+            {index > 0 ? <hr className="ca-hr" /> : null}
+            <div className="ca-gh" title={option.description}>
+              {option.name}
+            </div>
+            <Radio options={option.choices ?? []} value={typeof option.value === "string" ? option.value : undefined} onPick={(id) => onSet(option.id, id)} />
+          </div>
+        ),
+      )}
     </>
   );
 }
@@ -273,6 +307,10 @@ export function Composer({
   const mode = meta.modes.find((one) => one.id === meta.mode);
   const model = meta.models.find((one) => one.id === meta.model);
   const effort = meta.efforts.find((one) => one.id === meta.effort);
+  // Options about the model sit with the model; the rest have a menu of their own.
+  const modelOptions = meta.options.filter((option) => option.category === "model_config");
+  const otherOptions = meta.options.filter((option) => option.category !== "model_config");
+  const ways = meta.signIn ?? [];
   const usage = meta.usage;
   const fraction = usage?.used !== undefined && usage.size ? usage.used / usage.size : null;
   const placeholder =
@@ -477,6 +515,42 @@ export function Composer({
                 </div>
               </>
             ) : null}
+            {modelOptions.length > 0 ? (
+              <>
+                {meta.models.length > 0 || meta.efforts.length > 0 ? <hr className="ca-hr" /> : null}
+                <Options options={modelOptions} onSet={actions.setOption} />
+              </>
+            ) : null}
+          </Menu>
+        ) : null}
+        {pop === "options" && (otherOptions.length > 0 || ways.length > 0) ? (
+          <Menu side="right" label="Options of the agent" onClose={close}>
+            <div className="ca-opts">
+              <Options options={otherOptions} onSet={actions.setOption} />
+              {ways.length > 0 ? (
+                <>
+                  {otherOptions.length > 0 ? <hr className="ca-hr" /> : null}
+                  <div className="ca-gh">Sign in again</div>
+                  {ways.map((way) => (
+                    <button
+                      key={way.id}
+                      type="button"
+                      className="ca-mi"
+                      role="menuitem"
+                      onClick={() => {
+                        actions.signIn(way.id);
+                        close();
+                      }}
+                    >
+                      <span className="ca-mt">
+                        <span className="ca-ml">{way.name}</span>
+                        <span className="ca-d">{way.kind === "terminal" && way.runs ? `Runs ${way.runs} in a terminal` : (way.description ?? "")}</span>
+                      </span>
+                    </button>
+                  ))}
+                </>
+              ) : null}
+            </div>
           </Menu>
         ) : null}
 
@@ -523,7 +597,12 @@ export function Composer({
               <span className="ca-lbl">{Math.round(fraction * 100)}%</span>
             </button>
           ) : null}
-          {meta.models.length > 0 || meta.efforts.length > 0 ? (
+          {otherOptions.length > 0 || ways.length > 0 ? (
+            <button type="button" className="ca-ibtn" data-pop onClick={toggle("options")} aria-label="Options of the agent" title="Options">
+              <Icon name="sliders" size={15} />
+            </button>
+          ) : null}
+          {meta.models.length > 0 || meta.efforts.length > 0 || modelOptions.length > 0 ? (
             <button type="button" className="ca-ibtn ca-modelb" data-pop onClick={toggle("model")} aria-label={`Model and effort: ${model?.name ?? ""}`} title={model?.name ?? "Model"}>
               <span className="ca-mname">{model?.name ?? meta.model ?? "Model"}</span>
               {effort ? <span className="ca-effl">· {effort.name}</span> : null}

@@ -18,6 +18,10 @@ export const CALLS = {
   setMode: "chat.set-mode",
   setModel: "chat.set-model",
   setEffort: "chat.set-effort",
+  /** Sets one of the agent's other options, by its id. */
+  setOption: "chat.set-option",
+  /** Signs in to the agent by one of the ways it named. */
+  signIn: "chat.sign-in",
   /** Starts over with another agent or profile in the same view. */
   choose: "chat.choose",
   /** Starts the conversation again from nothing. */
@@ -55,6 +59,8 @@ export const ERRORS = {
   /** No coding agent runs in that pane. */
   notRunning: "agents.not-running",
   noFolder: "agents.no-folder",
+  /** The agent wants the user to sign in to it first. */
+  signIn: "agents.sign-in",
   unknown: "agents.unknown",
 } as const;
 
@@ -87,6 +93,8 @@ export interface AgentDef {
   readonly install?: string;
   /** Whether the user added it. */
   readonly custom?: boolean;
+  /** Variables added to the environment of the agent's programs. Kept as plain text. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 /** What the user changed of an agent that is built in. */
@@ -95,6 +103,7 @@ export interface AgentOverride {
   readonly tui?: Command;
   readonly acp?: Command | null;
   readonly resume?: readonly string[];
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 export type ViewKind = "ui" | "terminal";
@@ -272,6 +281,35 @@ export interface Model {
   readonly description?: string;
 }
 
+/** An option of the agent's own, beside its mode, model and effort. */
+export interface AgentOption {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  /** One of a list of values, or on and off. */
+  readonly type: "select" | "boolean";
+  readonly value: string | boolean;
+  /** The values of a `select`. */
+  readonly choices?: readonly Mode[];
+  /** What the agent says the option is about, where it says: `model_config` goes with the model. */
+  readonly category?: string;
+}
+
+/** A way to sign in to an agent, as a chat offers it. */
+export interface SignInMethod {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  /** `agent`: the agent does it when asked. `terminal`: its program is run in a terminal. */
+  readonly kind: "agent" | "terminal";
+  /** What a `terminal` way runs, as one line. */
+  readonly runs?: string;
+  /** The variables it sets for that program, by name. */
+  readonly sets?: readonly string[];
+  /** The variables it asked for that are not set, by name. */
+  readonly dropped?: readonly string[];
+}
+
 export interface SlashCommand {
   readonly name: string;
   readonly description?: string;
@@ -309,12 +347,22 @@ export interface Meta {
   /** How hard the model thinks, where the agent lets it be chosen. */
   readonly efforts: readonly Mode[];
   readonly effort?: string;
+  /** The agent's other options, in its order. */
+  readonly options: readonly AgentOption[];
+  /** The ways to sign in the running agent names, for signing in again when its sign-in ran out. */
+  readonly signIn?: readonly SignInMethod[];
   readonly commands: readonly SlashCommand[];
   readonly usage?: Usage;
   /** Whether the agent takes images. */
   readonly images: boolean;
   /** Why it is stopped, or cannot start, in words; and what would mend it. */
-  readonly problem?: { readonly code: string; readonly message: string; readonly hint?: string };
+  readonly problem?: {
+    readonly code: string;
+    readonly message: string;
+    readonly hint?: string;
+    /** The agent wants the user signed in: the ways it can be done from here. */
+    readonly auth?: { readonly methods: readonly SignInMethod[] };
+  };
   /** When the turn under way began, as a time in milliseconds. */
   readonly since?: number;
 }

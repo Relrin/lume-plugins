@@ -25,12 +25,15 @@ import {
   type Profile,
   type AgentDef,
   type SendArgs,
+  type SignInMethod,
 } from "../shared.ts";
-import { AcpClient, AUTH_REQUIRED, type ContentBlock, type PermissionOutcome } from "./acp.ts";
+import type { AuthMethod, ContentBlock, PermissionOutcome } from "./acp.ts";
 import { agentsOf, canResume, enabled } from "./agents.ts";
-import { fromBase64, Lines, Utf8Decoder } from "./bytes.ts";
 import { Conversation, settled } from "./conversation.ts";
+import { type Link, LinkFailure, openLink } from "./link.ts";
+import { openSession } from "./opening.ts";
 import { CLOSED, RpcFailure } from "./rpc.ts";
+import { byAgent, shownMethods, signInCommand, usable } from "./signin.ts";
 
 /** What the conversations need of the rest of the plugin. */
 export interface Env {
@@ -50,18 +53,16 @@ const LINGER_MS = 20_000;
 const SAVE_MS = 1_500;
 /** The most of a conversation that is kept, as JSON. */
 const KEPT_MAX = 1_500_000;
-/** The most that is written to a program's input at once. */
-const WRITE_MAX = 48_000;
-/** How much of what a program wrote beside the protocol is kept, to say why it ended. */
-const STDERR_KEPT = 1_200;
 
-interface Running {
-  readonly process: number;
-  readonly stdin: number;
-  readonly client: AcpClient;
-  /** What is still to be written, in order. */
-  writes: Promise<void>;
-  stderr: string;
+/** What signing in from a terminal runs, for whoever opens the terminal. */
+export interface TerminalSignIn {
+  readonly chat: string;
+  readonly cwd: string;
+  readonly program: string;
+  readonly args: string[];
+  readonly env: Record<string, string>;
+  /** The agent's name and the way's, for the terminal's title. */
+  readonly title: string;
 }
 
 interface Chat {
@@ -76,9 +77,15 @@ interface Chat {
   problem: Meta["problem"];
   images: boolean;
   since: number | undefined;
-  running: Running | null;
+  running: Link | null;
+  /** Ends a program that was started and has not answered yet. */
+  starting: (() => void) | null;
   /** Counts the times the conversation's program was started, to tell an old one's end. */
   run: number;
+  /** The ways to sign in the agent named when it last asked for it, and the program that named them. */
+  signIn: { program: string; methods: AuthMethod[]; shown: SignInMethod[] } | null;
+  /** The way to sign in the user picked, for the next start. */
+  signInWith: string | undefined;
   views: Set<string>;
   answers: Map<string, (outcome: PermissionOutcome) => void>;
   /** The meta the views were last sent, to send it only when it changed. */
@@ -299,6 +306,8 @@ export class Chats {
     this.stop(chat, "another agent was chosen");
     chat.agent = def;
     chat.profile = picked;
+    chat.signIn = null;
+    chat.signInWith = undefined;
     chat.session = undefined;
     chat.fromTerminal = false;
     chat.conv = new Conversation();
@@ -313,17 +322,97 @@ export class Chats {
   async restart(instance: string, fresh: boolean): Promise<void> {
     const chat = this.of(instance);
     if (!chat.agent) fail(ERRORS.unknown, "No agent was chosen.");
-    this.stop(chat, "the conversation was started again");
-    if (fresh) {
-      chat.session = undefined;
-      chat.fromTerminal = false;
-      chat.conv = new Conversation();
-      chat.conv.reset();
+    this.again(chat, fresh, "the conversation was started again");
+  }
+
+  /** Sets one of the agent's own options that is not its mode, model or effort. */
+  async setOption(instance: string, id: string, value: string | boolean): Promise<void> {
+    const chat = this.of(instance);
+    const running = chat.running;
+    if (!running || !chat.session) fail(ERRORS.notRunning, "The agent is not running.");
+    const option = chat.conv.offer.options.find((one) => one.id === id);
+    if (!option) fail(ERRORS.unknown, "This agent has no such option.");
+    const fits =
+      option.type === "boolean"
+        ? typeof value === "boolean"
+        : typeof value === "string" && (option.choices ?? []).some((choice) => choice.id === value);
+    if (!fits) fail("invalid", `That is not a value ${option.name} takes.`);
+    let options: Awaited<ReturnType<typeof running.client.setConfig>>;
+    try {
+      options = await running.client.setConfig(chat.session, id, value);
+    } catch (error) {
+      fail(ERRORS.protocol, `The agent did not take that: ${messageOf(error)}`);
     }
-    chat.phase = "choose";
-    chat.problem = undefined;
+    if (options) {
+      chat.conv.config(options);
+    } else {
+      // The agent did not say how its options stand now: the one that was set is shown so.
+      chat.conv.offer.options = chat.conv.offer.options.map((one) => (one.id === id ? { ...one, value } : one));
+      chat.conv.offerChanged = true;
+    }
     this.touch(chat);
-    void this.start(chat);
+  }
+
+  /**
+   * Signs in by one of the ways the agent named. A way the agent does itself starts the
+   * conversation again and asks it there; one done in a terminal gives back what the
+   * terminal is to run, and `signedIn` is told how that ended.
+   */
+  async signIn(instance: string, id: string): Promise<TerminalSignIn | null> {
+    const chat = this.of(instance);
+    const agent = chat.agent;
+    const known = chat.signIn;
+    const method = known?.methods.find((one) => one.id === id && usable(one));
+    if (!agent?.acp || !known || !method) fail(ERRORS.unknown, "That way of signing in is not offered any more.");
+    if (byAgent(method)) {
+      const running = chat.running;
+      if (running && chat.phase === "ready") {
+        // The agent runs and is asked as it is: nothing of the conversation is touched.
+        try {
+          await running.client.authenticate(method.id);
+        } catch (error) {
+          fail(ERRORS.signIn, `Signing in did not work: ${messageOf(error)}`);
+        }
+        chat.conv.note("Signed in.", "info", Date.now());
+        this.touch(chat);
+        return null;
+      }
+      chat.signInWith = method.id;
+      this.again(chat, false, "the user signs in");
+      return null;
+    }
+    if (chat.phase === "working") fail(ERRORS.busy, "The agent is working. Stop it first, or wait.");
+    if (!chat.cwd) fail(ERRORS.noFolder, "There is no folder to work in.");
+    const command = signInCommand(known.program, agent.acp.args, method);
+    return {
+      chat: chat.id,
+      cwd: chat.cwd,
+      program: command.program,
+      args: command.args,
+      env: { ...(agent.env ?? {}), ...command.env },
+      title: `${agent.label}: ${method.name}`.slice(0, 80),
+    };
+  }
+
+  /** A terminal the user signed in from ended: with 0 the conversation starts again. */
+  signedIn(id: string, code: number | null): void {
+    const chat = this.chats.get(id);
+    if (!chat || chat.phase === "working" || chat.phase === "starting") return;
+    if (code === 0) {
+      // The agent is started again, so that it reads what signing in left for it.
+      this.again(chat, false, "the user signed in");
+      return;
+    }
+    if (!chat.problem?.auth) {
+      chat.conv.note("Signing in did not finish.", "warn", Date.now());
+      this.touch(chat);
+      return;
+    }
+    chat.problem = {
+      ...chat.problem,
+      hint: `Signing in did not finish${code === null ? "" : `: its program ended with code ${code}`}. Try again, or sign in another way.`,
+    };
+    this.touch(chat);
   }
 
   /**
@@ -375,7 +464,10 @@ export class Chats {
       images: false,
       since: undefined,
       running: null,
+      starting: null,
       run: 0,
+      signIn: null,
+      signInWith: undefined,
       views: new Set(),
       answers: new Map(),
       sent: "",
@@ -480,6 +572,8 @@ export class Chats {
       ...(offer.model !== undefined ? { model: offer.model } : {}),
       efforts: offer.efforts,
       ...(offer.effort !== undefined ? { effort: offer.effort } : {}),
+      options: offer.options,
+      ...(chat.running && chat.signIn && !chat.problem ? { signIn: chat.signIn.shown } : {}),
       commands: offer.commands,
       ...(offer.usage ? { usage: offer.usage } : {}),
       images: chat.images,
@@ -545,23 +639,39 @@ export class Chats {
 
   private stop(chat: Chat, why: string): void {
     const running = chat.running;
+    const starting = chat.starting;
     chat.run += 1;
     chat.running = null;
+    chat.starting = null;
     for (const answer of chat.answers.values()) answer({ outcome: "cancelled" });
     chat.answers.clear();
     if (chat.phase === "working") chat.conv.endTurn(Date.now(), true);
     chat.since = undefined;
-    if (!running) return;
-    running.client.close(why);
-    lume.process.kill(running.process).catch(() => {
-      // It had ended by itself.
-    });
+    // A program that was started and has not answered yet is ended as it is.
+    starting?.();
+    // The agent is asked to let go of the session first, where it can be asked.
+    if (running) void running.stop(why, chat.session);
   }
 
-  private broken(chat: Chat, code: string, message: string, hint?: string): void {
+  private broken(chat: Chat, code: string, message: string, hint?: string, auth?: NonNullable<Meta["problem"]>["auth"]): void {
     chat.phase = "stopped";
-    chat.problem = { code, message, ...(hint ? { hint } : {}) };
+    chat.problem = { code, message, ...(hint ? { hint } : {}), ...(auth ? { auth } : {}) };
     this.touch(chat);
+  }
+
+  /** The same agent again, from nothing or going on with what there was. */
+  private again(chat: Chat, fresh: boolean, why: string): void {
+    this.stop(chat, why);
+    if (fresh) {
+      chat.session = undefined;
+      chat.fromTerminal = false;
+      chat.conv = new Conversation();
+      chat.conv.reset();
+    }
+    chat.phase = "choose";
+    chat.problem = undefined;
+    this.touch(chat);
+    void this.start(chat);
   }
 
   /** Starts the agent's program for a conversation and opens its session. */
@@ -571,7 +681,8 @@ export class Chats {
     chat.phase = "starting";
     chat.problem = undefined;
     this.touch(chat);
-    if (!agent.acp) {
+    const command = agent.acp;
+    if (!command) {
       this.broken(
         chat,
         ERRORS.notInstalled,
@@ -592,49 +703,12 @@ export class Chats {
     const cwd = chat.cwd;
     chat.run += 1;
     const run = chat.run;
+    const signInWith = chat.signInWith;
+    chat.signInWith = undefined;
 
-    let spawned: Awaited<ReturnType<typeof lume.process.spawn>> | null = null;
-    let denied = false;
-    for (const program of [agent.acp.program, ...(agent.acpFallbacks ?? [])]) {
-      try {
-        spawned = await lume.process.spawn(program, [...agent.acp.args], { cwd });
-        break;
-      } catch (error) {
-        const code = codeOf(error);
-        if (code === "denied") denied = true;
-        else if (code !== "not_found") {
-          this.broken(chat, ERRORS.protocol, `${agent.label} could not be started: ${messageOf(error)}`);
-          return;
-        }
-      }
-    }
-    if (chat.run !== run) {
-      if (spawned) lume.process.kill(spawned.process).catch(() => {});
-      return;
-    }
-    if (!spawned) {
-      if (denied) {
-        this.broken(
-          chat,
-          ERRORS.notAllowed,
-          `Lume has not been allowed to run \`${agent.acp.program}\` for this plugin.`,
-          "Allow it in the plugin's settings view, under the agent.",
-        );
-      } else {
-        this.broken(
-          chat,
-          ERRORS.notInstalled,
-          `\`${agent.acp.program}\` was not found on this machine.`,
-          agent.install ? `Install it with: ${agent.install}` : `Install ${agent.label}, or change its command in the settings.`,
-        );
-      }
-      return;
-    }
-
-    const { process, stdin, stdout, stderr } = spawned;
-    const client = new AcpClient(
-      (line) => this.write(chat, running, line),
-      {
+    let link: Link;
+    try {
+      link = await openLink(agent, cwd, agent.env ?? {}, {
         update: (session, update) => {
           if (chat.run !== run || (chat.session !== undefined && session !== chat.session)) return;
           chat.conv.apply(update, Date.now());
@@ -650,86 +724,116 @@ export class Chats {
             chat.answers.set(id, resolve);
             this.touch(chat);
           }),
-      },
-    );
-    const running: Running = { process, stdin, client, writes: Promise.resolve(), stderr: "" };
-    chat.running = running;
-
-    const lines = new Lines();
-    void this.pump(stdout, (text) => {
-      for (const line of lines.push(text)) client.feed(line);
-    });
-    void this.pump(stderr, (text) => {
-      running.stderr = (running.stderr + text).slice(-STDERR_KEPT);
-    });
-    void lume.process.wait(process).then(
-      (exit) => this.ended(chat, run, running, exit.code ?? null),
-      () => this.ended(chat, run, running, null),
-    );
+        ended: (code, said) => this.ended(chat, run, code, said),
+        spawned: (kill) => {
+          if (chat.run !== run) kill();
+          else chat.starting = kill;
+        },
+      });
+    } catch (error) {
+      if (chat.run !== run) return;
+      chat.starting = null;
+      const kind = error instanceof LinkFailure ? error.kind : "failed";
+      if (kind === "denied") {
+        this.broken(
+          chat,
+          ERRORS.notAllowed,
+          `Lume has not been allowed to run \`${command.program}\` for this plugin.`,
+          "Allow it in the plugin's settings view, under the agent.",
+        );
+      } else if (kind === "not_found") {
+        this.broken(
+          chat,
+          ERRORS.notInstalled,
+          `\`${command.program}\` was not found on this machine.`,
+          agent.install ? `Install it with: ${agent.install}` : `Install ${agent.label}, or change its command in the settings.`,
+        );
+      } else if (kind === "greeting") {
+        const said = error instanceof LinkFailure ? error.stderrTail : "";
+        this.broken(
+          chat,
+          ERRORS.protocol,
+          `${agent.label} did not start a conversation: ${messageOf(error)}`,
+          said !== "" ? said : undefined,
+        );
+      } else {
+        this.broken(chat, ERRORS.protocol, `${agent.label} could not be started: ${messageOf(error)}`);
+      }
+      return;
+    }
+    if (chat.run !== run) {
+      void link.stop("it was started again");
+      return;
+    }
+    chat.starting = null;
+    chat.running = link;
+    const client = link.client;
 
     try {
-      const info = await client.initialize({ name: "lume", title: "Lume", version: lume.self.version });
       chat.images = client.takesImages;
-      let setup = null;
-      let note: string | null = null;
-      const had = chat.conv.blocks.length > 0;
-      let session = chat.session;
-      if (!session && chat.fromTerminal && client.canList && client.canLoad) {
-        session = (await client.listSessions(cwd))[0]?.sessionId;
-        if (!session) note = "No earlier conversation of this agent was found in this folder, so this one is new.";
-      } else if (!session && chat.fromTerminal) {
-        note = `${agent.label} cannot hand a conversation over from its terminal, so this one is new.`;
-      }
-      if (session && client.canLoad) {
-        // The agent gives the conversation again from its start, in place of the copy.
-        chat.session = session;
-        const copy = chat.conv.blocks.slice();
-        chat.conv.reset();
-        try {
-          setup = await client.loadSession(session, cwd);
-        } catch (error) {
-          setup = null;
-          chat.session = undefined;
-          // The agent did not give it again: what Lume kept of it is shown still.
-          chat.conv.restore(copy);
-          note = `The earlier conversation could not be opened again (${messageOf(error)}), so this one is new.`;
-        }
-        chat.conv.endTurn(Date.now(), false);
-      } else if (session) {
-        chat.session = undefined;
-        if (had) note = `${agent.label} cannot go on with an earlier conversation. What is shown above is Lume's copy; the agent starts from here.`;
-      }
-      if (setup === null) {
-        setup = await client.newSession(cwd);
-        if (typeof setup.sessionId !== "string") throw new Error("the agent opened no session");
-        chat.session = setup.sessionId;
-      }
+      const opened = await openSession(
+        client,
+        {
+          cwd,
+          ...(chat.session !== undefined ? { session: chat.session } : {}),
+          fromTerminal: chat.fromTerminal,
+          label: agent.label,
+          ...(signInWith !== undefined ? { signInWith } : {}),
+        },
+        {
+          conv: chat.conv,
+          session: (id) => {
+            chat.session = id;
+          },
+          now: () => Date.now(),
+          live: () => chat.run === run,
+        },
+      );
       if (chat.run !== run) return;
+      if (opened.kind === "sign-in") {
+        this.wantsSignIn(chat, agent, link, opened.methods, opened.failed);
+        return;
+      }
+      chat.session = opened.session;
+      // An agent's sign-in can run out while it runs: the ways to sign in stay at hand.
+      const ways = shownMethods(link.program, command.args, client.authMethods);
+      chat.signIn = ways.length > 0 ? { program: link.program, methods: client.authMethods, shown: ways } : null;
       chat.fromTerminal = false;
-      chat.conv.setup(setup);
-      if (info.agentInfo?.title && !chat.conv.offer.title) chat.conv.offerChanged = true;
-      if (note) chat.conv.note(note, "info", Date.now());
+      chat.conv.setup(opened.setup);
+      if (link.init.agentInfo?.title && !chat.conv.offer.title) chat.conv.offerChanged = true;
+      if (opened.note) chat.conv.note(opened.note, "info", Date.now());
       chat.phase = "ready";
       this.touch(chat);
       await this.applyProfile(chat);
     } catch (error) {
       if (chat.run !== run) return;
-      const auth = error instanceof RpcFailure && error.code === AUTH_REQUIRED && !client.rpc.ended;
-      const said = running.stderr.trim();
+      const said = link.stderr();
       this.stop(chat, "it could not be started");
       this.broken(
         chat,
         ERRORS.protocol,
-        auth
-          ? `${agent.label} wants you to sign in first.`
-          : `${agent.label} did not start a conversation: ${messageOf(error)}`,
-        auth
-          ? `Run \`${agent.tui.program}\` in a terminal once and sign in, then try again.`
-          : said !== ""
-            ? said
-            : undefined,
+        `${agent.label} did not start a conversation: ${messageOf(error)}`,
+        said !== "" ? said : undefined,
       );
     }
+  }
+
+  /** The agent will not open a session until the user is signed in: the chat offers how. */
+  private wantsSignIn(chat: Chat, agent: AgentDef, link: Link, methods: AuthMethod[], failed: string | undefined): void {
+    const shown = shownMethods(link.program, agent.acp?.args ?? [], methods);
+    chat.signIn = shown.length > 0 ? { program: link.program, methods, shown } : null;
+    this.stop(chat, "the agent wants the user to sign in");
+    const lines = [
+      ...(failed !== undefined ? [`Signing in did not work: ${failed}`] : []),
+      ...(shown.length === 0 ? [`Run \`${agent.tui.program}\` in a terminal once and sign in, then try again.`] : []),
+    ];
+    this.broken(
+      chat,
+      ERRORS.signIn,
+      `${agent.label} wants you to sign in first.`,
+      lines.length > 0 ? lines.join("\n") : undefined,
+      shown.length > 0 ? { methods: shown } : undefined,
+    );
   }
 
   /** The mode and model a profile names, where the agent offers them. */
@@ -751,45 +855,16 @@ export class Chats {
     }
   }
 
-  private ended(chat: Chat, run: number, running: Running, code: number | null): void {
-    running.client.close("the agent's program ended");
-    if (chat.run !== run || chat.running !== running) return;
+  private ended(chat: Chat, run: number, code: number | null, said: string): void {
+    if (chat.run !== run) return;
     const working = chat.phase === "working";
     this.stop(chat, "the agent's program ended");
     if (working) chat.conv.note("The agent's program ended in the middle of its answer.", "error", Date.now());
-    const said = running.stderr.trim();
     this.broken(
       chat,
       ERRORS.protocol,
       `${chat.agent?.label ?? "The agent"}'s program ended${code === null ? "" : ` with code ${code}`}.`,
       said !== "" ? said : undefined,
     );
-  }
-
-  /** Reads a program's output to its end, as text. */
-  private async pump(stream: number, take: (text: string) => void): Promise<void> {
-    const decoder = new Utf8Decoder();
-    try {
-      for (;;) {
-        const piece = await lume.streams.read(stream, { encoding: "base64", max: 32 * 1024 });
-        if (piece === null) return;
-        take(decoder.decode(fromBase64(piece)));
-      }
-    } catch {
-      // The stream went with its program.
-    }
-  }
-
-  private write(chat: Chat, running: Running, line: string): void {
-    const text = `${line}\n`;
-    running.writes = running.writes
-      .then(async () => {
-        for (let at = 0; at < text.length; at += WRITE_MAX) {
-          await lume.streams.write(running.stdin, text.slice(at, at + WRITE_MAX));
-        }
-      })
-      .catch((error: unknown) => {
-        if (chat.running === running) running.client.close(`it could not be written to: ${messageOf(error)}`);
-      });
   }
 }

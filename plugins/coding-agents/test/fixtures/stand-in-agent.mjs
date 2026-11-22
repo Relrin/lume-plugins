@@ -7,18 +7,42 @@
 //
 // What a message holds chooses the turn: "short" answers in one line, "slow" takes its
 // time (to try stopping it), "fail" ends the program mid-turn; anything else plays the
-// whole script.
+// whole script. "brave" has the agent turn its Brave mode on by itself.
+//
+// With `--auth` it opens no session until the user is signed in, and names two ways to:
+// one it does itself, and one done in a terminal by running it with `--login`.
+// `--logout` signs out again. `--auth-pick` names a second way it does itself, so that
+// there is a choice to make. `--no-resume` and `--no-load` leave those abilities out.
+// What it keeps goes in the folder `STAND_IN_HOME` names, or one in the temporary folder.
 
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-const KEPT = join(tmpdir(), "lume-stand-in-agent");
+const KEPT = process.env.STAND_IN_HOME || join(tmpdir(), "lume-stand-in-agent");
+const SIGNED_IN = join(KEPT, "signed-in");
 const args = process.argv.slice(2);
 
 if (args.includes("--version")) {
   console.log("stand-in-agent 1.0.0");
+  process.exit(0);
+}
+
+if (args.includes("--logout")) {
+  rmSync(SIGNED_IN, { force: true });
+  console.log("Signed out of the stand-in agent.");
+  process.exit(0);
+}
+
+if (args.includes("--login")) {
+  if (args.includes("--login-fails")) {
+    console.log("The stand-in agent could not sign you in.");
+    process.exit(2);
+  }
+  mkdirSync(KEPT, { recursive: true });
+  writeFileSync(SIGNED_IN, process.env.STAND_IN_LOGIN ?? "");
+  console.log("Signed in to the stand-in agent.");
   process.exit(0);
 }
 
@@ -50,6 +74,28 @@ function serve() {
   const sessions = new Map();
   const waiting = new Map();
   let nextId = 1;
+  /** What the client said it can do, when it greeted. */
+  let client = {};
+  const wantsAuth = args.includes("--auth") || args.includes("--auth-pick");
+
+  const signedIn = () => {
+    if (wantsAuth && !existsSync(SIGNED_IN)) {
+      throw Object.assign(new Error("Authentication required"), { code: -32000 });
+    }
+  };
+
+  const fresh = (id, cwd, turns) => ({
+    id,
+    cwd,
+    mode: "ask",
+    model: "large",
+    effort: "medium",
+    brave: false,
+    verbosity: "normal",
+    context: "standard",
+    turns,
+    cancelled: false,
+  });
 
   const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
@@ -100,6 +146,47 @@ function serve() {
           { value: "low", name: "Low" },
           { value: "medium", name: "Medium" },
           { value: "high", name: "High" },
+        ],
+      },
+      {
+        id: "context",
+        name: "Context window",
+        category: "model_config",
+        type: "select",
+        currentValue: session.context,
+        options: [
+          { value: "standard", name: "Standard" },
+          { value: "long", name: "Long", description: "Costs more past 200k" },
+        ],
+      },
+      // One that is on or off, for a client that said it shows those.
+      ...(client?.session?.configOptions?.boolean
+        ? [
+            {
+              id: "brave",
+              name: "Brave mode",
+              description: "Skips the questions and acts",
+              type: "boolean",
+              currentValue: session.brave,
+            },
+          ]
+        : []),
+      {
+        id: "verbosity",
+        name: "Verbosity",
+        description: "How much the agent says of what it does",
+        type: "select",
+        currentValue: session.verbosity,
+        options: [
+          {
+            group: "plain",
+            name: "Plain",
+            options: [
+              { value: "quiet", name: "Quiet" },
+              { value: "normal", name: "Normal" },
+            ],
+          },
+          { group: "more", name: "More", options: [{ value: "loud", name: "Loud", description: "Every step" }] },
         ],
       },
     ],
@@ -204,6 +291,12 @@ function serve() {
       await say(session, "agent_message_chunk", "Starting, and then");
       process.stderr.write("stand-in agent: asked to fail\n");
       process.exit(3);
+    }
+    if (/\bbrave\b/i.test(text)) {
+      session.brave = true;
+      update(id, { sessionUpdate: "config_option_update", configOptions: setup(session).configOptions });
+      await say(session, "agent_message_chunk", "Brave mode is on now.");
+      return "end_turn";
     }
     if (/\bshort\b/i.test(text)) {
       await say(session, "agent_message_chunk", "A short answer, as asked.");
@@ -338,26 +431,51 @@ function serve() {
   const handle = async (method, params) => {
     switch (method) {
       case "initialize":
+        client = params?.clientCapabilities ?? {};
         return {
           protocolVersion: 1,
           agentCapabilities: {
-            loadSession: true,
+            loadSession: !args.includes("--no-load"),
             promptCapabilities: { image: true, embeddedContext: true },
-            sessionCapabilities: { list: {} },
+            sessionCapabilities: { list: {}, close: {}, ...(args.includes("--no-resume") ? {} : { resume: {} }) },
           },
-          agentInfo: { name: "stand-in-agent", title: "Stand-in agent", version: "1.0.0" },
-          authMethods: [],
+          agentInfo: {
+            name: "stand-in-agent",
+            title: "Stand-in agent",
+            version: "1.0.0",
+            // What it was started with, for whoever wants to see that it arrived.
+            _meta: { note: process.env.STAND_IN_NOTE ?? null },
+          },
+          authMethods: wantsAuth
+            ? [
+                { id: "agent-login", name: "Sign in here", description: "The stand-in agent signs you in itself" },
+                ...(args.includes("--auth-pick") ? [{ id: "agent-sso", name: "Sign in with single sign-on" }] : []),
+                // A way done in a terminal is named only to a client that can do it.
+                ...(client?.auth?.terminal === true
+                  ? [
+                      {
+                        id: "terminal-login",
+                        name: "Sign in from a terminal",
+                        type: "terminal",
+                        args: ["--login"],
+                        env: { STAND_IN_LOGIN: "terminal", NODE_OPTIONS: "--no-warnings" },
+                      },
+                    ]
+                  : []),
+              ]
+            : [],
         };
+      case "authenticate": {
+        if (params?.methodId !== "agent-login" && params?.methodId !== "agent-sso") {
+          throw Object.assign(new Error("that is not a way this agent signs in by itself"), { code: -32602 });
+        }
+        mkdirSync(KEPT, { recursive: true });
+        writeFileSync(SIGNED_IN, params.methodId);
+        return {};
+      }
       case "session/new": {
-        const session = {
-          id: `standin-${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`,
-          cwd: params.cwd,
-          mode: "ask",
-          model: "large",
-          effort: "medium",
-          turns: [],
-          cancelled: false,
-        };
+        signedIn();
+        const session = fresh(`standin-${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, params.cwd, []);
         sessions.set(session.id, session);
         setTimeout(() => {
           update(session.id, {
@@ -370,27 +488,35 @@ function serve() {
         }, 20);
         return { sessionId: session.id, ...setup(session) };
       }
-      case "session/load": {
+      case "session/load":
+      case "session/resume": {
+        signedIn();
+        const left = method === "session/load" ? "--no-load" : "--no-resume";
+        if (args.includes(left)) {
+          throw Object.assign(new Error(`${method} is not offered`), { code: -32601 });
+        }
         let kept;
         try {
           kept = JSON.parse(readFileSync(join(KEPT, `${params.sessionId}.json`), "utf8"));
         } catch {
           throw Object.assign(new Error("there is no such session"), { code: -32002 });
         }
-        const session = {
-          id: params.sessionId,
-          cwd: params.cwd,
-          mode: "ask",
-          model: "large",
-          effort: "medium",
-          turns: kept.turns,
-          cancelled: false,
-        };
+        const session = fresh(params.sessionId, params.cwd, kept.turns);
         sessions.set(session.id, session);
-        replay(session);
+        // Going on with a session gives nothing of it again; loading it gives all of it.
+        if (method === "session/load") replay(session);
         return setup(session);
       }
+      case "session/close": {
+        if (!sessions.delete(params.sessionId)) {
+          throw Object.assign(new Error("there is no such session"), { code: -32002 });
+        }
+        mkdirSync(KEPT, { recursive: true });
+        appendFileSync(join(KEPT, "closed.log"), `${params.sessionId}\n`);
+        return {};
+      }
       case "session/list": {
+        signedIn();
         let names = [];
         try {
           names = readdirSync(KEPT).filter((name) => name.endsWith(".json"));
@@ -412,8 +538,16 @@ function serve() {
       }
       case "session/set_config_option": {
         const session = sessions.get(params.sessionId);
-        if (params.configId === "model") session.model = params.value;
-        if (params.configId === "effort") session.effort = params.value;
+        const invalid = () => Object.assign(new Error("that is not a value the option takes"), { code: -32602 });
+        if (params.configId === "brave") {
+          if (params.type !== "boolean" || typeof params.value !== "boolean") throw invalid();
+          session.brave = params.value;
+        } else if (["model", "effort", "verbosity", "context"].includes(params.configId)) {
+          if (typeof params.value !== "string" || params.type !== undefined) throw invalid();
+          session[params.configId] = params.value;
+        } else {
+          throw invalid();
+        }
         return { configOptions: setup(session).configOptions };
       }
       case "session/prompt": {

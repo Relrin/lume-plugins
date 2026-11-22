@@ -34,6 +34,10 @@ export interface ChatActions {
   cancel(): void;
   permit(block: string, option: string): void;
   set(what: "mode" | "model" | "effort", value: string): void;
+  /** Sets one of the agent's other options, by its id. */
+  setOption(id: string, value: string | boolean): void;
+  /** Signs in to the agent by one of the ways it named. */
+  signIn(method: string): void;
   choose(agent: string | undefined, profile: string | undefined): void;
   restart(fresh: boolean): void;
   toTerminal(): void;
@@ -164,6 +168,8 @@ export function useChat(): {
       permit: (block, option) => quiet(CALLS.permit, { block, option }),
       set: (what, value) =>
         quiet(what === "mode" ? CALLS.setMode : what === "model" ? CALLS.setModel : CALLS.setEffort, { value }),
+      setOption: (option, value) => quiet(CALLS.setOption, { id: option, value }),
+      signIn: (method) => quiet(CALLS.signIn, { method }),
       choose: (chosen, profile) => {
         keep({ ...(chosen !== undefined ? { agent: chosen } : {}), ...(profile !== undefined ? { profile } : {}) });
         quiet(CALLS.choose, { agent: chosen, profile });

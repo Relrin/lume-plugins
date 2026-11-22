@@ -39,8 +39,14 @@ These are the commands as the plugin ships them. Agents change theirs from time 
 be corrected under **Agents, Profiles and Defaults**, where the plugin also says which it found on
 this machine. An agent whose chat program is missing still works as a terminal.
 
-Sign in to an agent once in its terminal before using it as a chat: the chat cannot show an
-agent's sign-in.
+An agent that wants you signed in says so when a chat starts, and the chat offers the ways the
+agent names. A way the agent does itself is asked of it. A way done in a terminal runs the agent's
+own chat program in a Lume terminal, with the arguments and variables that way adds; the chat shows
+that command first, and starts again when the program ends well. Variables that would change which
+program is found, what an interpreter loads, or where traffic goes (`PATH`, `NODE_OPTIONS`, `LD_*`,
+proxies, certificates) are never set this way, and a way whose arguments a Windows batch file would
+read differently is not offered. An agent that names no way to sign in is signed in to in its own
+terminal, once.
 
 ## Using it
 
@@ -50,7 +56,9 @@ agent's sign-in.
 - In a chat: `Enter` sends, `Shift+Enter` breaks the line, `Shift+Tab` goes through the agent's
   modes, `Esc` stops the agent. `@` mentions a file of the workspace; `/` lists the agent's own
   commands; a picture can be pasted where the agent takes pictures. The model, the effort and how
-  full the context is are shown when the agent says them.
+  full the context is are shown when the agent says them. Whatever else the agent lets you set
+  (switches, and lists of its own) is in the options menu beside the model, or with the model
+  where the agent says it belongs there.
 - When the agent asks before it changes or runs something, the question shows what it would do,
   and the number keys answer it.
 - **Terminal | UI** in the header of an agent's pane, with the pane's own buttons, shows which
@@ -61,7 +69,10 @@ agent's sign-in.
   (terminal); otherwise the other side starts a new one and says so.
 
 A chat's conversation is kept in the plugin's data folder, so it is there again after a restart
-even with an agent that cannot give it again itself.
+even with an agent that cannot give it again itself. An agent that can go on with a conversation
+as it stands does so from that copy; one that can only give it again from its start does that, and
+its account takes the copy's place. A conversation that went on in the agent's terminal is always
+asked for again.
 
 ## Agents, profiles and defaults
 
@@ -122,7 +133,9 @@ A plugin that uses them lists this one under `[dependencies]` and asks for
 `test/fixtures/stand-in-agent.mjs` is a stand-in that speaks the protocol and plays a scripted turn
 with everything a chat draws. Add it as an agent of your own: in a terminal `node` with the
 arguments `<path>/stand-in-agent.mjs --tui`, as a chat `node <path>/stand-in-agent.mjs`, and
-`--resume {session}` to go on with a conversation.
+`--resume {session}` to go on with a conversation. With `--auth-pick` after the chat command it
+wants you signed in first and names three ways to; `node <path>/stand-in-agent.mjs --logout` signs
+out again.
 
 ## Not here yet
 

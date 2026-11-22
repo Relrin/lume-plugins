@@ -7,23 +7,55 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-import type { Choices, Meta } from "../../shared.ts";
+import type { Choices, Meta, SignInMethod } from "../../shared.ts";
 import { cx, Icon } from "../common.tsx";
 import { Composer } from "./Composer.tsx";
 import { type Chat as ChatModel, type ChatActions, short, useChat } from "./store.ts";
 import { type BlockTools, Transcript } from "./Transcript.tsx";
 
+/**
+ * The ways to sign in to an agent that wants it. One the agent does itself is asked of
+ * it; one done in a terminal says what it runs before it is run.
+ */
+function SignIn({ methods, actions }: { methods: readonly SignInMethod[]; actions: ChatActions }) {
+  return (
+    <div className="ca-signin">
+      {methods.map((method) => (
+        <div key={method.id} className="ca-signin-way">
+          <div className="ca-signin-text">
+            <span className="ca-signin-name">{method.name}</span>
+            {method.description ? <span className="ca-d">{method.description}</span> : null}
+            {method.kind === "terminal" && method.runs ? (
+              <span className="ca-d">
+                Runs <code className="ca-mono">{method.runs}</code> in a terminal
+                {method.sets && method.sets.length > 0 ? `, with ${method.sets.join(", ")} set` : ""}.
+                {method.dropped && method.dropped.length > 0 ? ` Not set, though it asked: ${method.dropped.join(", ")}.` : ""}
+              </span>
+            ) : null}
+          </div>
+          <button type="button" className="ca-btn primary" onClick={() => actions.signIn(method.id)}>
+            <Icon name={method.kind === "terminal" ? "terminal" : "key"} />
+            Sign in
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** The agents and profiles a conversation can be started with. */
 function Choose({ choices, meta, actions }: { choices: Choices; meta: Meta; actions: ChatActions }) {
   const problem = meta.problem;
+  const ways = problem?.auth?.methods ?? [];
   return (
     <div className="ca-choose">
       {problem ? (
         <div className="ca-problem" role="alert">
           <div className="ca-problem-what">{problem.message}</div>
           {problem.hint ? <pre className="ca-problem-hint">{problem.hint}</pre> : null}
+          {ways.length > 0 ? <SignIn methods={ways} actions={actions} /> : null}
           <div className="ca-problem-acts">
-            <button type="button" className="ca-btn primary" onClick={() => actions.restart(false)}>
+            <button type="button" className={cx("ca-btn", ways.length === 0 && "primary")} onClick={() => actions.restart(false)}>
               Try again
             </button>
             {meta.agent?.canTerminal ? (
@@ -142,8 +174,9 @@ function Loaded({ chat, actions, copied, toast, draft, setDraft }: { chat: ChatM
             <div className="ca-problem ca-problem-inline" role="alert">
               <div className="ca-problem-what">{meta.problem.message}</div>
               {meta.problem.hint ? <pre className="ca-problem-hint">{meta.problem.hint}</pre> : null}
+              {meta.problem.auth ? <SignIn methods={meta.problem.auth.methods} actions={actions} /> : null}
               <div className="ca-problem-acts">
-                <button type="button" className="ca-btn primary" onClick={() => actions.restart(false)}>
+                <button type="button" className={cx("ca-btn", !meta.problem.auth && "primary")} onClick={() => actions.restart(false)}>
                   Start the agent again
                 </button>
                 <button type="button" className="ca-btn" onClick={actions.settings}>

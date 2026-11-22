@@ -150,3 +150,26 @@ describe("the agents and what the user made of them", () => {
     expect(resolve(EMPTY_CONFIG, "x", "ui").agent?.id).toBe("claude");
   });
 });
+
+describe("the variables an agent's programs are given", () => {
+  it("are kept for an agent that is built in and for one that was added, and reach the agent", () => {
+    const config = cleanConfig({
+      agents: { claude: { env: { ANTHROPIC_BASE_URL: "https://example.invalid", "NOT-A-NAME": "x", COUNT: 3 } } },
+      custom: [{ id: "mine", tui: { program: "mine", args: [] }, env: { MINE_HOME: "D:/mine" } }],
+    });
+    expect(config.agents["claude"]?.env).toEqual({ ANTHROPIC_BASE_URL: "https://example.invalid" });
+    const agents = agentsOf(config);
+    expect(agents.find((agent) => agent.id === "claude")?.env).toEqual({ ANTHROPIC_BASE_URL: "https://example.invalid" });
+    expect(agents.find((agent) => agent.id === "mine")?.env).toEqual({ MINE_HOME: "D:/mine" });
+    // An agent nobody gave any has none, not an empty set.
+    expect(agents.find((agent) => agent.id === "pi")).not.toHaveProperty("env");
+    expect(cleanConfig({ agents: { claude: { env: { "1X": "x" } } } }).agents["claude"]).not.toHaveProperty("env");
+  });
+
+  it("are no more than thirty-two, each cut to two thousand characters", () => {
+    const many = Object.fromEntries(Array.from({ length: 40 }, (_, at) => [`VAR_${at}`, "v".repeat(2_500)]));
+    const env = cleanConfig({ agents: { claude: { env: many } } }).agents["claude"]?.env ?? {};
+    expect(Object.keys(env)).toHaveLength(32);
+    expect(env["VAR_0"]).toHaveLength(2_000);
+  });
+});

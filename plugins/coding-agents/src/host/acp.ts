@@ -5,6 +5,9 @@
  *
  * The plugin offers the agent neither its files nor a terminal: an agent reads, writes
  * and runs by itself, in the folder its session was given.
+ *
+ * The shapes of what is asked are written out as types, so that they can be held
+ * against the protocol's own.
  */
 
 import { RpcFailure, RpcPeer, unsupported } from "./rpc.ts";
@@ -14,15 +17,20 @@ export const PROTOCOL = 1;
 
 export type ContentBlock =
   | { type: "text"; text: string }
-  | { type: "image"; data: string; mimeType: string; uri?: string }
+  | { type: "image"; data: string; mimeType: string; uri?: string | null }
   | { type: "audio"; data: string; mimeType: string }
-  | { type: "resource_link"; uri: string; name: string; mimeType?: string; title?: string }
-  | { type: "resource"; resource: { uri: string; text?: string; blob?: string; mimeType?: string } };
+  | { type: "resource_link"; uri: string; name: string; mimeType?: string | null; title?: string | null }
+  | {
+      type: "resource";
+      resource: { uri: string; text: string; mimeType?: string | null } | { uri: string; blob: string; mimeType?: string | null };
+    };
 
 export type ToolCallContent =
   | { type: "content"; content: ContentBlock }
   | { type: "diff"; path: string; oldText?: string | null; newText: string }
-  | { type: "terminal"; terminalId: string };
+  | { type: "terminal"; terminalId: string }
+  /** Another session the tool started; not shown. */
+  | { type: "session" };
 
 export interface ToolCallFields {
   toolCallId: string;
@@ -94,16 +102,87 @@ export interface PermissionRequest {
 
 export type PermissionOutcome = { outcome: "selected"; optionId: string } | { outcome: "cancelled" };
 
+/**
+ * A way to sign in that an agent names. One of type `terminal` is not asked of the agent:
+ * the user signs in by running the agent's program in a terminal, with these arguments
+ * and variables added.
+ */
+export interface AuthMethod {
+  id: string;
+  name: string;
+  description?: string | null;
+  /** `agent` when left out. */
+  type?: string | null;
+  args?: string[] | null;
+  env?: Record<string, string> | null;
+  _meta?: Record<string, unknown> | null;
+}
+
 export interface Initialized {
   protocolVersion: number;
   agentCapabilities?: {
     loadSession?: boolean;
     promptCapabilities?: { image?: boolean; audio?: boolean; embeddedContext?: boolean };
-    sessionCapabilities?: { list?: unknown; resume?: unknown } | null;
+    sessionCapabilities?: { list?: unknown; resume?: unknown; close?: unknown } | null;
   };
-  agentInfo?: { name?: string; title?: string; version?: string } | null;
-  authMethods?: { id: string; name: string; description?: string | null }[];
+  agentInfo?: { name?: string; title?: string | null; version?: string; _meta?: Record<string, unknown> | null } | null;
+  authMethods?: AuthMethod[] | null;
 }
+
+/** What this client tells an agent it can do. */
+export interface ClientCapabilities {
+  fs: { readTextFile: boolean; writeTextFile: boolean };
+  terminal: boolean;
+  /** The user can be sent to a terminal to sign in. */
+  auth: { terminal: boolean };
+  /** Options that are on or off are shown, beside those with a list of values. */
+  session: { configOptions: { boolean: Record<string, never> } };
+}
+
+export interface InitializeParams {
+  protocolVersion: number;
+  clientCapabilities: ClientCapabilities;
+  clientInfo: { name: string; title: string; version: string };
+}
+
+export interface AuthenticateParams {
+  methodId: string;
+}
+
+export interface NewSessionParams {
+  cwd: string;
+  mcpServers: never[];
+}
+
+/** What `session/load` and `session/resume` are both asked with. */
+export interface OpenSessionParams {
+  sessionId: string;
+  cwd: string;
+  mcpServers: never[];
+}
+
+export interface CloseSessionParams {
+  sessionId: string;
+}
+
+export interface ListSessionsParams {
+  cwd: string;
+}
+
+export interface PromptParams {
+  sessionId: string;
+  prompt: ContentBlock[];
+}
+
+export interface SetModeParams {
+  sessionId: string;
+  modeId: string;
+}
+
+/** An option with a list of values is set by the value's id; one that is on or off says so. */
+export type SetConfigParams =
+  | { sessionId: string; configId: string; value: string }
+  | { sessionId: string; configId: string; type: "boolean"; value: boolean };
 
 export interface SessionSetup {
   sessionId?: string;
@@ -132,6 +211,15 @@ export interface AcpListener {
 
 /** The agent needs the user to sign in to it before it will open a session. */
 export const AUTH_REQUIRED = -32000;
+/** The agent knows nothing by that name: a session, mostly. */
+export const NOT_FOUND = -32002;
+
+export const CAPABILITIES: ClientCapabilities = {
+  fs: { readTextFile: false, writeTextFile: false },
+  terminal: false,
+  auth: { terminal: true },
+  session: { configOptions: { boolean: {} } },
+};
 
 export class AcpClient {
   readonly rpc: RpcPeer;
@@ -165,11 +253,8 @@ export class AcpClient {
   }
 
   async initialize(client: { name: string; title: string; version: string }): Promise<Initialized> {
-    const answer = await this.rpc.request<Initialized>("initialize", {
-      protocolVersion: PROTOCOL,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: client,
-    });
+    const params: InitializeParams = { protocolVersion: PROTOCOL, clientCapabilities: CAPABILITIES, clientInfo: client };
+    const answer = await this.rpc.request<Initialized>("initialize", params);
     if (typeof answer?.protocolVersion !== "number" || answer.protocolVersion !== PROTOCOL) {
       throw new RpcFailure({
         code: -32600,
@@ -189,6 +274,25 @@ export class AcpClient {
     return list !== undefined && list !== null;
   }
 
+  /** Whether a session can be gone on with without the agent giving it all again. */
+  get canResume(): boolean {
+    const resume = this.info?.agentCapabilities?.sessionCapabilities?.resume;
+    return resume !== undefined && resume !== null;
+  }
+
+  get canClose(): boolean {
+    const close = this.info?.agentCapabilities?.sessionCapabilities?.close;
+    return close !== undefined && close !== null;
+  }
+
+  /** The ways to sign in the agent named. */
+  get authMethods(): AuthMethod[] {
+    const methods = this.info?.authMethods;
+    return Array.isArray(methods)
+      ? methods.filter((method) => method && typeof method.id === "string" && typeof method.name === "string")
+      : [];
+  }
+
   get takesImages(): boolean {
     return this.info?.agentCapabilities?.promptCapabilities?.image === true;
   }
@@ -197,32 +301,52 @@ export class AcpClient {
     return this.info?.agentCapabilities?.promptCapabilities?.embeddedContext === true;
   }
 
+  /** Signs in by a way the agent does itself. Never asked for a way of type `terminal`. */
+  async authenticate(method: string): Promise<void> {
+    const params: AuthenticateParams = { methodId: method };
+    await this.rpc.request("authenticate", params);
+  }
+
   newSession(cwd: string): Promise<SessionSetup> {
-    return this.rpc.request<SessionSetup>("session/new", { cwd, mcpServers: [] });
+    const params: NewSessionParams = { cwd, mcpServers: [] };
+    return this.rpc.request<SessionSetup>("session/new", params);
   }
 
   /** Goes on with a session; the agent sends what was said in it as updates first. */
   async loadSession(session: string, cwd: string): Promise<SessionSetup> {
-    const answer = await this.rpc.request<SessionSetup | null>("session/load", {
-      sessionId: session,
-      cwd,
-      mcpServers: [],
-    });
+    const params: OpenSessionParams = { sessionId: session, cwd, mcpServers: [] };
+    const answer = await this.rpc.request<SessionSetup | null>("session/load", params);
     return answer ?? {};
+  }
+
+  /** Goes on with a session as it stands: the agent sends nothing of what was said. */
+  async resumeSession(session: string, cwd: string): Promise<SessionSetup> {
+    const params: OpenSessionParams = { sessionId: session, cwd, mcpServers: [] };
+    const answer = await this.rpc.request<SessionSetup | null>("session/resume", params);
+    return answer ?? {};
+  }
+
+  /** Has the agent let go of a session. One it no longer knows is closed already. */
+  async closeSession(session: string): Promise<void> {
+    const params: CloseSessionParams = { sessionId: session };
+    try {
+      await this.rpc.request("session/close", params);
+    } catch (error) {
+      if (!(error instanceof RpcFailure && error.code === NOT_FOUND)) throw error;
+    }
   }
 
   /** The sessions the agent knows of in a folder, latest first. */
   async listSessions(cwd: string): Promise<SessionInfo[]> {
-    const answer = await this.rpc.request<{ sessions?: SessionInfo[] }>("session/list", { cwd });
+    const params: ListSessionsParams = { cwd };
+    const answer = await this.rpc.request<{ sessions?: SessionInfo[] }>("session/list", params);
     const sessions = Array.isArray(answer?.sessions) ? answer.sessions : [];
     return [...sessions].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
   }
 
   async prompt(session: string, prompt: ContentBlock[]): Promise<StopReason> {
-    const answer = await this.rpc.request<{ stopReason?: StopReason }>("session/prompt", {
-      sessionId: session,
-      prompt,
-    });
+    const params: PromptParams = { sessionId: session, prompt };
+    const answer = await this.rpc.request<{ stopReason?: StopReason }>("session/prompt", params);
     return answer?.stopReason ?? "end_turn";
   }
 
@@ -231,17 +355,23 @@ export class AcpClient {
   }
 
   setMode(session: string, mode: string): Promise<unknown> {
-    return this.rpc.request("session/set_mode", { sessionId: session, modeId: mode });
+    const params: SetModeParams = { sessionId: session, modeId: mode };
+    return this.rpc.request("session/set_mode", params);
   }
 
   setModel(session: string, model: string): Promise<unknown> {
     return this.rpc.request("session/set_model", { sessionId: session, modelId: model });
   }
 
-  async setConfig(session: string, option: string, value: string): Promise<ConfigOption[] | null> {
+  /** Sets one of the agent's options; the answer is all of them as they then stand. */
+  async setConfig(session: string, option: string, value: string | boolean): Promise<ConfigOption[] | null> {
+    const params: SetConfigParams =
+      typeof value === "boolean"
+        ? { sessionId: session, configId: option, type: "boolean", value }
+        : { sessionId: session, configId: option, value };
     const answer = await this.rpc.request<{ configOptions?: ConfigOption[] } | null>(
       "session/set_config_option",
-      { sessionId: session, configId: option, value },
+      params,
     );
     return Array.isArray(answer?.configOptions) ? answer.configOptions : null;
   }

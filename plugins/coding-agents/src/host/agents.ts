@@ -122,6 +122,7 @@ function withOverride(agent: AgentDef, override: AgentOverride | undefined): Age
     ...(override.tui ? { tui: override.tui } : {}),
     ...(override.acp !== undefined ? { acp: override.acp } : {}),
     ...(override.resume ? { resume: override.resume } : {}),
+    ...(override.env ? { env: override.env } : {}),
   };
 }
 
@@ -239,6 +240,27 @@ function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((one): one is string => typeof one === "string") : [];
 }
 
+/** The most variables kept for one agent, and the most of one's value. */
+const ENV_MAX = 32;
+const ENV_VALUE_MAX = 2_000;
+
+/**
+ * The variables an agent's programs are given, from whatever was stored: names as a
+ * shell takes them, and nothing if none is left.
+ */
+export function cleanEnv(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const env: Record<string, string> = {};
+  let kept = 0;
+  for (const [name, text] of Object.entries(value)) {
+    if (kept >= ENV_MAX) break;
+    if (typeof text !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+    env[name] = text.slice(0, ENV_VALUE_MAX);
+    kept += 1;
+  }
+  return kept > 0 ? env : undefined;
+}
+
 function viewKind(value: unknown): ViewKind | undefined {
   return value === "ui" || value === "terminal" ? value : undefined;
 }
@@ -265,7 +287,9 @@ export function cleanConfig(value: unknown): Config {
   for (const [id, raw] of Object.entries((given["agents"] as Record<string, unknown> | undefined) ?? {})) {
     if (!BUILT_IN.some((agent) => agent.id === id) || typeof raw !== "object" || raw === null) continue;
     const override = raw as Record<string, unknown>;
+    const env = cleanEnv(override["env"]);
     agents[id] = {
+      ...(env ? { env } : {}),
       ...(typeof override["enabled"] === "boolean" ? { enabled: override["enabled"] } : {}),
       ...(isCommand(override["tui"]) ? { tui: override["tui"] } : {}),
       ...(override["acp"] === null ? { acp: null } : isCommand(override["acp"]) ? { acp: override["acp"] } : {}),
@@ -279,7 +303,9 @@ export function cleanConfig(value: unknown): Config {
     const id = agent["id"];
     if (typeof id !== "string" || !ID.test(id) || BUILT_IN.some((one) => one.id === id)) continue;
     if (custom.some((one) => one.id === id) || !isCommand(agent["tui"])) continue;
+    const env = cleanEnv(agent["env"]);
     custom.push({
+      ...(env ? { env } : {}),
       id,
       label: typeof agent["label"] === "string" && agent["label"].trim() !== "" ? agent["label"].slice(0, 60) : id,
       tui: agent["tui"],

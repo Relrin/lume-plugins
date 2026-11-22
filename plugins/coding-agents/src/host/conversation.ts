@@ -7,6 +7,7 @@
  */
 
 import type {
+  AgentOption,
   Attachment,
   Block,
   Mode,
@@ -63,6 +64,16 @@ function cut(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}\n… ${text.length - max} more characters not shown` : text;
 }
 
+/** The most of a choice's description that a menu shows. */
+const ABOUT_MAX = 140;
+
+/** What a menu says under a choice: the first line of what the agent says of it, kept short. */
+function brief(text: string | null | undefined): string {
+  if (typeof text !== "string") return "";
+  const line = text.trim().split(/\r?\n/)[0] ?? "";
+  return line.length > ABOUT_MAX ? `${line.slice(0, ABOUT_MAX - 1).trimEnd()}…` : line;
+}
+
 /** What a content block says, as Markdown. */
 export function textOf(content: ContentBlock | null | undefined): string {
   if (!content || typeof content !== "object") return "";
@@ -72,7 +83,10 @@ export function textOf(content: ContentBlock | null | undefined): string {
     case "resource_link":
       return `[${content.title ?? content.name ?? content.uri}](${content.uri})`;
     case "resource":
-      return typeof content.resource?.text === "string" ? content.resource.text : (content.resource?.uri ?? "");
+      if (!content.resource) return "";
+      return "text" in content.resource && typeof content.resource.text === "string"
+        ? content.resource.text
+        : (content.resource.uri ?? "");
     case "image":
       return "*(an image)*";
     case "audio":
@@ -133,6 +147,8 @@ export interface Offer {
   model?: string;
   efforts: Mode[];
   effort?: string;
+  /** The agent's options that are none of those three. */
+  options: AgentOption[];
   commands: SlashCommand[];
   usage?: Usage;
   title?: string;
@@ -148,7 +164,7 @@ export interface Sources {
 
 export class Conversation {
   blocks: Block[] = [];
-  offer: Offer = { modes: [], models: [], efforts: [], commands: [] };
+  offer: Offer = { modes: [], models: [], efforts: [], options: [], commands: [] };
   sources: Sources = {};
   /** Whether what the agent offers changed since it was last asked. */
   offerChanged = false;
@@ -241,15 +257,30 @@ export class Conversation {
     this.offerChanged = true;
   }
 
-  /** The agent's own options: the ones for the mode, the model and the effort are shown. */
+  /**
+   * The agent's own options, all of them as they stand. The ones for the mode, the
+   * model and the effort are shown as those; the rest are kept in the agent's order.
+   */
   config(options: readonly ConfigOption[]): void {
+    const others: AgentOption[] = [];
     for (const option of options) {
+      if (!option || typeof option.id !== "string") continue;
+      const about = brief(option.description);
+      const described = {
+        id: option.id,
+        name: typeof option.name === "string" && option.name !== "" ? option.name : option.id,
+        ...(about ? { description: about } : {}),
+        ...(typeof option.category === "string" && option.category !== "" ? { category: option.category } : {}),
+      };
+      if (option.type === "boolean" && typeof option.currentValue === "boolean") {
+        others.push({ ...described, type: "boolean", value: option.currentValue });
+        continue;
+      }
       if (option.type !== "select" || typeof option.currentValue !== "string") continue;
-      const values = valuesOf(option).map((value) => ({
-        id: value.value,
-        name: value.name,
-        ...(value.description ? { description: value.description } : {}),
-      }));
+      const values = valuesOf(option).map((value) => {
+        const said = brief(value.description);
+        return { id: value.value, name: value.name, ...(said ? { description: said } : {}) };
+      });
       if (option.category === "mode") {
         this.offer.modes = values;
         this.offer.mode = option.currentValue;
@@ -262,8 +293,11 @@ export class Conversation {
         this.offer.efforts = values;
         this.offer.effort = option.currentValue;
         this.sources.effort = option.id;
+      } else {
+        others.push({ ...described, type: "select", value: option.currentValue, choices: values });
       }
     }
+    this.offer.options = others;
     this.offerChanged = true;
   }
 
