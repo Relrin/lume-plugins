@@ -11,7 +11,6 @@
  */
 
 import {
-  type Agent,
   type Args,
   CALLS,
   type Display,
@@ -26,6 +25,8 @@ import {
   markKey,
   type Note,
   type Outcome,
+  type Recipient,
+  type SendAnswer,
   type Shown,
   SLOW,
   type Snapshot,
@@ -42,6 +43,18 @@ import {
   splitPatch,
   tidyPath,
 } from "./host/patch.ts";
+import {
+  defaultRecipient,
+  deliverAll,
+  fromList,
+  fromTargets,
+  groupNotes,
+  labelOf,
+  NOBODY,
+  type Reach,
+  reachable,
+  recipientOf,
+} from "./host/recipients.ts";
 import { reviewText, noteText } from "./host/review.ts";
 
 /** The plugin that reaches agents, by the id its manifest gives it. */
@@ -96,7 +109,7 @@ let stashList: Stash[] = [];
 let review: Review = { marks: {}, notes: [] };
 let display: Display = DISPLAY_DEFAULT;
 let shown: Shown = { kind: "none" };
-let agents: Agent[] = [];
+let reach: Reach = NOBODY;
 let canSend = false;
 let revision = 0;
 let treeRevision = 0;
@@ -162,7 +175,9 @@ function snapshot(): Snapshot {
     marks: review.marks,
     hunks,
     notes: review.notes,
-    agents,
+    sessions: reach.sessions,
+    starts: reach.starts,
+    jobs: reach.jobs,
     canSend,
     display,
     shown,
@@ -467,12 +482,24 @@ async function changed(): Promise<Snapshot> {
 
 async function findAgents(): Promise<void> {
   try {
-    const found = (await lume.services.call(AGENTS_PLUGIN, "list")) as unknown as Agent[];
-    agents = Array.isArray(found) ? found : [];
+    reach = fromTargets(await lume.services.call(AGENTS_PLUGIN, "targets"));
+    canSend = true;
+    return;
+  } catch (error) {
+    if (!(error instanceof lume.LumeError) || error.code !== "not_found") {
+      // Turned off, or not allowed: reviews are kept here and not sent.
+      reach = NOBODY;
+      canSend = false;
+      return;
+    }
+  }
+  // An agents plugin from before it knew chats and profiles tells of its terminals.
+  try {
+    reach = fromList(await lume.services.call(AGENTS_PLUGIN, "list"));
     canSend = true;
   } catch {
-    // Not installed, turned off, or not allowed: reviews are kept here and not sent.
-    agents = [];
+    // Not installed at all.
+    reach = NOBODY;
     canSend = false;
   }
 }
@@ -481,14 +508,24 @@ async function findAgents(): Promise<void> {
 const SEND_WAIT_MS = 15 * 60_000;
 
 /**
- * Has the agents plugin type `text` into an agent's pane. The user is shown the text
- * first and may take their time, so the send is started and then asked after until it
- * went or was turned down.
+ * Has the agents plugin say `text` to an agent: typed into the session that is named,
+ * or as the first message of a new one in this repository's folder. The user may be
+ * shown the text first and take their time, so the send is started and then asked
+ * after until it went or was turned down.
  */
-async function sendToAgent(pane: string, text: string): Promise<void> {
-  const started = (await lume.services.call(AGENTS_PLUGIN, "send", { pane, text })) as {
-    ticket: string;
-  };
+async function sendToAgent(to: Recipient, text: string): Promise<void> {
+  const started = (
+    to.kind === "session"
+      ? await lume.services.call(AGENTS_PLUGIN, "send", { pane: to.pane, text })
+      : await lume.services.call(AGENTS_PLUGIN, "start", {
+          ...(to.profile === undefined ? {} : { profile: to.profile }),
+          ...(to.agent === undefined ? {} : { agent: to.agent }),
+          // Named neither: whatever reviews are done with.
+          ...(to.profile === undefined && to.agent === undefined ? { job: "review" } : {}),
+          cwd: need(),
+          text,
+        })
+  ) as { ticket: string };
   const until = Date.now() + SEND_WAIT_MS;
   while (Date.now() < until) {
     const outcome = (await lume.services.call(AGENTS_PLUGIN, "outcome", {
@@ -706,14 +743,28 @@ const handlers: Record<string, Handler> = {
     if (args.op === "add") {
       const text = args.note.text.trim();
       if (text === "") fail("invalid", "A note says something.");
+      const { to: _to, ...given } = args.note;
+      const to = recipientOf(args.note.to);
+      const id = `n${Date.now().toString(36)}${nextNote++}`;
       review.notes.push({
-        ...args.note,
+        ...given,
         text: text.slice(0, 4000),
         quote: args.note.quote.slice(0, 2000),
-        id: `n${Date.now().toString(36)}${nextNote++}`,
+        id,
+        ...(to === undefined ? {} : { to }),
         sent: false,
         resolved: false,
         time: now(),
+      });
+      saveReview();
+      publish();
+      return { id };
+    } else if (args.op === "to") {
+      const to = recipientOf(args.to);
+      review.notes = review.notes.map((note) => {
+        if (note.id !== args.id || note.sent) return note;
+        const { to: _was, ...rest } = note;
+        return to === undefined ? rest : { ...rest, to };
       });
     } else if (args.op === "delete") {
       review.notes = review.notes.filter((note) => note.id !== args.id);
@@ -736,33 +787,62 @@ const handlers: Record<string, Handler> = {
     return { reverted };
   },
 
-  [CALLS.send]: async (args: Args["send"]) => {
+  [CALLS.send]: async (args: Args["send"] | null): Promise<SendAnswer> => {
     await findAgents();
-    const agent = agents.find((one) => one.pane === args.pane);
-    if (!agent) fail(FAILURES.noAgent, "That agent is not running any more.");
     const pending = review.notes.filter((note) => !note.sent && !note.resolved);
     const reverts = await rejected();
     if (pending.length === 0 && reverts.length === 0) {
       fail("invalid", "There is nothing to send: no pending notes and no rejected changes.");
     }
-    const text = reviewText(
-      tree?.repository ?? null,
+    const grouped = groupNotes(
       pending,
-      reverts.map((one) => ({
-        path: one.read.entry.path,
-        hunks: one.read.split.hunks.filter((hunk) => one.keys.includes(hunk.key)),
-      })),
+      reach,
+      defaultRecipient(root, reach),
+      reverts.length > 0,
+      recipientOf(args?.to),
     );
-    await sendToAgent(agent.pane, text);
-    const sent = new Set(pending.map((note) => note.id));
-    review.notes = review.notes.map((note) =>
-      sent.has(note.id) ? { ...note, sent: true, sentTo: agent.program } : note,
+    if (grouped.groups.length === 0) {
+      fail(
+        FAILURES.noAgent,
+        "There is nobody to send the review to: no agent session is open, and no profile is chosen for reviews.",
+      );
+    }
+    const hunks = reverts.map((one) => ({
+      path: one.read.entry.path,
+      hunks: one.read.split.hunks.filter((hunk) => one.keys.includes(hunk.key)),
+    }));
+    const went = await deliverAll(
+      grouped.groups,
+      (group) =>
+        sendToAgent(
+          group.to,
+          reviewText(tree?.repository ?? null, group.notes, group.rejected ? hunks : []),
+        ),
+      (error) => error instanceof lume.LumeError && error.code === FAILURES.declined,
     );
-    saveReview();
-    publish();
+    // Only what went is marked: a note nobody took stays pending.
+    const sentTo = new Map<string, string>();
+    for (const one of went) {
+      if (one.went !== "sent") continue;
+      for (const note of one.group.notes) sentTo.set(note.id, one.group.label);
+    }
+    if (sentTo.size > 0) {
+      review.notes = review.notes.map((note) => {
+        const label = sentTo.get(note.id);
+        return label === undefined ? note : { ...note, sent: true, sentTo: label };
+      });
+      saveReview();
+      publish();
+    }
+    const delivered = went.filter((one) => one.went === "sent");
+    if (delivered.length === 0) {
+      const first = went.find((one) => one.went !== "skipped");
+      if (first?.went === "declined") fail(FAILURES.declined, "Nothing was sent.");
+      fail(FAILURES.failed, first?.why ?? "The review could not be sent.");
+    }
     // The agent was told they are reverted; now they are, if the user agrees.
     let reverted = 0;
-    if (reverts.length > 0) {
+    if (delivered.some((one) => one.group.rejected)) {
       try {
         reverted = await applyReview();
       } catch (error) {
@@ -770,22 +850,45 @@ const handlers: Record<string, Handler> = {
       }
       await changed();
     }
-    return { notes: pending.length, reverted };
+    return {
+      notes: sentTo.size,
+      reverted,
+      sent: delivered.map((one) => ({ label: one.group.label, notes: one.group.notes.length })),
+      unsent: [
+        ...went
+          .filter((one) => one.went !== "sent")
+          .map((one) => ({
+            label: one.group.label,
+            notes: one.group.notes.length,
+            why: one.why ?? "not sent",
+          })),
+        ...(grouped.left.length > 0
+          ? [{ label: "nobody", notes: grouped.left.length, why: "nobody to send to" }]
+          : []),
+      ],
+      moved: grouped.moved,
+    };
   },
 
   [CALLS.askToFix]: async (args: Args["askToFix"]) => {
     await findAgents();
-    const agent = agents.find((one) => one.pane === args.pane);
-    if (!agent) fail(FAILURES.noAgent, "That agent is not running any more.");
     const note = review.notes.find((one) => one.id === args.id);
     if (!note) fail("not_found", "That note is gone.");
-    await sendToAgent(agent.pane, noteText(tree?.repository ?? null, note));
+    const usual = defaultRecipient(root, reach);
+    let to = recipientOf(args.to) ?? note.to ?? usual;
+    // Whom it was for is gone: whoever a review goes to takes it.
+    if (to !== null && !reachable(to, reach)) to = usual;
+    if (to === null || !reachable(to, reach)) {
+      fail(FAILURES.noAgent, "There is nobody to send the note to: no agent session is open.");
+    }
+    const label = labelOf(to, reach);
+    await sendToAgent(to, noteText(tree?.repository ?? null, note));
     review.notes = review.notes.map((one) =>
-      one.id === note.id ? { ...one, sent: true, sentTo: agent.program } : one,
+      one.id === note.id ? { ...one, to, sent: true, sentTo: label } : one,
     );
     saveReview();
     publish();
-    return null;
+    return { label };
   },
 
   [CALLS.commit]: async (args: Args["commit"]) => {
@@ -972,9 +1075,9 @@ let ticks = 0;
 function tick(): void {
   ticks += 1;
   if (ticks % AGENTS_EVERY === 0) {
-    const before = JSON.stringify([canSend, agents]);
+    const before = JSON.stringify([canSend, reach]);
     void findAgents().then(() => {
-      if (JSON.stringify([canSend, agents]) !== before) publish();
+      if (JSON.stringify([canSend, reach]) !== before) publish();
     });
   }
   void refresh();

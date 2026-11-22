@@ -165,9 +165,11 @@ same name, the file's is used. The view says what is wrong with what the file ho
 Claude Code and Pi were run here. The others are written from their makers' documentation and
 were not run; anything that turns out not to be taken shows as not applied.
 
-Three plain settings are in Lume's settings window, on the plugin's page: what agents open as when
-nothing else says, how diffs are laid out, and whether thinking is shown opened. Like any plugin's
-settings, a workspace's own configuration file can set them too.
+Two plain settings are in Lume's settings window, on the plugin's page: what agents open as when
+nothing else says, and how diffs are laid out. Like any plugin's settings, a workspace's own
+configuration file can set them too.
+
+An agent's thinking is folded to one line in a chat, "Thought for 4s"; press it to read it.
 
 ## What it may do
 

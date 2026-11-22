@@ -28,9 +28,9 @@ export const CALLS = {
   note: "note",
   /** Reverts the rejected hunks in the working tree, after the user agreed. */
   apply: "apply",
-  /** Sends the pending notes to an agent, then reverts the rejected hunks. */
+  /** Sends each pending note to whom it is for, then reverts the rejected hunks. */
   send: "send",
-  /** Asks an agent to fix what one note says. */
+  /** Sends one note alone to whom it is for, or to someone named. */
   askToFix: "ask-to-fix",
   commit: "commit",
   undoCommit: "undo-commit",
@@ -178,6 +178,8 @@ export interface Note {
   readonly text: string;
   /** The line's own text when the note was written, quoted to the agent. */
   readonly quote: string;
+  /** Whom it is for. One that names nobody goes to whoever a review goes to by default. */
+  readonly to?: Recipient;
   /** Pending until it was sent to an agent. */
   readonly sent: boolean;
   /** Who it was sent to. */
@@ -190,18 +192,59 @@ export interface Note {
 /** What a view gives of a note it adds. */
 export type NewNote = Pick<
   Note,
-  "path" | "staged" | "side" | "line" | "endLine" | "kind" | "text" | "quote"
+  "path" | "staged" | "side" | "line" | "endLine" | "kind" | "text" | "quote" | "to"
 >;
 
 /** What the user decided of a hunk. */
 export type Mark = "accepted" | "rejected";
 
-/** An agent that can be sent a review: a terminal pane that runs one. */
-export interface Agent {
+/** Whom a note is for: an agent session that is open, or a new one started for it. */
+export type Recipient =
+  | { readonly kind: "session"; readonly pane: string }
+  | { readonly kind: "new"; readonly profile?: string; readonly agent?: string };
+
+/** An agent session that is open, in a terminal or as a chat. */
+export interface Target {
+  readonly id: string;
   readonly pane: string;
-  readonly program: string;
+  readonly kind: "terminal" | "chat";
+  /** Which agent it is, by the name the agents plugin knows it by, where it is one. */
+  readonly agent?: string;
+  /** The agent's name, or its program's. */
+  readonly label: string;
   readonly title: string;
   readonly cwd?: string;
+  /** A chat whose agent is in the middle of a turn. */
+  readonly busy?: boolean;
+}
+
+/** Something a new session can be started with: a profile, or an agent as it is. */
+export interface Start {
+  readonly profile?: string;
+  readonly agent: string;
+  readonly label: string;
+}
+
+/** The profile a kind of work is done with. */
+export interface JobProfile {
+  readonly profile: string;
+  readonly label: string;
+}
+
+/** How a review that was sent went, recipient by recipient. */
+export interface SendAnswer {
+  /** How many notes went. */
+  readonly notes: number;
+  /** How many rejected changes were reverted after. */
+  readonly reverted: number;
+  readonly sent: readonly { readonly label: string; readonly notes: number }[];
+  readonly unsent: readonly {
+    readonly label: string;
+    readonly notes: number;
+    readonly why: string;
+  }[];
+  /** How many notes went to the default recipient because their own was gone. */
+  readonly moved: number;
 }
 
 /** How the user likes diffs shown. Kept by the plugin, the same in every view. */
@@ -245,8 +288,12 @@ export interface Snapshot {
   /** How many hunks each file's entry has, by `markKey`, for those that were read. */
   readonly hunks: Readonly<Record<string, number>>;
   readonly notes: readonly Note[];
-  /** The agents a review can be sent to; none when no agents plugin can be used. */
-  readonly agents: readonly Agent[];
+  /** The agent sessions a note can be sent to; none when no agents plugin can be used. */
+  readonly sessions: readonly Target[];
+  /** What a new session for a note can be started with. */
+  readonly starts: readonly Start[];
+  /** The profiles the kinds of work use, where the agents plugin has them chosen. */
+  readonly jobs: { readonly review?: JobProfile };
   /** Whether a plugin that reaches agents is installed and can be used at all. */
   readonly canSend: boolean;
   readonly display: Display;
@@ -350,9 +397,12 @@ export interface Args {
     | { readonly op: "add"; readonly note: NewNote }
     | { readonly op: "edit"; readonly id: string; readonly text: string; readonly kind: NoteKind }
     | { readonly op: "resolve"; readonly id: string; readonly resolved: boolean }
+    /** Whom a pending note is for; null is whoever a review goes to by default. */
+    | { readonly op: "to"; readonly id: string; readonly to: Recipient | null }
     | { readonly op: "delete"; readonly id: string };
-  readonly send: { readonly pane: string };
-  readonly askToFix: { readonly pane: string; readonly id: string };
+  /** With `to`, every note goes there, whomever it was for. */
+  readonly send: { readonly to?: Recipient };
+  readonly askToFix: { readonly id: string; readonly to?: Recipient };
   readonly commit: {
     readonly message: string;
     readonly amend?: boolean;

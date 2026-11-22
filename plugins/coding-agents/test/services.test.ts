@@ -149,7 +149,7 @@ describe("a conversation opened to say something", () => {
       config: async () => with_,
       workspace: async () => ({ key: "ws", name: "ws", root: cwd }),
       found: async (one) => found(one),
-      prefs: async () => ({ diffLayout: "unified", showThinking: false }),
+      prefs: async () => ({ diffLayout: "unified" }),
       folder: async () => cwd,
       offered: () => {},
     });

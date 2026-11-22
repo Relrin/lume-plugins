@@ -4,6 +4,17 @@ Licensed under the Apache License, Version 2.0 (see LICENSE at the top of the re
 icons/github.svg is GitHub's mark as Simple Icons 16.38.0 draws it (CC0 1.0,
 https://simpleicons.org). The mark itself is GitHub's trademark.
 
+icons/brands/*.svg are drawn from Devicons (@dev.icons/react 1.3.0) by build/brands.mjs.
+    Copyright Theodore Vorillas. MIT License.
+    https://devicons.io
+    The marks they show are trademarks of their owners, shown to name those owners' products.
+
+icons/pi.svg is Pi's logo, from its press kit (https://pi.dev/press-kit).
+    Copyright Earendil Inc. & Contributors. MIT License.
+    It is Pi's mark, shown to name Pi.
+
+dist/review.js holds those drawings, to mark the coding agent a note is for.
+
 dist/view.js bundles these works, each under its own licence:
 
   @pierre/diffs 1.6.4, @pierre/theme 2.0.0, @pierre/theming 1.0.2, @pierre/highlights 0.4.0

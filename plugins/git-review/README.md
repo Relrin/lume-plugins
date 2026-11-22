@@ -18,10 +18,10 @@ with another git client.
 | ---------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Accept, Reject         | Marks a change. Nothing in your files changes yet. **Undo** takes the mark back.                               |
 | Accept all, Reject all | The same for every change of the file.                                                                         |
-| `+` on a line          | Leaves a note for an agent: a change to make, a question, or a nit.                                            |
+| `+` on a line          | Leaves a note for an agent: a change to make, a question, or a nit. The note says who gets it.                 |
 | N lines                | Shows the lines hidden above a change.                                                                         |
 | Display options        | Stacked or split, how changes are marked, word or character highlights, line backgrounds, wrapping.            |
-| Send review            | Sends the pending notes and the list of rejected changes to a coding agent, then reverts the rejected changes. |
+| Send review            | Sends each pending note to whom it is for, and the list of rejected changes, then reverts the rejected changes. |
 | Apply                  | Reverts the rejected changes without sending anything.                                                         |
 
 **Rejected changes are reverted only when you send or apply the review, and you are asked first.**
@@ -47,10 +47,27 @@ branch button lists the other repositories it knows.
 
 ## Notes for agents
 
-Sending needs the **Coding agents** plugin (`plugins/coding-agents`), which finds the terminals
-that run an agent and types into them. It is optional: without it notes are kept with the review
-and **Apply** reverts what was rejected. With it, Lume shows you the exact text before anything is
-typed into a terminal.
+Sending needs the **Coding agents** plugin (`plugins/coding-agents`), which knows the agent
+sessions that are open and can start new ones. It is optional: without it notes are kept with the
+review and **Apply** reverts what was rejected.
+
+With it, each note says who gets it. The button in the note's box lists:
+
+- the agent sessions that are open, those in this repository's folder first, whether they run in a
+  terminal or as a chat;
+- under **Ask someone new**, a new session for each profile and agent that can be started. Such a
+  note starts a fresh chat in the repository's folder, with the note as its first message.
+
+A note that names nobody goes to the one agent session in this repository; with none or several, to
+a new session with the profile chosen for **Git review** in the Coding agents settings; and
+otherwise to the first session there is. The rejected changes go there too.
+
+**Send review** sends each recipient its own notes in one message. Lume shows you the text before
+it is typed into a terminal or said in a chat; if you decline one, its notes stay pending and the
+rest are not asked about. A note whose session was closed meanwhile goes to the usual recipient.
+The arrow beside the button sends everything to one recipient instead.
+
+With an older Coding agents plugin, one that only knows terminals, notes go to terminals as before.
 
 ## What it may do
 

@@ -305,18 +305,45 @@
 
 /* ---------- thinking ---------- */
 .ca-think {
-  display: grid;
-  grid-template-columns: 16px auto;
-  column-gap: 6px;
+  display: inline-flex;
+  gap: 6px;
   align-items: center;
-  min-height: 30px;
-  padding: 0 10px;
+  min-height: 26px;
+  padding: 0;
   color: var(--lume-color-text-muted);
   font-size: 12.5px;
+  transition: color 120ms ease;
 }
 
-.ca-tt {
-  font-style: italic;
+.ca-think:hover,
+.ca-think[aria-expanded="true"] {
+  color: var(--lume-color-text);
+}
+
+.ca-think-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+/* The ring that says something is under way. */
+.ca-spinner {
+  display: inline-block;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  border: 2px solid color-mix(in srgb, var(--lume-color-text-muted) 28%, transparent);
+  border-top-color: var(--lume-color-accent);
+  border-radius: 50%;
+  animation: ca-spin 0.8s linear infinite;
+}
+
+@keyframes ca-wait {
+  50% {
+    opacity: 0.35;
+  }
 }
 
 .ca-chev {
@@ -332,14 +359,34 @@
   transform: none;
 }
 
-.ca-thinkbody {
-  margin: -4px 0 10px 31px;
-  padding-left: 10px;
+/* The thinking opens by growing to its own height, whatever that is. */
+.ca-thinkfold {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 200ms var(--ca-ease),
+    opacity 160ms ease;
+}
+
+.ca-thinkfold.on {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.ca-thinkclip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The rule hangs under the line's mark, and the words start where its label does. */
+.ca-text.ca-thinkbody {
+  margin: 2px 0 8px 6px;
+  padding: 1px 0 1px 12px;
   border-left: 2px solid var(--ca-line);
   color: var(--lume-color-text-muted);
   font-size: 12.5px;
-  font-style: italic;
-  white-space: pre-wrap;
+  line-height: 1.55;
 }
 
 /* ---------- tool cards: [chevron][name][target ……][result · time · copy] ---------- */
@@ -965,12 +1012,6 @@
   padding: 2px 18px 8px;
   color: var(--lume-color-text-muted);
   font-size: 12.5px;
-}
-
-.ca-star {
-  color: var(--ca-warn);
-  display: inline-block;
-  animation: ca-spin 2.4s linear infinite;
 }
 
 @keyframes ca-spin {
@@ -1926,12 +1967,16 @@
   .ca-selbub,
   .ca-toast,
   .ca-exp,
-  .ca-star,
   .ca-shim,
   .ca-caret {
     animation: none;
   }
+  .ca-spinner {
+    animation: ca-wait 1.6s ease-in-out infinite;
+  }
   .ca-chev,
+  .ca-think,
+  .ca-thinkfold,
   .ca-btn,
   .ca-opt,
   .ca-ibtn,

@@ -175,6 +175,18 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M9 3.236v15" />
     </>
   ),
+  brain: (
+    <>
+      <path d="M12 18V5" />
+      <path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4" />
+      <path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5" />
+      <path d="M17.997 5.125a4 4 0 0 1 2.526 5.77" />
+      <path d="M18 18a4 4 0 0 0 2-7.464" />
+      <path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517" />
+      <path d="M6 18a4 4 0 0 1-2-7.464" />
+      <path d="M6.003 5.125a4 4 0 0 0-2.526 5.77" />
+    </>
+  ),
   sparkles: (
     <>
       <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
@@ -187,6 +199,11 @@ const PATHS: Record<string, ReactNode> = {
 };
 
 export type IconName = keyof typeof PATHS;
+
+/** A ring with an arc going round it: something is under way. */
+export function Spinner({ size = 14, className }: { size?: number; className?: string }) {
+  return <span className={cx("ca-spinner", className)} style={{ width: size, height: size }} aria-hidden="true" />;
+}
 
 export function Icon({ name, size = 13, ...rest }: { name: string; size?: number } & SVGProps<SVGSVGElement>) {
   return (

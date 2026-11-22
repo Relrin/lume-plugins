@@ -484,7 +484,6 @@ export interface Choices {
 
 export interface Prefs {
   readonly diffLayout: "unified" | "split";
-  readonly showThinking: boolean;
 }
 
 /** A change to a conversation. A view applies them in the order they come. */

@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import type { Choices, Meta, SignInMethod } from "../../shared.ts";
-import { cx, Icon } from "../common.tsx";
+import { cx, Icon, Spinner } from "../common.tsx";
 import { Composer } from "./Composer.tsx";
 import { type Chat as ChatModel, type ChatActions, short, useChat } from "./store.ts";
 import { type BlockTools, Transcript } from "./Transcript.tsx";
@@ -118,9 +118,7 @@ function Busy({ since, used, onStop }: { since: number; used: number | undefined
   }, []);
   return (
     <div className="ca-busy" role="status">
-      <span className="ca-star" aria-hidden="true">
-        ✻
-      </span>
+      <Spinner />
       <span className="ca-shim">Working…</span>
       <span className="ca-muted">
         {Math.max(0, Math.round((now - since) / 1000))}s{used !== undefined ? ` · ${short(used)} tokens in context` : ""}
@@ -145,7 +143,6 @@ function Loaded({ chat, actions, copied, toast, draft, setDraft }: { chat: ChatM
       copy: actions.copy,
       open: actions.open,
       actions,
-      showThinking: chat.prefs.showThinking,
       quote: (text) => {
         const quoted = text
           .split("\n")
@@ -155,7 +152,7 @@ function Loaded({ chat, actions, copied, toast, draft, setDraft }: { chat: ChatM
         setFocusKey((key) => key + 1);
       },
     }),
-    [layout, copied, actions, chat.prefs.showThinking, draft, setDraft],
+    [layout, copied, actions, draft, setDraft],
   );
 
   const choosing = meta.phase === "choose" || (meta.phase === "stopped" && meta.problem !== undefined);
@@ -190,6 +187,7 @@ function Loaded({ chat, actions, copied, toast, draft, setDraft }: { chat: ChatM
       {meta.phase === "working" && meta.since !== undefined ? <Busy since={meta.since} used={meta.usage?.used} onStop={actions.cancel} /> : null}
       {meta.phase === "starting" ? (
         <div className="ca-busy" role="status">
+          <Spinner />
           <span className="ca-shim">Starting {meta.agent?.label ?? "the agent"}…</span>
         </div>
       ) : null}

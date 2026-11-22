@@ -14,11 +14,15 @@ import {
   type FileDiff,
   type FileEntry,
   type FileSides,
+  type Recipient,
+  type SendAnswer,
   type Shown,
 } from "../shared.ts";
+import { labelOf } from "../host/recipients.ts";
 import { FileHunks } from "./Diff.tsx";
 import { Icon } from "./icons.tsx";
 import { count, keyFor, progress, splitPath, stateOf } from "./model.ts";
+import { useRecipients } from "./recipients.tsx";
 import { StatusLetter } from "./StatusLetter.tsx";
 import { useReview } from "./store.tsx";
 
@@ -159,21 +163,39 @@ function DecideBar({ file, hunks }: { file: FileEntry; hunks: readonly string[] 
   );
 }
 
+/** How a review that was sent went, in a line. */
+function sentWords(sent: SendAnswer): string {
+  const parts = sent.sent.map((one) =>
+    one.notes === 0
+      ? `the rejected changes to ${one.label}`
+      : `${count(one.notes, "note")} to ${one.label}`,
+  );
+  let line = parts.length === 0 ? "Sent" : `Sent ${parts.join(", ")}`;
+  if (sent.reverted > 0) line += ` · reverted ${count(sent.reverted, "rejected change")}`;
+  const kept = sent.unsent.reduce((sum, one) => sum + one.notes, 0);
+  if (sent.unsent.length > 0) {
+    const [first] = sent.unsent;
+    line += ` · ${kept > 0 ? count(kept, "note") : "the rest"} not sent (${first?.why ?? "not sent"})`;
+  }
+  if (sent.moved > 0) {
+    line += ` · ${count(sent.moved, "note")} went to the usual recipient, as ${
+      sent.moved === 1 ? "its own session is" : "their own sessions are"
+    } closed`;
+  }
+  return line;
+}
+
 function Footer() {
   const { snapshot, run, busy } = useReview();
+  const { reach, options, usual } = useRecipients();
   const [open, setOpen] = useState(false);
   const made = progress(snapshot);
   const sending = made.pending + made.rejected;
-  const agents = snapshot.agents;
-  const first = agents[0];
-  const send = (pane: string, program: string) =>
-    run(CALLS.send, { pane } satisfies Args["send"], (answer) => {
-      const sent = answer as { notes: number; reverted: number };
-      const parts = [];
-      if (sent.notes > 0) parts.push(`${count(sent.notes, "note")} to ${program}`);
-      if (sent.reverted > 0) parts.push(`reverted ${count(sent.reverted, "rejected change")}`);
-      return parts.length === 0 ? "Sent" : `Sent ${parts.join(", ")}`;
-    });
+  const anyone = snapshot.canSend && options.length > 0;
+  const send = (to?: Recipient) =>
+    run(CALLS.send, (to === undefined ? {} : { to }) satisfies Args["send"], (answer) =>
+      sentWords(answer as SendAnswer),
+    );
   const apply = () =>
     run(CALLS.apply, null, (answer) => {
       const reverted = (answer as { reverted: number }).reverted;
@@ -188,14 +210,14 @@ function Footer() {
       </span>
       <span className="rv-space" />
       <span className="rv-hint">Hover a line, press + to leave a note</span>
-      {(!snapshot.canSend || first === undefined) && (
+      {!anyone && (
         <button
           type="button"
           className={made.rejected > 0 ? "rv-btn rv-pri" : "rv-btn"}
           data-off={made.rejected === 0 || busy}
           title={
             snapshot.canSend
-              ? "No agent is running in a terminal. Revert the rejected changes in the working tree"
+              ? "No agent session is open. Revert the rejected changes in the working tree"
               : "Revert the rejected changes in the working tree"
           }
           onClick={apply}
@@ -203,14 +225,18 @@ function Footer() {
           Apply{made.rejected > 0 && <span className="rv-cnt">{made.rejected}</span>}
         </button>
       )}
-      {snapshot.canSend && first !== undefined && (
+      {anyone && (
         <span className="rv-split">
           <button
             type="button"
             className="rv-btn rv-pri"
             data-off={sending === 0 || busy}
-            title={`Send notes and rejected changes to ${first.program}`}
-            onClick={() => send(first.pane, first.program)}
+            title={
+              usual === null
+                ? "Send each note to whom it is for"
+                : `Send each note to whom it is for; the rest and the rejected changes go to ${labelOf(usual, reach)}`
+            }
+            onClick={() => send()}
           >
             <Icon name="send" size={12} /> Send review
             {sending > 0 && <span className="rv-cnt">{sending}</span>}
@@ -239,10 +265,10 @@ function Footer() {
             <Menu
               label="Who gets the review"
               items={[
-                ...agents.map((agent) => ({
-                  id: agent.pane,
-                  label: `Send to ${agent.program}`,
-                  hint: agent.title === agent.program ? undefined : agent.title.slice(0, 24),
+                ...options.map((option) => ({
+                  id: option.key,
+                  label: `Send all to ${option.fresh ? `a new ${option.name} reviewer` : option.label}`,
+                  hint: option.fresh ? undefined : option.sub.split(" · ").pop(),
                   disabled: sending === 0,
                 })),
                 { separator: true as const },
@@ -259,8 +285,8 @@ function Footer() {
                   apply();
                   return;
                 }
-                const agent = agents.find((one) => one.pane === id);
-                if (agent) send(agent.pane, agent.program);
+                const option = options.find((one) => one.key === id);
+                if (option) send(option.to);
               }}
             />
           </Popover>

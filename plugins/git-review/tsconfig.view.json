@@ -16,6 +16,7 @@
   "include": [
     "src/view",
     "src/host/patch.ts",
+    "src/host/recipients.ts",
     "src/shared.ts"
   ]
 }

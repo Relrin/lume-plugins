@@ -34,9 +34,12 @@ import {
   type NewNote,
   type Note,
   type NoteKind,
+  type Recipient,
 } from "../shared.ts";
+import { keyOf, labelOf } from "../host/recipients.ts";
 import { Icon } from "./icons.tsx";
 import { count } from "./model.ts";
+import { RecipientButton, RecipientList, stillThere, useRecipients } from "./recipients.tsx";
 import { useReview } from "./store.tsx";
 
 /** How many more lines a press on a hunk's hidden lines shows. */
@@ -97,6 +100,19 @@ const FRAME: CSSProperties = {
 /** Whether the user was told, this run, that notes have nowhere to be sent. */
 let toldUnsent = false;
 
+/** Who the last note was for, which the next one in this review is for too. */
+let lastTo: Recipient | null = null;
+
+/** What the composer gives of a note: who it is for, and whether it is sent at once. */
+interface Addressed {
+  /** None is whoever a review goes to when it is sent. */
+  readonly to: Recipient | undefined;
+  /** A new session is started with this note alone. */
+  readonly start: boolean;
+  /** Who that is, in a few words. */
+  readonly label: string;
+}
+
 /** A line the user is writing a note on. */
 interface Composing {
   readonly hunk: string;
@@ -122,18 +138,35 @@ function Composer({
   onAdd,
   onCancel,
 }: {
-  onAdd: (kind: NoteKind, text: string) => void;
+  onAdd: (kind: NoteKind, text: string, how: Addressed) => void;
   onCancel: () => void;
 }) {
+  const { snapshot } = useReview();
+  const { reach, options, usual, optionOf } = useRecipients();
   const [kind, setKind] = useState<NoteKind>("change");
   const [text, setText] = useState("");
+  // None is whoever a review goes to; the user's own choice is kept as they made it.
+  const [picked, setPicked] = useState<Recipient | null>(() =>
+    lastTo !== null && stillThere(lastTo, reach) ? lastTo : null,
+  );
+  const [choosing, setChoosing] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const timer = setTimeout(() => field.current?.focus(), 30);
     return () => clearTimeout(timer);
   }, []);
+  const chosen = picked !== null && stillThere(picked, reach) ? picked : null;
+  const to = chosen ?? usual ?? options[0]?.to ?? null;
+  const option = optionOf(to);
+  const fresh = to?.kind === "new";
   const add = () => {
-    if (text.trim() !== "") onAdd(kind, text);
+    if (text.trim() === "") return;
+    onAdd(kind, text, {
+      // A note for the usual recipient names nobody, so it follows who that is.
+      to: chosen ?? (usual === null ? (to ?? undefined) : undefined),
+      start: fresh,
+      label: to === null ? "" : labelOf(to, reach),
+    });
   };
   return (
     <div className="rv-note rv-compose">
@@ -156,7 +189,32 @@ function Composer({
             </button>
           ))}
         </span>
+        <span className="rv-space" />
+        {snapshot.canSend && options.length > 0 && (
+          <RecipientButton
+            option={option}
+            open={choosing}
+            onToggle={() => setChoosing(!choosing)}
+          />
+        )}
       </div>
+      {choosing && (
+        <RecipientList
+          options={options}
+          chosen={to === null ? null : keyOf(to)}
+          onClose={() => {
+            setChoosing(false);
+            field.current?.focus();
+          }}
+          onPick={(one) => {
+            // Someone new is asked once: the note after it goes to the usual recipient again.
+            lastTo = one.to.kind === "new" ? null : one.to;
+            setPicked(one.to);
+            setChoosing(false);
+            field.current?.focus();
+          }}
+        />
+      )}
       <textarea
         ref={field}
         className="rv-ta"
@@ -171,7 +229,8 @@ function Composer({
             add();
           } else if (event.key === "Escape") {
             event.preventDefault();
-            onCancel();
+            if (choosing) setChoosing(false);
+            else onCancel();
           }
         }}
       />
@@ -182,7 +241,7 @@ function Composer({
           Cancel
         </button>
         <button type="button" className="rv-btn rv-pri" data-off={text.trim() === ""} onClick={add}>
-          Add note
+          {fresh && snapshot.canSend ? "Add and start review" : "Add note"}
         </button>
       </div>
     </div>
@@ -191,13 +250,29 @@ function Composer({
 
 function NoteCard({ note }: { note: Note }) {
   const { snapshot, run } = useReview();
-  const agent = snapshot.agents[0];
+  const { reach, options, toOf, optionOf } = useRecipients();
+  const [choosing, setChoosing] = useState(false);
+  const to = toOf(note.to);
+  const option = optionOf(to);
+  const label = to === null ? "" : labelOf(to, reach);
+  const remove = () => run(CALLS.note, { op: "delete", id: note.id } satisfies Args["note"]);
   return (
     <div className="rv-note" data-resolved={note.resolved}>
       <div className="rv-note-head">
         <span className="rv-av">Y</span>
         <span className="rv-who">You</span>
         {note.sent && note.sentTo !== undefined && <span className="rv-to">to {note.sentTo}</span>}
+        {!note.sent && snapshot.canSend && options.length > 0 && (
+          <>
+            <span className="rv-to rv-to-word">to</span>
+            <RecipientButton
+              small
+              option={option}
+              open={choosing}
+              onToggle={() => setChoosing(!choosing)}
+            />
+          </>
+        )}
         <span className="rv-space" />
         {note.kind !== "change" && (
           <span className="rv-pill" data-kind={note.kind}>
@@ -209,11 +284,7 @@ function NoteCard({ note }: { note: Note }) {
             <span className="rv-pill" data-kind="sent">
               Sent
             </span>
-            <button
-              type="button"
-              className="rv-link"
-              onClick={() => run(CALLS.note, { op: "delete", id: note.id } satisfies Args["note"])}
-            >
+            <button type="button" className="rv-link" onClick={remove}>
               Resolve
             </button>
           </>
@@ -222,32 +293,39 @@ function NoteCard({ note }: { note: Note }) {
             <span className="rv-pill" data-kind="pending">
               Pending
             </span>
-            {agent !== undefined && (
+            {snapshot.canSend && to !== null && (
               <button
                 type="button"
                 className="rv-link"
-                title={`Send this note alone to ${agent.program}`}
+                title={`Send this note alone to ${label}`}
                 onClick={() =>
                   run(
                     CALLS.askToFix,
-                    { pane: agent.pane, id: note.id } satisfies Args["askToFix"],
-                    `Asked ${agent.program} to look at it`,
+                    { id: note.id } satisfies Args["askToFix"],
+                    `Sent the note to ${label}`,
                   )
                 }
               >
-                <Icon name="send" size={12} /> Ask {agent.program} to fix
+                <Icon name="send" size={12} /> Send now
               </button>
             )}
-            <button
-              type="button"
-              className="rv-link"
-              onClick={() => run(CALLS.note, { op: "delete", id: note.id } satisfies Args["note"])}
-            >
+            <button type="button" className="rv-link" onClick={remove}>
               Delete
             </button>
           </>
         )}
       </div>
+      {choosing && !note.sent && (
+        <RecipientList
+          options={options}
+          chosen={to === null ? null : keyOf(to)}
+          onClose={() => setChoosing(false)}
+          onPick={(one) => {
+            setChoosing(false);
+            run(CALLS.note, { op: "to", id: note.id, to: one.to } satisfies Args["note"]);
+          }}
+        />
+      )}
       <div className="rv-note-text">{note.text}</div>
     </div>
   );
@@ -463,7 +541,7 @@ export function FileHunks({ diff, entry, sides }: FileHunksProps) {
                     })
             }
             onCancel={() => setComposing(null)}
-            onAdd={(kind, text, quote) => {
+            onAdd={(kind, text, quote, how) => {
               if (entry === null || composing === null) return;
               const first = Math.min(composing.line, composing.endLine ?? composing.line);
               const last = Math.max(composing.line, composing.endLine ?? composing.line);
@@ -476,9 +554,20 @@ export function FileHunks({ diff, entry, sides }: FileHunksProps) {
                 kind,
                 text,
                 quote,
+                ...(how.to === undefined ? {} : { to: how.to }),
               };
               setComposing(null);
-              call(CALLS.note, { op: "add", note } satisfies Args["note"]).catch(() => undefined);
+              call<{ id: string }>(CALLS.note, { op: "add", note } satisfies Args["note"])
+                .then((added) => {
+                  // Someone new was asked: the session is started with this note alone.
+                  if (!how.start || !snapshot.canSend) return;
+                  run(
+                    CALLS.askToFix,
+                    { id: added.id } satisfies Args["askToFix"],
+                    `Started ${how.label} with the note`,
+                  );
+                })
+                .catch(() => undefined);
               if (!snapshot.canSend && !toldUnsent) {
                 toldUnsent = true;
                 say(
@@ -523,7 +612,7 @@ function Hunk({
   composing: Composing | null;
   onCompose: ((side: Note["side"], line: number, endLine: number) => void) | null;
   onCancel: () => void;
-  onAdd: (kind: NoteKind, text: string, quote: string) => void;
+  onAdd: (kind: NoteKind, text: string, quote: string, how: Addressed) => void;
 }) {
   const { snapshot } = useReview();
   const shaped = useMemo(
@@ -589,7 +678,7 @@ function Hunk({
           {held.composing !== null && (
             <Composer
               onCancel={() => latest.current.onCancel()}
-              onAdd={(kind, text) => {
+              onAdd={(kind, text, how) => {
                 const composing = held.composing;
                 if (composing === null) return;
                 const first = Math.min(composing.line, composing.endLine ?? composing.line);
@@ -599,7 +688,7 @@ function Hunk({
                   const found = latest.current.shaped.text.get(`${composing.side}:${line}`);
                   if (found !== undefined) quote.push(found);
                 }
-                latest.current.onAdd(kind, text, quote.join("\n"));
+                latest.current.onAdd(kind, text, quote.join("\n"), how);
               }}
             />
           )}

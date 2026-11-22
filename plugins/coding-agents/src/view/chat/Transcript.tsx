@@ -7,14 +7,13 @@
 import { memo, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Attachment, Block, PermOption, ToolKind, ToolPart } from "../../shared.ts";
-import { cx, Icon } from "../common.tsx";
+import { cx, Icon, Spinner } from "../common.tsx";
 import { asPatch, Change, Code, countChange } from "./code.tsx";
 import { Markdown, type MarkdownTools, plainText } from "./Markdown.tsx";
 import { type ChatActions, took } from "./store.ts";
 
 export interface BlockTools extends MarkdownTools {
   readonly actions: ChatActions;
-  readonly showThinking: boolean;
   setLayout(layout: "unified" | "split"): void;
   quote(text: string): void;
 }
@@ -298,19 +297,42 @@ const PermCard = memo(function PermCard({ block, tools }: { block: Extract<Block
   );
 });
 
+/**
+ * What the agent thought before it answered. It is folded to one line, which starts
+ * where the answer's text does, and opens when the line is pressed.
+ */
 const Think = memo(function Think({ block, tools }: { block: Extract<Block, { t: "think" }>; tools: BlockTools }) {
-  const [open, setOpen] = useState(tools.showThinking);
+  const [open, setOpen] = useState(false);
+  // What was opened once stays drawn, so it folds away smoothly; until then it is not drawn at all.
+  const [drawn, setDrawn] = useState(false);
   const label = block.streaming ? "Thinking…" : block.ms !== undefined && block.ms >= 1000 ? `Thought for ${Math.round(block.ms / 1000)}s` : "Thought";
   return (
-    <>
-      <button type="button" className="ca-think" onClick={() => setOpen(!open)} aria-expanded={open}>
+    <div className="ca-reason">
+      <button
+        type="button"
+        className="ca-think"
+        onClick={() => {
+          setDrawn(true);
+          setOpen(!open);
+        }}
+        aria-expanded={open}
+      >
+        <span className="ca-think-mark">{block.streaming ? <Spinner size={12} /> : <Icon name="brain" size={13} />}</span>
+        <span className={cx("ca-tt", block.streaming && "ca-shim")}>{label}</span>
         <span className={cx("ca-chev", open && "on")}>
           <Icon name="chevron" size={11} strokeWidth={2.2} />
         </span>
-        <span className={cx("ca-tt", block.streaming && "ca-shim")}>{label}</span>
       </button>
-      {open ? <div className="ca-thinkbody">{block.text}</div> : null}
-    </>
+      <div className={cx("ca-thinkfold", open && "on")} aria-hidden={!open}>
+        <div className="ca-thinkclip">
+          {drawn ? (
+            <div className="ca-thinkbody ca-text prose-ui">
+              <Markdown text={block.text} tools={tools} streaming={block.streaming === true} />
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
   );
 });
 

@@ -103,7 +103,6 @@ async function prefs(): Promise<Prefs> {
   const settings = record(await lume.settings.get().catch(() => null));
   return {
     diffLayout: settings["diff-layout"] === "split" ? "split" : "unified",
-    showThinking: settings["show-thinking"] === true,
   };
 }
 

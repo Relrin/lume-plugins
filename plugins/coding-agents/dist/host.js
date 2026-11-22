@@ -4014,11 +4014,7 @@
 		};
 	}
 	async function prefs() {
-		const settings = record(await lume.settings.get().catch(() => null));
-		return {
-			diffLayout: settings["diff-layout"] === "split" ? "split" : "unified",
-			showThinking: settings["show-thinking"] === true
-		};
+		return { diffLayout: record(await lume.settings.get().catch(() => null))["diff-layout"] === "split" ? "split" : "unified" };
 	}
 	async function fallbackView() {
 		return await lume.settings.get("default-view").catch(() => null) === "terminal" ? "terminal" : "ui";

@@ -29,9 +29,9 @@
 		note: "note",
 		/** Reverts the rejected hunks in the working tree, after the user agreed. */
 		apply: "apply",
-		/** Sends the pending notes to an agent, then reverts the rejected hunks. */
+		/** Sends each pending note to whom it is for, then reverts the rejected hunks. */
 		send: "send",
-		/** Asks an agent to fix what one note says. */
+		/** Sends one note alone to whom it is for, or to someone named. */
 		askToFix: "ask-to-fix",
 		commit: "commit",
 		undoCommit: "undo-commit",
@@ -801,6 +801,250 @@
 		}
 		return found;
 	}
+	// src/host/recipients.ts
+	var NOBODY = {
+		sessions: [],
+		starts: [],
+		jobs: {}
+	};
+	function text(value) {
+		return typeof value === "string" && value !== "" ? value : void 0;
+	}
+	/**
+	* The sessions an agents plugin that only knows terminals tells of: each a pane, the
+	* program in it, and its title.
+	*/
+	function fromList(found) {
+		if (!Array.isArray(found)) return NOBODY;
+		const sessions = [];
+		for (const one of found) {
+			const pane = text(one?.["pane"]);
+			if (pane === void 0) continue;
+			const program = text(one["program"]) ?? "agent";
+			const cwd = text(one["cwd"]);
+			sessions.push({
+				id: pane,
+				pane,
+				kind: "terminal",
+				label: program,
+				title: text(one["title"]) ?? program,
+				...cwd === void 0 ? {} : { cwd }
+			});
+		}
+		return {
+			sessions,
+			starts: [],
+			jobs: {}
+		};
+	}
+	/** What an agents plugin that knows chats and profiles tells of, taken with care. */
+	function fromTargets(found) {
+		const told = found ?? {};
+		const sessions = [];
+		for (const one of Array.isArray(told["sessions"]) ? told["sessions"] : []) {
+			if (text(one?.pane) === void 0) continue;
+			sessions.push({
+				id: text(one.id) ?? one.pane,
+				pane: one.pane,
+				kind: one.kind === "chat" ? "chat" : "terminal",
+				...text(one.agent) === void 0 ? {} : { agent: one.agent },
+				label: text(one.label) ?? "agent",
+				title: text(one.title) ?? text(one.label) ?? "agent",
+				...text(one.cwd) === void 0 ? {} : { cwd: one.cwd },
+				...one.busy === true ? { busy: true } : {}
+			});
+		}
+		const starts = [];
+		for (const one of Array.isArray(told["starts"]) ? told["starts"] : []) {
+			const agent = text(one?.agent);
+			if (agent === void 0) continue;
+			starts.push({
+				...text(one.profile) === void 0 ? {} : { profile: one.profile },
+				agent,
+				label: text(one.label) ?? agent
+			});
+		}
+		const review = told["jobs"]?.review;
+		const profile = text(review?.profile);
+		return {
+			sessions,
+			starts,
+			jobs: profile === void 0 ? {} : { review: {
+				profile,
+				label: text(review?.label) ?? profile
+			} }
+		};
+	}
+	/** A recipient as a view gave it, or none if it is not one. */
+	function recipientOf(value) {
+		const given = value ?? {};
+		if (given["kind"] === "session") {
+			const pane = text(given["pane"]);
+			return pane === void 0 ? void 0 : {
+				kind: "session",
+				pane
+			};
+		}
+		if (given["kind"] !== "new") return void 0;
+		const profile = text(given["profile"]);
+		const agent = text(given["agent"]);
+		return {
+			kind: "new",
+			...profile === void 0 ? {} : { profile },
+			...agent === void 0 ? {} : { agent }
+		};
+	}
+	/** A folder as it is compared: a drive's letter and a Windows path's case do not count. */
+	function folded(path) {
+		const tidy = tidyPath(path);
+		return /^[a-z]:\//i.test(tidy) || tidy.startsWith("//") ? tidy.toLowerCase() : tidy;
+	}
+	/** Whether a session's folder is the repository's top folder or inside it. */
+	function inFolder(cwd, root) {
+		if (cwd === void 0 || root === null) return false;
+		const inner = folded(cwd);
+		const outer = folded(root);
+		return inner === outer || inner.startsWith(outer.endsWith("/") ? outer : `${outer}/`);
+	}
+	/** What tells one recipient from another. */
+	function keyOf$1(to) {
+		return to.kind === "session" ? `s:${to.pane}` : `n:${to.profile ?? ""}:${to.agent ?? ""}`;
+	}
+	/** The start a new session's recipient names, where there is such a one. */
+	function startOf(to, reach) {
+		if (to.kind !== "new") return void 0;
+		if (to.profile !== void 0) return reach.starts.find((one) => one.profile === to.profile);
+		return reach.starts.find((one) => one.profile === void 0 && one.agent === to.agent);
+	}
+	/** Whether a recipient can be sent to now: a session must still be open. */
+	function reachable(to, reach) {
+		if (to.kind === "session") return reach.sessions.some((one) => one.pane === to.pane);
+		return true;
+	}
+	/**
+	* Who a note that names nobody goes to: the session in this repository if there is
+	* exactly one; or a new session with the profile reviews are done with, if one is
+	* chosen; or the first session there is.
+	*/
+	function defaultRecipient(root, reach) {
+		const here = reach.sessions.filter((one) => inFolder(one.cwd, root));
+		const [only] = here;
+		if (here.length === 1 && only) return {
+			kind: "session",
+			pane: only.pane
+		};
+		if (reach.jobs.review) return {
+			kind: "new",
+			profile: reach.jobs.review.profile
+		};
+		const [first] = reach.sessions;
+		return first ? {
+			kind: "session",
+			pane: first.pane
+		} : null;
+	}
+	var TITLE_MAX = 32;
+	/** A recipient in a few words, as in "to Claude · fix the tax rounding". */
+	function labelOf(to, reach) {
+		if (to.kind === "session") {
+			const session = reach.sessions.find((one) => one.pane === to.pane);
+			if (!session) return "a session that is closed";
+			const title = session.title.trim();
+			if (title === "" || title.toLowerCase() === session.label.toLowerCase()) return session.label;
+			return `${session.label} · ${title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX)}…` : title}`;
+		}
+		const name = startOf(to, reach)?.label ?? (to.profile !== void 0 && to.profile === reach.jobs.review?.profile ? reach.jobs.review.label : to.profile ?? to.agent);
+		return name === void 0 ? "a new reviewer" : `a new ${name} reviewer`;
+	}
+	/**
+	* Parts the notes by whom they are for, sessions that are open first and new ones
+	* after. A note for a session that is gone, or for nobody, goes to `fallback`; with
+	* `everyone`, all of them go there. The rejected changes go with the fallback's notes,
+	* or alone to it when it has none.
+	*/
+	function groupNotes(notes, reach, fallback, rejected, everyone) {
+		const usual = everyone ?? fallback;
+		const held = /* @__PURE__ */ new Map();
+		const left = [];
+		let moved = 0;
+		for (const note of notes) {
+			let to = everyone ?? note.to ?? usual;
+			if (to !== null && !reachable(to, reach)) {
+				to = usual !== null && reachable(usual, reach) ? usual : null;
+				if (to !== null) moved += 1;
+			}
+			if (to === null) {
+				left.push(note);
+				continue;
+			}
+			const key = keyOf$1(to);
+			const group = held.get(key) ?? {
+				to,
+				notes: []
+			};
+			group.notes.push(note);
+			held.set(key, group);
+		}
+		let carrier = null;
+		if (rejected) {
+			if (usual !== null && reachable(usual, reach)) {
+				carrier = keyOf$1(usual);
+				if (!held.has(carrier)) held.set(carrier, {
+					to: usual,
+					notes: []
+				});
+			} else carrier = [...held.keys()][0] ?? null;
+		}
+		return {
+			groups: [...held.entries()].map(([key, group]) => ({
+				to: group.to,
+				label: labelOf(group.to, reach),
+				notes: group.notes,
+				rejected: key === carrier
+			})).sort((a, b) => Number(a.to.kind === "new") - Number(b.to.kind === "new")),
+			moved,
+			left
+		};
+	}
+	/**
+	* Sends to each recipient in turn. One that fails does not stop the others; after the
+	* user said no to one, the rest are not asked about.
+	*/
+	async function deliverAll(groups, deliver, isDecline) {
+		const went = [];
+		let declined = false;
+		for (const group of groups) {
+			if (declined) {
+				went.push({
+					group,
+					went: "skipped",
+					why: "not asked after you declined"
+				});
+				continue;
+			}
+			try {
+				await deliver(group);
+				went.push({
+					group,
+					went: "sent"
+				});
+			} catch (error) {
+				if (isDecline(error)) {
+					declined = true;
+					went.push({
+						group,
+						went: "declined",
+						why: "declined"
+					});
+				} else went.push({
+					group,
+					went: "failed",
+					why: error instanceof Error ? error.message : String(error)
+				});
+			}
+		}
+		return went;
+	}
 	// src/host/review.ts
 	var KIND = {
 		change: "Change requested",
@@ -895,7 +1139,7 @@
 	};
 	var display = DISPLAY_DEFAULT;
 	var shown = { kind: "none" };
-	var agents = [];
+	var reach = NOBODY;
 	var canSend = false;
 	var revision = 0;
 	var treeRevision = 0;
@@ -945,7 +1189,9 @@
 			marks: review.marks,
 			hunks,
 			notes: review.notes,
-			agents,
+			sessions: reach.sessions,
+			starts: reach.starts,
+			jobs: reach.jobs,
 			canSend,
 			display,
 			shown
@@ -1207,24 +1453,41 @@
 	}
 	async function findAgents() {
 		try {
-			const found = await lume.services.call(AGENTS_PLUGIN, "list");
-			agents = Array.isArray(found) ? found : [];
+			reach = fromTargets(await lume.services.call(AGENTS_PLUGIN, "targets"));
+			canSend = true;
+			return;
+		} catch (error) {
+			if (!(error instanceof lume.LumeError) || error.code !== "not_found") {
+				reach = NOBODY;
+				canSend = false;
+				return;
+			}
+		}
+		try {
+			reach = fromList(await lume.services.call(AGENTS_PLUGIN, "list"));
 			canSend = true;
 		} catch {
-			agents = [];
+			reach = NOBODY;
 			canSend = false;
 		}
 	}
 	/** How long the user may take over a send before it is given up on. */
 	var SEND_WAIT_MS = 9e5;
 	/**
-	* Has the agents plugin type `text` into an agent's pane. The user is shown the text
-	* first and may take their time, so the send is started and then asked after until it
-	* went or was turned down.
+	* Has the agents plugin say `text` to an agent: typed into the session that is named,
+	* or as the first message of a new one in this repository's folder. The user may be
+	* shown the text first and take their time, so the send is started and then asked
+	* after until it went or was turned down.
 	*/
-	async function sendToAgent(pane, text) {
-		const started = await lume.services.call(AGENTS_PLUGIN, "send", {
-			pane,
+	async function sendToAgent(to, text) {
+		const started = to.kind === "session" ? await lume.services.call(AGENTS_PLUGIN, "send", {
+			pane: to.pane,
+			text
+		}) : await lume.services.call(AGENTS_PLUGIN, "start", {
+			...to.profile === void 0 ? {} : { profile: to.profile },
+			...to.agent === void 0 ? {} : { agent: to.agent },
+			...to.profile === void 0 && to.agent === void 0 ? { job: "review" } : {},
+			cwd: need(),
 			text
 		});
 		const until = Date.now() + SEND_WAIT_MS;
@@ -1407,14 +1670,31 @@
 			if (args.op === "add") {
 				const text = args.note.text.trim();
 				if (text === "") fail("invalid", "A note says something.");
+				const { to: _to, ...given } = args.note;
+				const to = recipientOf(args.note.to);
+				const id = `n${Date.now().toString(36)}${nextNote++}`;
 				review.notes.push({
-					...args.note,
+					...given,
 					text: text.slice(0, 4e3),
 					quote: args.note.quote.slice(0, 2e3),
-					id: `n${Date.now().toString(36)}${nextNote++}`,
+					id,
+					...to === void 0 ? {} : { to },
 					sent: false,
 					resolved: false,
 					time: now()
+				});
+				saveReview();
+				publish();
+				return { id };
+			} else if (args.op === "to") {
+				const to = recipientOf(args.to);
+				review.notes = review.notes.map((note) => {
+					if (note.id !== args.id || note.sent) return note;
+					const { to: _was, ...rest } = note;
+					return to === void 0 ? rest : {
+						...rest,
+						to
+					};
 				});
 			} else if (args.op === "delete") review.notes = review.notes.filter((note) => note.id !== args.id);
 			else review.notes = review.notes.map((note) => {
@@ -1439,26 +1719,41 @@
 		},
 		[CALLS.send]: async (args) => {
 			await findAgents();
-			const agent = agents.find((one) => one.pane === args.pane);
-			if (!agent) fail(FAILURES.noAgent, "That agent is not running any more.");
 			const pending = review.notes.filter((note) => !note.sent && !note.resolved);
 			const reverts = await rejected();
 			if (pending.length === 0 && reverts.length === 0) fail("invalid", "There is nothing to send: no pending notes and no rejected changes.");
-			const text = reviewText(tree?.repository ?? null, pending, reverts.map((one) => ({
+			const grouped = groupNotes(pending, reach, defaultRecipient(root, reach), reverts.length > 0, recipientOf(args?.to));
+			if (grouped.groups.length === 0) fail(FAILURES.noAgent, "There is nobody to send the review to: no agent session is open, and no profile is chosen for reviews.");
+			const hunks = reverts.map((one) => ({
 				path: one.read.entry.path,
 				hunks: one.read.split.hunks.filter((hunk) => one.keys.includes(hunk.key))
-			})));
-			await sendToAgent(agent.pane, text);
-			const sent = new Set(pending.map((note) => note.id));
-			review.notes = review.notes.map((note) => sent.has(note.id) ? {
-				...note,
-				sent: true,
-				sentTo: agent.program
-			} : note);
-			saveReview();
-			publish();
+			}));
+			const went = await deliverAll(grouped.groups, (group) => sendToAgent(group.to, reviewText(tree?.repository ?? null, group.notes, group.rejected ? hunks : [])), (error) => error instanceof lume.LumeError && error.code === FAILURES.declined);
+			const sentTo = /* @__PURE__ */ new Map();
+			for (const one of went) {
+				if (one.went !== "sent") continue;
+				for (const note of one.group.notes) sentTo.set(note.id, one.group.label);
+			}
+			if (sentTo.size > 0) {
+				review.notes = review.notes.map((note) => {
+					const label = sentTo.get(note.id);
+					return label === void 0 ? note : {
+						...note,
+						sent: true,
+						sentTo: label
+					};
+				});
+				saveReview();
+				publish();
+			}
+			const delivered = went.filter((one) => one.went === "sent");
+			if (delivered.length === 0) {
+				const first = went.find((one) => one.went !== "skipped");
+				if (first?.went === "declined") fail(FAILURES.declined, "Nothing was sent.");
+				fail(FAILURES.failed, first?.why ?? "The review could not be sent.");
+			}
 			let reverted = 0;
-			if (reverts.length > 0) {
+			if (delivered.some((one) => one.group.rejected)) {
 				try {
 					reverted = await applyReview();
 				} catch (error) {
@@ -1467,25 +1762,43 @@
 				await changed();
 			}
 			return {
-				notes: pending.length,
-				reverted
+				notes: sentTo.size,
+				reverted,
+				sent: delivered.map((one) => ({
+					label: one.group.label,
+					notes: one.group.notes.length
+				})),
+				unsent: [...went.filter((one) => one.went !== "sent").map((one) => ({
+					label: one.group.label,
+					notes: one.group.notes.length,
+					why: one.why ?? "not sent"
+				})), ...grouped.left.length > 0 ? [{
+					label: "nobody",
+					notes: grouped.left.length,
+					why: "nobody to send to"
+				}] : []],
+				moved: grouped.moved
 			};
 		},
 		[CALLS.askToFix]: async (args) => {
 			await findAgents();
-			const agent = agents.find((one) => one.pane === args.pane);
-			if (!agent) fail(FAILURES.noAgent, "That agent is not running any more.");
 			const note = review.notes.find((one) => one.id === args.id);
 			if (!note) fail("not_found", "That note is gone.");
-			await sendToAgent(agent.pane, noteText(tree?.repository ?? null, note));
+			const usual = defaultRecipient(root, reach);
+			let to = recipientOf(args.to) ?? note.to ?? usual;
+			if (to !== null && !reachable(to, reach)) to = usual;
+			if (to === null || !reachable(to, reach)) fail(FAILURES.noAgent, "There is nobody to send the note to: no agent session is open.");
+			const label = labelOf(to, reach);
+			await sendToAgent(to, noteText(tree?.repository ?? null, note));
 			review.notes = review.notes.map((one) => one.id === note.id ? {
 				...one,
+				to,
 				sent: true,
-				sentTo: agent.program
+				sentTo: label
 			} : one);
 			saveReview();
 			publish();
-			return null;
+			return { label };
 		},
 		[CALLS.commit]: async (args) => {
 			const where = need();
@@ -1686,9 +1999,9 @@
 	function tick() {
 		ticks += 1;
 		if (ticks % AGENTS_EVERY === 0) {
-			const before = JSON.stringify([canSend, agents]);
+			const before = JSON.stringify([canSend, reach]);
 			findAgents().then(() => {
-				if (JSON.stringify([canSend, agents]) !== before) publish();
+				if (JSON.stringify([canSend, reach]) !== before) publish();
 			});
 		}
 		refresh();
