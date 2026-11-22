@@ -3,6 +3,6 @@
   "source": "https://github.com/Relrin/lume/releases/download/{release}/{file}",
   "files": {
     "lume-plugin-api-1.0.0.tgz": "a21204bf4c1f265c0b42444f8b9824f1d38da2f955bec1ddf0c3a6d342fb7aed",
-    "lume-plugin-kit-1.0.0.tgz": "47963634d5503aeac15ed949a850d4a24a9e337bf7bbddff5c3b218dee2eac99"
+    "lume-plugin-kit-1.0.0.tgz": "d1aa177c6f938ae3953ac8e56645ff84911e58993cc1898fd0a97afbd73bc7df"
   }
 }

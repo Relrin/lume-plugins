@@ -329,7 +329,7 @@ packages:
     version: 1.0.0
 
   '@lume/plugin-kit@file:vendor/lume-plugin-kit-1.0.0.tgz':
-    resolution: {integrity: sha512-nxLOoGI4+tUWIoAPPXRGNRigGOIRcYyRT0ZSyv8v1QFIN05mEA3DofkzuhwwZvh/yLSMTW9lahBwLsEhetHR4g==, tarball: file:vendor/lume-plugin-kit-1.0.0.tgz}
+    resolution: {integrity: sha512-tfIgNjsr7cE6yu4SXQSq7ZAvlvDYsKqEdvtrquJFQgWyYN6pUvcmXpTvdj4A9PABrbWxnEg4HjYhLzudY+4Klg==, tarball: file:vendor/lume-plugin-kit-1.0.0.tgz}
     version: 1.0.0
     peerDependencies:
       react: 19.3.1
