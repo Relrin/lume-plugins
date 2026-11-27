@@ -57,6 +57,10 @@ export const CALLS = {
   copy: "copy",
   /** Opens the page a pull request is made on, with what was written: an `Opened`. */
   openPull: "open-pull",
+  /** Asks the user to let git be run on another machine: `{ machine }`. */
+  allowMachine: "allow-machine",
+  /** Has the user sign in to another machine that wants them to: `{ machine }`. */
+  signIn: "sign-in",
 } as const;
 
 /** The events the plugin's code sends its views. */
@@ -86,6 +90,8 @@ export const SLOW: readonly string[] = [
   CALLS.stashAct,
   CALLS.draftCommit,
   CALLS.draftPull,
+  CALLS.allowMachine,
+  CALLS.signIn,
 ];
 
 /** The kinds of work an agent does here, as the agents plugin names them. */
@@ -170,7 +176,55 @@ export const FAILURES = {
   noAgent: "git.no-agent",
   /** No profile is chosen for this kind of work; `data` is `{ job }`. */
   jobOff: "git.job-off",
+  /**
+   * The user has not let git be run on the machine the repository is on. This and the
+   * kinds below that are of another machine have a `MachineFailure` as `data`.
+   */
+  notAllowed: "git.not-allowed",
+  /** The machine wants the user to sign in before anything can be run there. */
+  signIn: "git.sign-in",
+  /** No session is on the machine any more, or it cannot be reached. */
+  notConnected: "git.not-connected",
+  /** The repository's folder is not there any more. */
+  folderGone: "git.folder-gone",
+  /** What was asked for needs an agent, and agents run on this machine alone. */
+  elsewhere: "git.elsewhere",
 } as const;
+
+/** What a failure that is of another machine says of it. */
+export interface MachineFailure {
+  readonly machine: string;
+  readonly label: string;
+}
+
+/**
+ * Where a repository is: its top folder, on this machine or on another. A folder of
+ * another machine is a path of that machine's, and nothing here can read it.
+ */
+export interface Place {
+  /** The machine, by the id Lume gives it; this one if left out. */
+  readonly machine?: string;
+  readonly root: string;
+}
+
+/** A repository that is known, with what to call the machine it is on. */
+export interface Known extends Place {
+  /** What to call its machine, where that is another. */
+  readonly label?: string;
+}
+
+/** Whether two places are the same repository. */
+export function samePlace(a: Place | null | undefined, b: Place | null | undefined): boolean {
+  if (!a || !b) return false;
+  return (a.machine ?? "") === (b.machine ?? "") && a.root === b.root;
+}
+
+/** A machine where repositories could not be looked for, and why. */
+export interface Blocked extends MachineFailure {
+  /** One of the kinds of failure above. */
+  readonly code: string;
+  readonly message: string;
+}
 
 /** What a failure of `git.failed` or `git.patch-rejected` says of itself. */
 export interface GitFailure {
@@ -209,8 +263,11 @@ export interface Stash {
 }
 
 export interface RepositoryInfo {
-  /** Its top folder. */
+  /** Its top folder, as a path of the machine it is on. */
   readonly root: string;
+  /** That machine, where it is another: its id and what to call it. */
+  readonly machine?: string;
+  readonly machineLabel?: string;
   readonly name: string;
   /** The branch that is checked out; none when HEAD is detached. */
   readonly branch: string | null;
@@ -276,7 +333,10 @@ export interface Target {
   /** The agent's name, or its program's. */
   readonly label: string;
   readonly title: string;
+  /** Its folder, as a path of this machine. */
   readonly cwd?: string;
+  /** Where it is, if that is another machine: the machine, and the folder there. */
+  readonly place?: { readonly machine: string; readonly label: string; readonly folder?: string };
   /** A chat whose agent is in the middle of a turn. */
   readonly busy?: boolean;
 }
@@ -343,10 +403,20 @@ export interface Snapshot {
   /** Goes up when the files' contents may have changed, so diffs are asked for again. */
   readonly tree: number;
   readonly repository: RepositoryInfo | null;
-  /** Why there is no repository, or what went wrong reading it. */
-  readonly problem: { readonly code: string; readonly message: string } | null;
-  /** The other folders that are known to be repositories, by their top folders. */
-  readonly repositories: readonly string[];
+  /**
+   * Why there is no repository, or what went wrong reading it. One of another machine
+   * names the machine, so that the view can offer to allow it or to sign in there.
+   */
+  readonly problem: {
+    readonly code: string;
+    readonly message: string;
+    readonly machine?: string;
+    readonly label?: string;
+  } | null;
+  /** The folders that are known to be repositories, by their top folders and machines. */
+  readonly repositories: readonly Known[];
+  /** The other machines where repositories could not be looked for, and why. */
+  readonly blocked: readonly Blocked[];
   readonly files: readonly FileEntry[];
   readonly stashes: readonly Stash[];
   /** The marks, by `markKey` of the file, then by the hunk's key. */
@@ -481,4 +551,6 @@ export interface Args {
   readonly cancelDraft: { readonly ticket: string };
   readonly copy: { readonly text: string };
   readonly openPull: { readonly title: string; readonly body: string };
+  readonly useRepository: Place;
+  readonly machine: { readonly machine: string };
 }

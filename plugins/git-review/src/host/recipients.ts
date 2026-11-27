@@ -5,7 +5,7 @@
  * are, and these decide who gets what and in what order they are asked.
  */
 
-import type { Job, JobProfile, Jobs, Note, Recipient, Start, Target } from "../shared.ts";
+import type { Job, JobProfile, Jobs, Note, Place, Recipient, Start, Target } from "../shared.ts";
 import { tidyPath } from "./patch.ts";
 
 /** Everyone a note can be sent to now. */
@@ -19,6 +19,21 @@ export const NOBODY: Reach = { sessions: [], starts: [], jobs: {} };
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** Where a session is, as the agents plugin tells of it, if that is another machine. */
+function placeOf(value: unknown): Pick<Target, "place"> {
+  const told = (value ?? {}) as Record<string, unknown>;
+  const machine = text(told["machine"]);
+  if (machine === undefined) return {};
+  const folder = text(told["folder"]);
+  return {
+    place: {
+      machine,
+      label: text(told["label"]) ?? machine,
+      ...(folder === undefined ? {} : { folder }),
+    },
+  };
 }
 
 /**
@@ -40,6 +55,7 @@ export function fromList(found: unknown): Reach {
       label: program,
       title: text(one["title"]) ?? program,
       ...(cwd === undefined ? {} : { cwd }),
+      ...placeOf(one["place"]),
     });
   }
   return { sessions, starts: [], jobs: {} };
@@ -59,6 +75,7 @@ export function fromTargets(found: unknown): Reach {
       label: text(one.label) ?? "agent",
       title: text(one.title) ?? text(one.label) ?? "agent",
       ...(text(one.cwd) === undefined ? {} : { cwd: one.cwd }),
+      ...placeOf(one.place),
       ...(one.busy === true ? { busy: true } : {}),
     });
   }
@@ -104,12 +121,33 @@ function folded(path: string): string {
   return /^[a-z]:\//i.test(tidy) || tidy.startsWith("//") ? tidy.toLowerCase() : tidy;
 }
 
-/** Whether a session's folder is the repository's top folder or inside it. */
+/** Whether a folder is the repository's top folder or inside it. */
 export function inFolder(cwd: string | undefined, root: string | null): boolean {
   if (cwd === undefined || root === null) return false;
   const inner = folded(cwd);
   const outer = folded(root);
   return inner === outer || inner.startsWith(outer.endsWith("/") ? outer : `${outer}/`);
+}
+
+/**
+ * Whether a session is in the repository: on the same machine, and in its top folder
+ * or inside it. A folder of another machine is never taken for one of this one, nor
+ * the other way round.
+ */
+export function inRepository(one: Pick<Target, "cwd" | "place">, at: Place | null): boolean {
+  if (at === null) return false;
+  if (at.machine === undefined) return one.place === undefined && inFolder(one.cwd, at.root);
+  return one.place?.machine === at.machine && inFolder(one.place.folder, at.root);
+}
+
+/** The repository a snapshot's information names, as a place. */
+export function placeOfRepository(
+  repository: { readonly root: string; readonly machine?: string } | null | undefined,
+): Place | null {
+  if (!repository) return null;
+  return repository.machine === undefined
+    ? { root: repository.root }
+    : { machine: repository.machine, root: repository.root };
 }
 
 /** What tells one recipient from another. */
@@ -134,11 +172,19 @@ export function reachable(to: Recipient, reach: Reach): boolean {
  * Who a note that names nobody goes to: the session in this repository if there is
  * exactly one; or a new session with the profile reviews are done with, if one is
  * chosen; or the first session there is.
+ *
+ * For a repository on another machine a new session is no one: agents are started on
+ * this machine, where that repository's folder is not. There it is a session on that
+ * machine, the one in the repository or else the first.
  */
-export function defaultRecipient(root: string | null, reach: Reach): Recipient | null {
-  const here = reach.sessions.filter((one) => inFolder(one.cwd, root));
+export function defaultRecipient(at: Place | null, reach: Reach): Recipient | null {
+  const here = reach.sessions.filter((one) => inRepository(one, at));
   const [only] = here;
   if (here.length === 1 && only) return { kind: "session", pane: only.pane };
+  if (at?.machine !== undefined) {
+    const there = here[0] ?? reach.sessions.find((one) => one.place?.machine === at.machine);
+    return there ? { kind: "session", pane: there.pane } : null;
+  }
   if (reach.jobs.review) return { kind: "new", profile: reach.jobs.review.profile };
   const [first] = reach.sessions;
   return first ? { kind: "session", pane: first.pane } : null;

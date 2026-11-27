@@ -12,7 +12,7 @@
 schema = 1
 id = "addons.coding-agents"
 name = "Coding agents"
-version = "1.3.2"
+version = "1.4.0"
 description = "Your coding agents as terminals or as chats: Markdown, diffs, diagrams and approvals, with a switch between the two."
 icon = "icons/agents.svg"
 license = "Apache-2.0"

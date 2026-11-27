@@ -13,11 +13,14 @@ import {
   CALLS,
   type Drafted,
   type FileEntry,
+  samePlace,
   type Snapshot,
   type Stash,
 } from "../shared.ts";
+import { placeOfRepository } from "../host/recipients.ts";
 import { History } from "./History.tsx";
 import { Icon } from "./icons.tsx";
+import { BlockedLines, NoRepository } from "./Problem.tsx";
 import { ago, count, keyFor, matches, rowsOf, splitPath, stateOf, toReview } from "./model.ts";
 import { PullRequest } from "./PullRequest.tsx";
 import { StatusLetter } from "./StatusLetter.tsx";
@@ -296,7 +299,8 @@ function BranchButton({ snapshot }: { snapshot: Snapshot }) {
     call<Branch[]>(CALLS.branches).then(setBranches, () => setOpen(false));
   }, [open, call]);
   if (repository === null) return null;
-  const others = snapshot.repositories.filter((root) => root !== repository.root);
+  const here = placeOfRepository(repository);
+  const others = snapshot.repositories.filter((one) => !samePlace(one, here));
   return (
     <Popover
       open={open}
@@ -313,7 +317,10 @@ function BranchButton({ snapshot }: { snapshot: Snapshot }) {
           onClick={() => setOpen(!open)}
         >
           <Icon name="branch" size={12} />
-          <span className="rv-dim rv-brrepo">{repository.name} /</span>
+          <span className="rv-dim rv-brrepo">
+            {repository.machineLabel === undefined ? "" : `${repository.machineLabel}: `}
+            {repository.name} /
+          </span>
           <b>{repository.branch ?? repository.head ?? "no commits"}</b>
           <Icon name="chevron-down" size={11} weight={2.2} />
         </button>
@@ -329,15 +336,22 @@ function BranchButton({ snapshot }: { snapshot: Snapshot }) {
             hint: branch.remote ? "remote" : undefined,
           })),
           ...(others.length > 0 ? [{ separator: true as const }] : []),
-          ...others.map((root) => ({
-            id: `repo:${root}`,
-            label: `Repository ${splitPath(root).name}`,
+          ...others.map((one, at) => ({
+            id: `repo:${at}`,
+            label: `Repository ${splitPath(one.root).name}`,
+            hint: one.label,
           })),
         ]}
         onSelect={(id) => {
           setOpen(false);
           if (id.startsWith("repo:")) {
-            run(CALLS.useRepository, { root: id.slice(5) });
+            const one = others[Number(id.slice(5))];
+            if (one) {
+              run(CALLS.useRepository, {
+                root: one.root,
+                ...(one.machine === undefined ? {} : { machine: one.machine }),
+              } satisfies Args["useRepository"]);
+            }
             return;
           }
           const name = id.slice(2);
@@ -791,23 +805,11 @@ export function ChangesView() {
     return () => window.removeEventListener("keydown", pressed);
   }, [staged, unstaged, run]);
 
-  if (repository === null) {
-    return (
-      <main className="rv-pane">
-        <div className="rv-allclear">
-          {snapshot.problem?.message ?? "No folder here is in a git repository."}
-          <div>
-            <button type="button" className="rv-btn" onClick={() => run(CALLS.refresh)}>
-              Look again
-            </button>
-          </div>
-        </div>
-      </main>
-    );
-  }
+  if (repository === null) return <NoRepository snapshot={snapshot} />;
 
   return (
     <main className="rv-pane">
+      <BlockedLines snapshot={snapshot} />
       <div className="rv-tabs" role="tablist" aria-label="Changes or history">
         <button
           type="button"

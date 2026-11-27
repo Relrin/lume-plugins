@@ -19,9 +19,10 @@ import pi from "../../icons/pi.svg?raw";
 import { baseName } from "../host/patch.ts";
 import {
   defaultRecipient,
-  inFolder,
+  inRepository,
   keyOf,
   labelOf,
+  placeOfRepository,
   type Reach,
   reachable,
   startOf,
@@ -80,10 +81,17 @@ export function reachOf(snapshot: Snapshot): Reach {
 /** Everyone a note can be sent to, in the order they are listed. */
 export function optionsOf(snapshot: Snapshot): Option[] {
   const reach = reachOf(snapshot);
-  const root = snapshot.repository?.root ?? null;
+  const at = placeOfRepository(snapshot.repository);
   const session = (one: Snapshot["sessions"][number]): Option => {
     const to: Recipient = { kind: "session", pane: one.pane };
-    const where = one.cwd === undefined ? "" : `Session in ${baseName(one.cwd)}`;
+    const folder = one.place?.folder ?? one.cwd;
+    const machine = one.place === undefined ? "" : ` on ${one.place.label}`;
+    const where =
+      folder === undefined
+        ? one.place === undefined
+          ? ""
+          : `Session on ${one.place.label}`
+        : `Session in ${baseName(folder)}${machine}`;
     const parts = [where, one.kind === "chat" ? "Chat" : "Terminal", one.busy ? "Working" : ""];
     return {
       key: keyOf(to),
@@ -95,11 +103,13 @@ export function optionsOf(snapshot: Snapshot): Option[] {
       fresh: false,
     };
   };
-  const here = snapshot.sessions.filter((one) => inFolder(one.cwd, root));
-  const others = snapshot.sessions.filter((one) => !inFolder(one.cwd, root));
+  const here = snapshot.sessions.filter((one) => inRepository(one, at));
+  const others = snapshot.sessions.filter((one) => !inRepository(one, at));
   // The profile reviews are done with is the first of the new ones.
   const usual = snapshot.jobs.review?.profile;
-  const starts = [...snapshot.starts].sort(
+  // A new session is started on this machine: none is offered for a repository elsewhere.
+  const offered = at?.machine === undefined ? snapshot.starts : [];
+  const starts = [...offered].sort(
     (a, b) =>
       Number(b.profile !== undefined && b.profile === usual) -
       Number(a.profile !== undefined && a.profile === usual),
@@ -146,7 +156,7 @@ export function useRecipients(): Recipients {
   return useMemo(() => {
     const reach = reachOf(snapshot);
     const options = optionsOf(snapshot);
-    const usual = defaultRecipient(snapshot.repository?.root ?? null, reach);
+    const usual = defaultRecipient(placeOfRepository(snapshot.repository), reach);
     return {
       reach,
       options,
@@ -155,7 +165,13 @@ export function useRecipients(): Recipients {
       optionOf: (to) =>
         to === null ? undefined : options.find((option) => option.key === keyOf(to)),
     };
-  }, [snapshot.sessions, snapshot.starts, snapshot.jobs, snapshot.repository?.root]);
+  }, [
+    snapshot.sessions,
+    snapshot.starts,
+    snapshot.jobs,
+    snapshot.repository?.root,
+    snapshot.repository?.machine,
+  ]);
 }
 
 /** The button that says who gets a note, and opens the list of those who can. */

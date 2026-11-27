@@ -106,19 +106,19 @@ describe("who a note that names nobody goes to", () => {
 
   it("is the session in this repository when there is exactly one", () => {
     const sessions = [session("p1", { cwd: "D:/Code/other" }), session("p2", { cwd: ROOT })];
-    expect(defaultRecipient(ROOT, reach({ sessions, jobs: job }))).toEqual(to("p2"));
+    expect(defaultRecipient({ root: ROOT }, reach({ sessions, jobs: job }))).toEqual(to("p2"));
   });
 
   it("is a new session with the review's profile when none or several are here", () => {
     const two = [session("p1", { cwd: ROOT }), session("p2", { cwd: `${ROOT}/src` })];
-    expect(defaultRecipient(ROOT, reach({ sessions: two, jobs: job }))).toEqual(fresh("review"));
-    expect(defaultRecipient(ROOT, reach({ jobs: job }))).toEqual(fresh("review"));
+    expect(defaultRecipient({ root: ROOT }, reach({ sessions: two, jobs: job }))).toEqual(fresh("review"));
+    expect(defaultRecipient({ root: ROOT }, reach({ jobs: job }))).toEqual(fresh("review"));
   });
 
   it("is the first session when no profile is chosen for reviews, and nobody with none", () => {
     const two = [session("p1", { cwd: ROOT }), session("p2", { cwd: ROOT })];
-    expect(defaultRecipient(ROOT, reach({ sessions: two }))).toEqual(to("p1"));
-    expect(defaultRecipient(ROOT, reach())).toBeNull();
+    expect(defaultRecipient({ root: ROOT }, reach({ sessions: two }))).toEqual(to("p1"));
+    expect(defaultRecipient({ root: ROOT }, reach())).toBeNull();
   });
 });
 

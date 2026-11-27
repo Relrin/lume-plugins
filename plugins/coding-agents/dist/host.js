@@ -66,7 +66,12 @@
 		jobOff: "agents.job-off",
 		/** The profile that was named is not there, or its agent cannot be used. */
 		noProfile: "agents.no-profile",
-		unknown: "agents.unknown"
+		unknown: "agents.unknown",
+		/**
+		* What was asked for is on another machine, and agents run on this one; `data` is
+		* `{ machine, label }`.
+		*/
+		elsewhere: "agents.elsewhere"
 	};
 	var EFFORTS = [
 		"low",
@@ -3886,6 +3891,44 @@
 	* a new one can be started with, and the profile each kind of work uses. Nothing here
 	* calls anything: the plugin's code gathers what is open and asks these to shape it.
 	*/
+	/** Where a session is, as Lume gives it, if that is another machine. */
+	function elsewhereOf(place) {
+		const told = typeof place === "object" && place !== null ? place : {};
+		const machine = told["machine"];
+		if (typeof machine !== "string" || machine === "") return void 0;
+		const label = typeof told["label"] === "string" && told["label"] !== "" ? told["label"] : machine;
+		const folder = told["folder"];
+		return {
+			machine,
+			label,
+			...typeof folder === "string" && folder !== "" ? { folder } : {}
+		};
+	}
+	/** An agent's name, with the machine it is on where that is another: "Claude Code on devbox". */
+	function namedWith(label, place) {
+		return place === void 0 ? label : `${label} on ${place.label}`;
+	}
+	/**
+	* The failure of something that would run an agent for a terminal or a folder of another
+	* machine. Agents run on this machine, and a folder there is not one here: nothing is
+	* started, and nothing falls back to a folder of this machine.
+	*/
+	function cannotRunThere(what, place) {
+		fail$1(ERRORS.elsewhere, `${what} cannot run on ${place.label}: agents run on this machine only.`, {
+			machine: place.machine,
+			label: place.label
+		});
+	}
+	/**
+	* The machine a caller named, as `machine` (and `label`) beside the rest of what it
+	* asks: a folder there, which this plugin cannot work in.
+	*/
+	function askedElsewhere(asked) {
+		return elsewhereOf({
+			machine: asked["machine"],
+			label: asked["label"]
+		});
+	}
 	var WORK_JOBS = [
 		"review",
 		"commit",
@@ -4262,11 +4305,13 @@
 			const program = def ? plain(def.tui.program) : running.find((name) => names.includes(name));
 			if (program === void 0) continue;
 			const agent = def ?? defs.find((one) => plain(one.tui.program) === program);
+			const place = elsewhereOf(session.place);
 			found.push({
 				pane: session.pane,
 				program,
 				title: session.title ?? program,
 				...session.cwd ? { cwd: session.cwd } : {},
+				...place ? { place } : {},
 				...agent ? { agent: agent.id } : {}
 			});
 		}
@@ -4474,9 +4519,10 @@
 			pane: one.pane,
 			kind: "terminal",
 			...one.agent ? { agent: one.agent } : {},
-			label: defs.find((agent) => agent.id === one.agent)?.label ?? one.program,
+			label: namedWith(defs.find((agent) => agent.id === one.agent)?.label ?? one.program, one.place),
 			title: one.title,
-			...one.cwd ? { cwd: one.cwd } : {}
+			...one.cwd ? { cwd: one.cwd } : {},
+			...one.place ? { place: one.place } : {}
 		}));
 		for (const [pane, known] of await paneRecords()) {
 			if (known.form !== "ui" || known.chat === void 0 || known.agent === void 0) continue;
@@ -4507,6 +4553,8 @@
 		if (typeof text !== "string" || text.trim() === "") throw new lume.LumeError("invalid", "A session is started with some text to say in it.");
 		if (text.length > TEXT_MAX) throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
 		const job = asked["job"];
+		const there = askedElsewhere(asked);
+		if (there) cannotRunThere("A new agent session", there);
 		const current = await readConfig();
 		const here = await workspace();
 		const defs = agentsOf(current);
@@ -4558,6 +4606,8 @@
 	});
 	lume.services.export("run", async (args) => {
 		const asked = record(args);
+		const there = askedElsewhere(asked);
+		if (there) cannotRunThere("The agent", there);
 		const job = asked["job"];
 		return await runs.start({
 			prompt: typeof asked["prompt"] === "string" ? asked["prompt"] : "",
@@ -4748,7 +4798,14 @@
 			}
 		}).catch(() => {});
 	}
-	/** A terminal that runs an agent becomes that agent's chat, where the terminal was. */
+	/** Where the session in a pane is, if that is another machine. */
+	async function placeOfPane(pane) {
+		return elsewhereOf((await lume.sessions.list().catch(() => [])).find((one) => one.pane === pane && !one.exited)?.place);
+	}
+	/**
+	* A terminal that runs an agent becomes that agent's chat, where the terminal was. A
+	* terminal on another machine cannot: the chat's agent runs on this machine.
+	*/
 	async function toUi(pane) {
 		const current = await readConfig();
 		const before = (await paneRecords()).get(pane);
@@ -4757,6 +4814,8 @@
 		const defs = agentsOf(current);
 		const agent = defs.find((one) => one.id === known?.agent) ?? defs.find((one) => running && plain(one.tui.program) === running.program);
 		if (!agent) fail(ERRORS.notRunning, "No coding agent that the plugin knows is running in that pane.");
+		const there = running?.place ?? await placeOfPane(pane);
+		if (there) cannotRunThere(`${agent.label} as a chat`, there);
 		if (!agent.acp) fail(ERRORS.notInstalled, `${agent.label} has no program set that the chat can talk to. Set one in the plugin's settings view.`);
 		const cwd = running?.cwd ?? known?.cwd ?? await folderForNew();
 		if (!await lume.ui.confirm(`Show ${agent.label} as a chat?`, known?.session || canResume(agent) ? "The agent's program in this terminal is ended, and the chat goes on with its conversation where the agent can hand it over." : "The agent's program in this terminal is ended. This agent cannot hand its conversation over, so the chat starts a new one.", { confirm: "Show as chat" })) return;

@@ -68,6 +68,10 @@ terminal, once.
   the rest under **Agent**: a new conversation, starting the agent again.
 - An agent's pane is called by the agent's name and shows its picture, in its header, its tab
   and the corner it is put away in.
+- Agents run on this machine. An agent in a terminal that is somewhere else (in WSL, over SSH or
+  on a Rex server) is named with that machine where other plugins are told of it, as "Claude Code
+  on devbox", and stays a terminal: **UI** says it cannot run there, and leaves the terminal as it
+  is. Nothing is started in a folder of this machine in its place.
   is carried over where the agent can list or load its sessions (chat) and resume one by id
   (terminal); otherwise the other side starts a new one and says so.
 
@@ -229,7 +233,7 @@ the agent that made the changes.
 
 | Service   | Arguments                                 | Answer                                                              |
 | --------- | ----------------------------------------- | ------------------------------------------------------------------- |
-| `list`    | none                                      | The agents in terminals: `{ pane, program, title, cwd?, agent? }[]`. |
+| `list`    | none                                      | The agents in terminals: `{ pane, program, title, cwd?, place?, agent? }[]`. |
 | `targets` | none                                      | `{ sessions, starts, jobs }`, described below.                      |
 | `send`    | `{ pane, text }`                          | `{ ticket, pane, program }`, at once: you are being asked.          |
 | `start`   | `{ profile?, agent?, job?, cwd?, text }`  | `{ ticket, pane }`, at once: the chat is opening.                   |
@@ -239,8 +243,11 @@ the agent that made the changes.
 
 `targets` is everything a caller can address:
 
-- `sessions`: every open agent session, `{ id, pane, kind, agent?, label, title, cwd?, busy? }`,
+- `sessions`: every open agent session, `{ id, pane, kind, agent?, label, title, cwd?, place?, busy? }`,
   where `kind` is `terminal` or `chat`. `list` stays as it was, with the terminals alone.
+  `cwd` is a folder of this machine. A terminal on another machine has `place` in its stead,
+  `{ machine, label, folder? }`, with the machine as Lume names it and the folder there, and its
+  `label` names the machine.
 - `starts`: what a new session can be, `{ profile?, agent, label }`: the profiles first, then the
   agents, each only if it can be shown as a chat.
 - `jobs`: the profile chosen for `review`, `commit` and `pr`, `{ profile, label }` each; a kind of
@@ -259,6 +266,10 @@ that is named, or else the profile of the `job`, or else the `agent`, or else wh
 The text is said in it as soon as the agent is ready, and `outcome` then answers `sent`; it answers
 `failed` with the reason where the agent could not be started, wants you to sign in, or was not
 ready within two minutes. An agent that has only a terminal cannot be started this way.
+
+`start` and `run` take a `machine` (and its `label`) where the folder is one of another machine:
+they then fail as `agents.elsewhere`, with `{ machine, label }`, and start nothing, since agents
+run on this machine and that folder is not one of it.
 
 `run` starts a run without a pane, and `result` gives its text since `after` (a place in the text,
 0 at first) with the place to ask from next as `at`. `result` is held open for some twenty seconds

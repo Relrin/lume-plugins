@@ -14,6 +14,25 @@ Review, stage and commit the changes of the repository you are working in, witho
 It is a plugin like any other. Lume has no git of its own, and nothing here is needed to use Lume
 with another git client.
 
+## Terminals on other machines
+
+A terminal need not be on this machine: one in WSL, on the machine of an SSH profile or on a Rex
+server is somewhere else, and so is the repository it is in. The review reads it with the git that
+is installed there, and names the machine beside the repository.
+
+- Git is run on a machine only once you allow it. Until then the review says **Not allowed on**
+  the machine, with a button that asks you; your yes is kept until you revoke it on the plugin's
+  page in the settings. Nothing is asked without your press.
+- A machine over SSH that wants a password, or whose key is not known yet, says **Sign in**, with
+  a button that has you sign in, in the window.
+- It also says when there is no git on that machine, when the repository's folder is gone, and
+  when the machine is not connected. None of these is taken to mean there is no repository: it is
+  looked for again.
+- The repository is read every 5 seconds there, and every 2 seconds here.
+- Agents run on this machine. A note can go to an agent's terminal that is on the same machine and
+  in the same repository, but no new agent session is started for a repository elsewhere, and no
+  commit message or pull request is written for one.
+
 ## What it does
 
 | In the Review          |                                                                                                                |
@@ -118,6 +137,7 @@ no repository or the range is none git knows, and 130 when interrupted.
 | Permission                  | Why                                                                                                         |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Run `git`                   | Everything it does to the repository is done by the git on your machine.                                    |
+| Run `git` on other machines | The same, for a terminal in WSL, over SSH or on a Rex server, on each machine you allow.                    |
 | See the workspace           | To find the repository from the folders the terminals are in, and to read it again when a command finishes. |
 | Use Coding agents' services | To send a review, and to have an agent write, where that plugin is installed.                               |
 | Change the layout           | To open the page on GitHub where a pull request is made. Nothing else is opened or moved.                   |
@@ -141,8 +161,8 @@ lume plugin link plugins/git-review                # while working on it
 - `plugin.toml`: the manifest.
 - `src/host.ts`, `src/host/`: the plugin's code. `git.ts` runs git, `patch.ts` reads what it
   prints, `review.ts` writes what an agent is sent, `prompts.ts` what one is asked to write,
-  `jobs.ts` runs such a piece of work, `remote.ts` reads where the repository is kept, and
-  `cli.ts` with `range.ts` is `lume review`.
+  `jobs.ts` runs such a piece of work, `remote.ts` reads where the repository is kept,
+  `places.ts` where the terminals are, and `cli.ts` with `range.ts` is `lume review`.
 - `src/view/`: both views. `Review.tsx` and `Diff.tsx` are the review, `Changes.tsx`,
   `History.tsx` and `PullRequest.tsx` the panel, `model.ts` what they work out before drawing.
 - `src/shared.ts`: the calls, the events, the shapes and the plugin's own kinds of failure.

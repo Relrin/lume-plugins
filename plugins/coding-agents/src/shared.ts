@@ -66,6 +66,11 @@ export const ERRORS = {
   /** The profile that was named is not there, or its agent cannot be used. */
   noProfile: "agents.no-profile",
   unknown: "agents.unknown",
+  /**
+   * What was asked for is on another machine, and agents run on this one; `data` is
+   * `{ machine, label }`.
+   */
+  elsewhere: "agents.elsewhere",
 } as const;
 
 // ---------------------------------------------------------------------------------

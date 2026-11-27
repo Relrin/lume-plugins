@@ -3,6 +3,10 @@
  * folder with a fixed environment: no prompts, no pager, no colours, messages in one
  * language, and paths written as they are. A command that fails is the plugin's own
  * kind of failure, with what git said.
+ *
+ * A repository is a `Place`: its top folder, and the machine it is on where that is
+ * another. There git is the one installed on that machine, run by Lume where the
+ * session is, and the folder is a path of that machine's.
  */
 
 import {
@@ -10,7 +14,10 @@ import {
   FAILURES,
   type FileEntry,
   type GitFailure,
+  type Known,
   LOG_FORMAT,
+  type MachineFailure,
+  type Place,
   type RepositoryInfo,
   type Stash,
 } from "../shared.ts";
@@ -76,8 +83,43 @@ export interface RunOptions {
   readonly maxOutput?: number;
 }
 
-function fail(code: string, message: string, data?: GitFailure): never {
+function fail(code: string, message: string, data?: GitFailure | MachineFailure): never {
   throw new lume.LumeError(code, message, data);
+}
+
+/** The machine `at` is on, as the call to run a program there names it. */
+function machineOf(at: Place): { machine?: string } {
+  return at.machine === undefined ? {} : { machine: at.machine };
+}
+
+/**
+ * What Lume says of a machine where a program could not be run there, as one of the
+ * plugin's kinds of failure with the machine named. Anything else is left as it was.
+ */
+export function machineFailure(at: Known, error: unknown): never {
+  const code = error instanceof lume.LumeError ? String(error.code) : "failed";
+  const told = (error instanceof lume.LumeError ? error.data : null) as Partial<MachineFailure> | null;
+  const machine = at.machine ?? "";
+  const label =
+    typeof told?.label === "string" && told.label !== "" ? told.label : (at.label ?? machine);
+  const data: MachineFailure = { machine, label };
+  switch (code) {
+    case "machine_not_allowed":
+      fail(FAILURES.notAllowed, `Git review is not allowed to run git on ${label}.`, data);
+    case "sign_in":
+      fail(FAILURES.signIn, `${label} wants you to sign in before git can run there.`, data);
+    case "not_connected":
+    case "unavailable":
+      fail(FAILURES.notConnected, `${label} is not connected.`, data);
+    case "program_missing":
+      fail(FAILURES.noGit, `There is no git on ${label}.`, data);
+    case "cannot_run":
+      fail(FAILURES.noGit, `${label} cannot run programs for Lume, so git cannot be run there.`, data);
+    case "folder_missing":
+      fail(FAILURES.folderGone, `${at.root} is not there on ${label} any more.`, data);
+    default:
+      throw error;
+  }
 }
 
 /** The first line git wrote of what went wrong, without its `fatal:` or `error:`. */
@@ -89,9 +131,9 @@ function reason(stderr: string, fallback: string): string {
   return (line ?? fallback).replace(/^(fatal|error): /, "");
 }
 
-/** Runs git in `folder` and gives what it wrote. */
+/** Runs git in the folder of `at`, on its machine, and gives what it wrote. */
 export async function git(
-  folder: string,
+  at: Place,
   args: readonly string[],
   options: RunOptions = {},
 ): Promise<Ran> {
@@ -99,13 +141,16 @@ export async function git(
   let ran;
   try {
     ran = await lume.process.run("git", [...FIXED, ...args], {
-      cwd: folder,
+      cwd: at.root,
+      ...machineOf(at),
       env: ENV,
       maxOutput: Math.min(options.maxOutput ?? OUTPUT_MAX, OUTPUT_MAX),
-      timeoutMs: options.remote ? REMOTE_MS : LOCAL_MS,
+      // Another machine is further away: a command there is given the longer time.
+      timeoutMs: options.remote || at.machine !== undefined ? REMOTE_MS : LOCAL_MS,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
     });
   } catch (error) {
+    if (at.machine !== undefined) machineFailure(at, error);
     const code = error instanceof lume.LumeError ? String(error.code) : "failed";
     // The folder went, or git is not there to run.
     if (code === "not_found" || code === "unavailable") {
@@ -131,16 +176,15 @@ export async function git(
   return { stdout: ran.stdout, stderr: ran.stderr, code, truncated: ran.truncated };
 }
 
-/** The top folder of the repository `folder` is in, if it is in one. */
-export async function rootOf(folder: string): Promise<string | null> {
-  try {
-    const ran = await git(folder, ["rev-parse", "--show-toplevel"], { accept: [128] });
-    const root = ran.stdout.trim();
-    return ran.code === 0 && root !== "" ? tidyPath(root) : null;
-  } catch (error) {
-    if (error instanceof lume.LumeError && error.code === FAILURES.noGit) return null;
-    throw error;
-  }
+/**
+ * The top folder of the repository a folder is in, on the machine of `at`; null when
+ * git ran and said it is in none. Where git could not be asked, that is thrown, and
+ * says nothing of whether the folder is in a repository.
+ */
+export async function rootOf(at: Place): Promise<string | null> {
+  const ran = await git(at, ["rev-parse", "--show-toplevel"], { accept: [128] });
+  const root = ran.stdout.trim();
+  return ran.code === 0 && root !== "" ? tidyPath(root) : null;
 }
 
 /** What was read of the tree. */
@@ -154,7 +198,7 @@ export interface Tree {
 const ZERO_DEVICE = "/dev/null";
 
 /** A merge, rebase, cherry-pick or revert that is under way. */
-async function operation(root: string): Promise<string | null> {
+async function operation(root: Place): Promise<string | null> {
   const heads: readonly (readonly [string, string])[] = [
     ["MERGE_HEAD", "Merging"],
     ["REBASE_HEAD", "Rebasing"],
@@ -174,7 +218,7 @@ async function operation(root: string): Promise<string | null> {
  * two is asked of a command of its own.
  */
 async function countUntracked(
-  root: string,
+  root: Place,
   paths: readonly string[],
 ): Promise<(Counts | undefined)[]> {
   if (paths.length === 0) return [];
@@ -210,7 +254,7 @@ async function countUntracked(
  * counted beside the status only where there was something of that kind, and after it
  * where the status says there now is.
  */
-export async function readTree(root: string, before: Tree | null = null): Promise<Tree> {
+export async function readTree(root: Known, before: Tree | null = null): Promise<Tree> {
   const numstat = (staged: boolean) =>
     git(root, ["diff", ...(staged ? ["--cached"] : []), "--numstat", "-z", "-M"]);
   const had = (staged: boolean) =>
@@ -261,8 +305,11 @@ export async function readTree(root: string, before: Tree | null = null): Promis
   });
   const conflicted = files.some((file) => file.conflicted);
   const repository: RepositoryInfo = {
-    root,
-    name: baseName(root),
+    root: root.root,
+    ...(root.machine === undefined
+      ? {}
+      : { machine: root.machine, machineLabel: root.label ?? root.machine }),
+    name: baseName(root.root),
     branch: read.branch,
     head: read.oid === null ? null : read.oid.slice(0, 8),
     upstream: read.upstream,
@@ -298,7 +345,7 @@ function diffArgs(
  * The patch of every file git knows that changed, staged or not, in one piece: the
  * same as each file's own patch, one after another.
  */
-export function diffOfAll(root: string, staged: boolean): Promise<Ran> {
+export function diffOfAll(root: Place, staged: boolean): Promise<Ran> {
   return git(
     root,
     [
@@ -316,7 +363,7 @@ export function diffOfAll(root: string, staged: boolean): Promise<Ran> {
 
 /** One file's patch, as git writes it. */
 export function diffOf(
-  root: string,
+  root: Place,
   file: Pick<FileEntry, "path" | "from" | "staged" | "untracked">,
   whole = false,
 ): Promise<Ran> {
@@ -341,7 +388,7 @@ export interface Shown {
  * commits. Anything in it the user typed must have been looked at first; it is given
  * to git after the mark that ends its options.
  */
-export async function changesOf(root: string, what: readonly string[]): Promise<Shown> {
+export async function changesOf(root: Place, what: readonly string[]): Promise<Shown> {
   const [stat, patch] = await Promise.all([
     git(root, ["diff", "--no-color", "--no-ext-diff", "--stat=120", "-M", ...what]),
     git(root, ["diff", "--no-color", "--no-ext-diff", "--patch", "-U3", "-M", ...what], {
@@ -357,7 +404,7 @@ export function commits(...revisions: string[]): string[] {
 }
 
 /** Whether `revision` names a commit. */
-export async function isCommit(root: string, revision: string): Promise<boolean> {
+export async function isCommit(root: Place, revision: string): Promise<boolean> {
   const ran = await git(
     root,
     ["rev-parse", "-q", "--verify", "--end-of-options", `${revision}^{commit}`],
@@ -367,19 +414,19 @@ export async function isCommit(root: string, revision: string): Promise<boolean>
 }
 
 /** What one commit changed, compared with its first parent, or with nothing if it has none. */
-export async function commitChanges(root: string, revision: string): Promise<Shown> {
+export async function commitChanges(root: Place, revision: string): Promise<Shown> {
   const parent = (await isCommit(root, `${revision}^`)) ? `${revision}^` : EMPTY_TREE;
   return changesOf(root, commits(parent, revision));
 }
 
 /** The subjects of the last commits, newest first; none in a repository without any. */
-export async function lastSubjects(root: string, count: number): Promise<string[]> {
+export async function lastSubjects(root: Place, count: number): Promise<string[]> {
   const ran = await git(root, ["log", `-n${count}`, "--format=%s"], { accept: [128] });
   return ran.code === 0 ? ran.stdout.split("\n").filter((line) => line.trim() !== "") : [];
 }
 
 /** The commits `git log` lists for `what`, each with its subject and what it says below. */
-export async function commitsText(root: string, what: readonly string[]): Promise<string> {
+export async function commitsText(root: Place, what: readonly string[]): Promise<string> {
   const ran = await git(root, ["log", "--no-merges", "-n100", "--format=- %h %s%n%w(0,4,4)%b", ...what], {
     maxOutput: FOR_AGENT_MAX,
     accept: [128],
@@ -393,7 +440,7 @@ export async function commitsText(root: string, what: readonly string[]): Promis
 }
 
 /** The branch this one follows on the server, as `origin/main`, where it follows one. */
-export async function upstreamOf(root: string): Promise<string | null> {
+export async function upstreamOf(root: Place): Promise<string | null> {
   const ran = await git(root, ["rev-parse", "-q", "--verify", "--abbrev-ref", "@{upstream}"], {
     accept: [1, 128],
   });
@@ -402,7 +449,7 @@ export async function upstreamOf(root: string): Promise<string | null> {
 }
 
 /** The files git does not know yet, so many of them at most. */
-export async function untrackedPaths(root: string, most: number): Promise<string[]> {
+export async function untrackedPaths(root: Place, most: number): Promise<string[]> {
   const ran = await git(root, ["ls-files", "--others", "--exclude-standard", "-z"], {
     maxOutput: 256 * 1024,
   });
@@ -422,7 +469,7 @@ export interface Base {
  * The branch a pull request would merge into: the one the server calls its main
  * branch, or else `main`, or else `master`, on the server before here.
  */
-export async function baseOf(root: string): Promise<Base | null> {
+export async function baseOf(root: Place): Promise<Base | null> {
   const head = await git(root, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], {
     accept: [1, 128],
   });
@@ -437,7 +484,7 @@ export async function baseOf(root: string): Promise<Base | null> {
 }
 
 /** The address of the remote called `origin`, where there is one. */
-export async function remoteAddress(root: string): Promise<string | null> {
+export async function remoteAddress(root: Place): Promise<string | null> {
   const ran = await git(root, ["remote", "get-url", "origin"], { accept: [1, 2, 128] });
   const address = ran.stdout.trim();
   return ran.code === 0 && address !== "" ? address : null;
@@ -445,7 +492,7 @@ export async function remoteAddress(root: string): Promise<string | null> {
 
 /** What a commit did to one file, as a patch. */
 export function commitDiffOf(
-  root: string,
+  root: Place,
   hash: string,
   path: string,
   whole = false,
@@ -465,7 +512,7 @@ export function commitDiffOf(
 }
 
 /** The files a commit changed, with their counts. */
-export async function commitFiles(root: string, hash: string): Promise<FileEntry[]> {
+export async function commitFiles(root: Place, hash: string): Promise<FileEntry[]> {
   const [names, numbers] = await Promise.all([
     git(root, ["show", "--format=", "--name-status", "-z", "-M", hash]),
     git(root, ["show", "--format=", "--numstat", "-z", "-M", hash]),
@@ -495,7 +542,7 @@ export async function commitFiles(root: string, hash: string): Promise<FileEntry
   return files;
 }
 
-export async function stashes(root: string): Promise<Stash[]> {
+export async function stashes(root: Place): Promise<Stash[]> {
   const ran = await git(root, ["stash", "list", `--format=${STASH_FORMAT}`]);
   return parseStashes(ran.stdout);
 }
@@ -505,7 +552,16 @@ export async function stashes(root: string): Promise<Stash[]> {
  * children, from every branch and tag. What it writes is read from the program's
  * output as it comes.
  */
-export function historyLog(root: string, skip: number, limit: number) {
+export async function historyLog(root: Place, skip: number, limit: number) {
+  try {
+    return await startLog(root, skip, limit);
+  } catch (error) {
+    if (root.machine !== undefined) machineFailure(root, error);
+    throw error;
+  }
+}
+
+function startLog(root: Place, skip: number, limit: number) {
   return lume.process.spawn(
     "git",
     [
@@ -521,11 +577,11 @@ export function historyLog(root: string, skip: number, limit: number) {
       "--remotes",
       "--tags",
     ],
-    { cwd: root, env: ENV },
+    { cwd: root.root, ...machineOf(root), env: ENV },
   );
 }
 
-export async function branches(root: string): Promise<Branch[]> {
+export async function branches(root: Place): Promise<Branch[]> {
   const ran = await git(root, [
     "for-each-ref",
     "--format=%(HEAD)%09%(refname)",

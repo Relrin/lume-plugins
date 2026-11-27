@@ -8,12 +8,13 @@
 # message from what is staged, writes a pull request for the branch, and reviews a
 # range of commits from the command line: `lume review main...HEAD`.
 #
-# Everything it does to the repository is done by the git on this machine. It reads no
-# file itself and connects to nothing.
+# Everything it does to the repository is done by git: the git on this machine, or, for
+# a terminal in WSL, over SSH or on a Rex server, the git on that machine, once you have
+# allowed it there. It reads no file itself and connects to nothing.
 schema = 1
 id = "addons.git-review"
 name = "Git review"
-version = "1.2.0"
+version = "1.3.0"
 description = "Review, stage and commit changes: diffs with notes for your agents, history, stashes."
 icon = "icons/git.svg"
 license = "Apache-2.0"
@@ -31,6 +32,9 @@ activation = [
 [permissions]
 # Git does the work: status, diffs, staging, commits, pushes. Nothing else is run.
 "process.run" = ["git"]
+# The same, on the other machines your terminals are on, each once you allow it there
+# with the button the review shows.
+"process.run-elsewhere" = ["git"]
 # Which folders the terminals are in, to find the repository, and when a command in
 # one of them has finished, to read it again.
 "workspace.read" = true

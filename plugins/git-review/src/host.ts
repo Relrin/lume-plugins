@@ -8,10 +8,16 @@
  * is kept with the plugin's data for each repository, so it is there again after a
  * restart. Nothing in the repository changes because of a mark or a note: rejected
  * hunks are reverted only when the user applies the review, and is asked first.
+ *
+ * A terminal need not be on this machine: one in WSL, over SSH or on a Rex server is
+ * somewhere else, and its repository is read with the git that is there. That needs the
+ * user's word for each machine, which the view asks for when the user presses its
+ * button, and never by itself.
  */
 
 import {
   type Args,
+  type Blocked,
   CALLS,
   type Display,
   DISPLAY_DEFAULT,
@@ -26,11 +32,15 @@ import {
   type Mark,
   markKey,
   type Job,
+  type Known,
+  type MachineFailure,
   type Note,
   type Opened,
   type Outcome,
+  type Place,
   type PullDraft,
   type Recipient,
+  samePlace,
   type SendAnswer,
   type Shown,
   SLOW,
@@ -60,6 +70,7 @@ import {
   reachable,
   recipientOf,
 } from "./host/recipients.ts";
+import { folderOf, knownOf, placeKey, reportedFolder, reportedPlace } from "./host/places.ts";
 import { reviewText, noteText } from "./host/review.ts";
 import { reviewVerb } from "./host/cli.ts";
 import { type Call, JobFailure, runJob } from "./host/jobs.ts";
@@ -69,8 +80,16 @@ import { canOpen, compareUrl, parseRemote } from "./host/remote.ts";
 /** The plugin that reaches agents, by the id its manifest gives it. */
 const AGENTS_PLUGIN = "addons.coding-agents";
 
-/** How often the tree is read while a view is open. */
+/**
+ * How often the tree is read while a view is open: on this machine, and on another,
+ * where each reading is a few commands that go there and back.
+ */
 const POLL_MS = 2000;
+const POLL_ELSEWHERE_MS = 5000;
+
+/** Why the plugin asks to run git on another machine, as the user is shown it. */
+const ALLOW_REASON =
+  "Git review runs git there to show the repository your terminal is in, and to stage and commit its changes.";
 
 /** How long after a session reported something the tree is read. */
 const SETTLE_MS = 400;
@@ -107,11 +126,18 @@ interface Read {
   readonly diff: FileDiff;
 }
 
-let root: string | null = null;
+/** The repository that is followed: its top folder, and its machine where that is another. */
+let root: Known | null = null;
 /** The repository the user chose, which is kept to until the workspace changes. */
 let pinned = false;
+/**
+ * The top folder of the repository each folder is in, or null for a folder git said
+ * is in none, by `placeKey`. A folder git could not be asked about is not kept here.
+ */
 const roots = new Map<string, string | null>();
-let known: string[] = [];
+let known: Known[] = [];
+/** The machines where repositories could not be looked for, and why, by machine. */
+const blocked = new Map<string, Blocked>();
 let tree: Tree | null = null;
 let problem: Snapshot["problem"] = null;
 let stashList: Stash[] = [];
@@ -134,9 +160,21 @@ function fail(code: string, message: string): never {
   throw new lume.LumeError(code, message);
 }
 
-function need(): string {
+function need(): Known {
   if (root === null) fail(FAILURES.noRepository, "No folder here is in a git repository.");
   return root;
+}
+
+/** The repository's folder, where it is one that this machine's agents can work in. */
+function folderHere(what: string): string {
+  const at = need();
+  if (at.machine !== undefined) {
+    fail(
+      FAILURES.elsewhere,
+      `Agents run on this machine, and this repository is on ${at.label ?? at.machine}: ${what}`,
+    );
+  }
+  return at.root;
 }
 
 function now(): number {
@@ -145,9 +183,14 @@ function now(): number {
 
 // What is kept between runs.
 
-const reviewKey = (of: string) => `review:${of}`;
+/**
+ * Where the review of a repository is kept. One on this machine is kept where it
+ * always was; one on another machine under a key that names the machine as well.
+ */
+const reviewKey = (of: Place) =>
+  of.machine === undefined ? `review:${of.root}` : `review@${of.machine}:${of.root}`;
 
-async function loadReview(of: string): Promise<Review> {
+async function loadReview(of: Place): Promise<Review> {
   const kept = (await lume.kv.get(reviewKey(of))) as Partial<Review> | null;
   return {
     marks: kept?.marks ?? {},
@@ -179,6 +222,7 @@ function snapshot(): Snapshot {
     repository: tree?.repository ?? null,
     problem,
     repositories: known,
+    blocked: [...blocked.values()],
     files: tree?.files ?? [],
     stashes: stashList,
     marks: review.marks,
@@ -221,7 +265,9 @@ function publish(): void {
       // Nothing to count draws no mark on the button.
       text: where && notify && paths.size > 0 ? String(paths.size) : "",
       tooltip: where
-        ? `${where.name} on ${where.branch ?? where.head ?? "no branch"}: ${
+        ? `${where.name}${where.machineLabel === undefined ? "" : ` (${where.machineLabel})`} on ${
+            where.branch ?? where.head ?? "no branch"
+          }: ${
             paths.size === 0 ? "nothing changed" : `${paths.size} changed`
           }`
         : "No git repository here",
@@ -236,33 +282,99 @@ function publish(): void {
 
 // Which repository.
 
-async function rootFor(folder: string): Promise<string | null> {
-  const tidy = tidyPath(folder);
-  if (roots.has(tidy)) return roots.get(tidy) ?? null;
-  const found = await gitio.rootOf(folder).catch(() => null);
-  roots.set(tidy, found);
-  return found;
+/** The kinds of failure that say a machine cannot be used now, and not anything of a folder. */
+const MACHINE_KINDS: readonly string[] = [
+  FAILURES.notAllowed,
+  FAILURES.signIn,
+  FAILURES.notConnected,
+  FAILURES.noGit,
+];
+
+/** Keeps why a folder of another machine could not be looked at, to be shown with its machine. */
+function block(folder: Known, error: unknown): void {
+  const machine = folder.machine;
+  if (machine === undefined) return;
+  const code = error instanceof lume.LumeError ? String(error.code) : FAILURES.failed;
+  const told = (error instanceof lume.LumeError ? error.data : null) as Partial<MachineFailure> | null;
+  blocked.set(machine, {
+    machine,
+    label: typeof told?.label === "string" ? told.label : (folder.label ?? machine),
+    code,
+    message: error instanceof Error ? error.message : String(error),
+  });
+}
+
+/**
+ * The repository a folder is in, on the folder's machine. What git said is kept; a
+ * folder git could not be asked about is not taken to be in no repository, and is
+ * asked about again the next time.
+ */
+async function rootFor(folder: Known): Promise<Known | null> {
+  const key = placeKey({ ...folder, root: tidyPath(folder.root) });
+  const kept = roots.get(key);
+  if (kept !== undefined) return kept === null ? null : knownOf(folder.machine, folder.label, kept);
+  let found: string | null;
+  try {
+    found = await gitio.rootOf(folder);
+  } catch (error) {
+    block(folder, error);
+    return null;
+  }
+  if (folder.machine !== undefined) blocked.delete(folder.machine);
+  roots.set(key, found);
+  return found === null ? null : knownOf(folder.machine, folder.label, found);
+}
+
+/**
+ * The folders the terminals are in, and the workspace's own first: of this machine,
+ * and of the other machines sessions are on, where the session's place names one.
+ */
+async function folders(): Promise<{ folders: Known[]; machines: Set<string> }> {
+  const found: Known[] = [];
+  const machines = new Set<string>();
+  const workspace = await lume.workspace.root().catch(() => null);
+  if (typeof workspace === "string" && workspace !== "") found.push({ root: workspace });
+  const sessions = await lume.sessions.list().catch(() => []);
+  for (const session of sessions) {
+    if (session.exited) continue;
+    if (session.place) {
+      machines.add(session.place.machine);
+      const there = reportedPlace(session.place);
+      if (there !== null) found.push(there);
+    } else if (session.cwd) {
+      found.push({ root: folderOf(session.cwd) });
+    }
+  }
+  return { folders: found, machines };
 }
 
 /** The repositories the workspace's folders are in, the root folder's first. */
-async function findRepositories(): Promise<string[]> {
-  const folders: string[] = [];
-  const workspace = await lume.workspace.root().catch(() => null);
-  if (typeof workspace === "string" && workspace !== "") folders.push(workspace);
-  const sessions = await lume.sessions.list().catch(() => []);
-  for (const session of sessions) {
-    if (!session.exited && session.cwd) folders.push(session.cwd);
+async function findRepositories(): Promise<Known[]> {
+  const seen = await folders();
+  // A machine no session is on any more is not one to say anything of.
+  for (const machine of [...blocked.keys()]) {
+    if (!seen.machines.has(machine)) blocked.delete(machine);
   }
-  const found: string[] = [];
-  for (const folder of folders) {
-    const of = await rootFor(folder);
-    if (of !== null && !found.includes(of)) found.push(of);
+  const looked = await Promise.all(seen.folders.map(rootFor));
+  const found: Known[] = [];
+  for (const of of looked) {
+    if (of !== null && !found.some((one) => samePlace(one, of))) found.push(of);
   }
   return found;
 }
 
-async function use(next: string | null): Promise<void> {
-  if (next === root) return;
+/** The repository that was last followed, as it was kept: a folder of this machine, or a place. */
+function lastOf(kept: unknown): Place | null {
+  if (typeof kept === "string" && kept !== "") return { root: kept };
+  const told = (kept ?? {}) as Record<string, unknown>;
+  const machine = told["machine"];
+  const folder = told["root"];
+  if (typeof machine !== "string" || machine === "" || typeof folder !== "string") return null;
+  return { machine, root: folder };
+}
+
+async function use(next: Known | null): Promise<void> {
+  if (next === root || samePlace(next, root)) return;
   root = next;
   tree = null;
   stashList = [];
@@ -270,17 +382,22 @@ async function use(next: string | null): Promise<void> {
   review = next === null ? { marks: {}, notes: [] } : await loadReview(next);
   shown = review.shown ?? { kind: "none" };
   treeRevision += 1;
-  if (next !== null) lume.kv.set("root", next).catch(() => undefined);
+  if (next === null) return;
+  // One of this machine is kept as it always was: its folder alone.
+  const kept: Json =
+    next.machine === undefined ? next.root : { machine: next.machine, root: next.root };
+  lume.kv.set("root", kept).catch(() => undefined);
 }
 
 async function choose(): Promise<void> {
   known = await findRepositories();
-  if (root !== null && (pinned || known.includes(root))) {
-    if (!known.includes(root)) known = [root, ...known];
+  const now = root;
+  if (now !== null && (pinned || known.some((one) => samePlace(one, now)))) {
+    if (!known.some((one) => samePlace(one, now))) known = [now, ...known];
     return;
   }
-  const last = (await lume.kv.get("root").catch(() => null)) as string | null;
-  await use(typeof last === "string" && known.includes(last) ? last : (known[0] ?? null));
+  const last = lastOf(await lume.kv.get("root").catch(() => null));
+  await use(known.find((one) => samePlace(one, last)) ?? known[0] ?? null);
 }
 
 // Reading the tree.
@@ -412,14 +529,21 @@ async function readNow(force: boolean): Promise<void> {
   try {
     if (root === null) await choose();
     if (root === null) {
-      problem = { code: FAILURES.noRepository, message: "No folder here is in a git repository." };
+      // Where nothing was found here, a machine that could not be looked at says why.
+      const before = JSON.stringify(problem);
+      const [why] = blocked.values();
+      problem = why
+        ? { code: why.code, message: why.message, machine: why.machine, label: why.label }
+        : { code: FAILURES.noRepository, message: "No folder here is in a git repository." };
       tree = null;
+      if (JSON.stringify(problem) !== before) publish();
       return;
     }
     const read = await gitio.readTree(root, tree);
     const changed = tree === null || read.print !== tree.print;
     tree = read;
     problem = null;
+    if (root.machine !== undefined) blocked.delete(root.machine);
     if (changed || force) {
       treeRevision += 1;
       reads.clear();
@@ -448,12 +572,20 @@ async function readNow(force: boolean): Promise<void> {
     const code = error instanceof lume.LumeError ? String(error.code) : "failed";
     const message = error instanceof Error ? error.message : String(error);
     if (problem?.message === message) return;
-    problem = { code, message };
+    const told = (error instanceof lume.LumeError ? error.data : null) as Partial<MachineFailure> | null;
+    const there =
+      root?.machine !== undefined && (MACHINE_KINDS.includes(code) || code === FAILURES.folderGone)
+        ? { machine: root.machine, label: typeof told?.label === "string" ? told.label : (root.label ?? root.machine) }
+        : {};
+    problem = { code, message, ...there };
     // A folder that is no repository any more is let go of.
-    if (code === FAILURES.noGit || /not a git repository/i.test(message)) {
+    if (code === FAILURES.noGit || code === FAILURES.folderGone || /not a git repository/i.test(message)) {
       roots.clear();
       tree = null;
     }
+    // A machine that cannot be used now: what was read there is not shown as if it were
+    // still so. The repository stays the one followed, and is read again once it can be.
+    if (MACHINE_KINDS.includes(code)) tree = null;
   }
   if (shown.kind === "file" && !entryOf(shown.path, shown.staged)) {
     // What was on show was committed, staged or reverted: its other half, if it has one.
@@ -531,7 +663,8 @@ async function sendToAgent(to: Recipient, text: string): Promise<void> {
           ...(to.agent === undefined ? {} : { agent: to.agent }),
           // Named neither: whatever reviews are done with.
           ...(to.profile === undefined && to.agent === undefined ? { job: "review" } : {}),
-          cwd: need(),
+          // Never a folder of another machine, which would be taken for one of this one.
+          cwd: folderHere("a new agent session cannot be started for it."),
           text,
         })
   ) as { ticket: string };
@@ -568,6 +701,7 @@ const draftKey = (from: From, ticket: string) => `${from.instance}:${ticket}`;
 async function draft(
   job: Job,
   prompt: string,
+  cwd: string,
   ticket: string,
   from: From,
 ): Promise<{ text: string; stopped: boolean }> {
@@ -575,7 +709,7 @@ async function draft(
   const held: { run?: string; stopped: boolean } = { stopped: stoppedEarly.delete(key) };
   drafts.set(key, held);
   try {
-    return await runJob(agents, job, prompt, need(), {
+    return await runJob(agents, job, prompt, cwd, {
       onTicket: (run) => {
         held.run = run;
       },
@@ -596,13 +730,13 @@ async function draft(
 }
 
 /** Where the repository is kept, read from the address of `origin`. */
-async function remoteOf(where: string) {
+async function remoteOf(where: Place) {
   const address = await gitio.remoteAddress(where).catch(() => null);
   return address === null ? null : parseRemote(address);
 }
 
 /** The branch here and the one a pull request from it would merge into. */
-async function pullEnds(where: string): Promise<{ branch: string; base: gitio.Base }> {
+async function pullEnds(where: Place): Promise<{ branch: string; base: gitio.Base }> {
   const branch = tree?.repository.branch;
   if (!branch) fail(FAILURES.failed, "There is no branch checked out to make a pull request from.");
   const base = await gitio.baseOf(where);
@@ -691,6 +825,32 @@ async function applyReview(): Promise<number> {
   return hunks;
 }
 
+// Other machines.
+
+function machineArg(args: Args["machine"] | null): string {
+  const machine = args?.machine;
+  if (typeof machine !== "string" || machine === "") fail("invalid", "A machine is named.");
+  return machine;
+}
+
+/** What to call a machine, by what was last heard of it. */
+function machineLabel(machine: string): string {
+  return (
+    blocked.get(machine)?.label ??
+    known.find((one) => one.machine === machine)?.label ??
+    (root?.machine === machine ? root.label : undefined) ??
+    machine
+  );
+}
+
+/** After the user allowed a machine or signed in there: its folders are looked at again. */
+async function lookAgain(machine: string): Promise<Snapshot> {
+  blocked.delete(machine);
+  if (problem?.machine === machine) problem = null;
+  known = await findRepositories();
+  return changed();
+}
+
 // The calls.
 
 type From = { readonly view: string; readonly instance: string };
@@ -704,18 +864,43 @@ const handlers: Record<string, Handler> = {
 
   [CALLS.refresh]: async () => {
     roots.clear();
+    if (tree === null && !pinned) await use(null);
     known = await findRepositories();
     await findAgents();
     return changed();
   },
 
-  [CALLS.useRepository]: async (args: { root: string }) => {
-    const found = await rootFor(args.root);
-    if (found === null) fail(FAILURES.noRepository, `${args.root} is not in a git repository.`);
+  [CALLS.useRepository]: async (args: Args["useRepository"]) => {
+    const machine = typeof args.machine === "string" && args.machine !== "" ? args.machine : undefined;
+    const label = known.find((one) => one.machine !== undefined && one.machine === machine)?.label;
+    const found = await rootFor(knownOf(machine, label, args.root));
+    if (found === null) {
+      const why = machine === undefined ? undefined : blocked.get(machine);
+      if (why) fail(why.code, why.message);
+      fail(FAILURES.noRepository, `${args.root} is not in a git repository.`);
+    }
     pinned = true;
     await use(found);
-    if (!known.includes(found)) known = [found, ...known];
+    if (!known.some((one) => samePlace(one, found))) known = [found, ...known];
     return changed();
+  },
+
+  // Only ever on the user's press of the view's button: the window's question is raised
+  // at once, and a no stands for a while.
+  [CALLS.allowMachine]: async (args: Args["machine"]) => {
+    const machine = machineArg(args);
+    if (!(await lume.machines.allow(machine, ALLOW_REASON))) {
+      fail(FAILURES.declined, `Git review was not allowed on ${machineLabel(machine)}.`);
+    }
+    return lookAgain(machine);
+  },
+
+  [CALLS.signIn]: async (args: Args["machine"]) => {
+    const machine = machineArg(args);
+    if (!(await lume.machines.signIn(machine))) {
+      fail(FAILURES.declined, `You did not sign in to ${machineLabel(machine)}.`);
+    }
+    return lookAgain(machine);
   },
 
   [CALLS.diff]: async (args: Args["diff"]): Promise<FileDiff> => {
@@ -1081,6 +1266,7 @@ const handlers: Record<string, Handler> = {
   },
 
   [CALLS.draftCommit]: async (args: { ticket: string }, from: From): Promise<Drafted> => {
+    const cwd = folderHere("an agent cannot write its commit message.");
     const where = need();
     if (!(tree?.files ?? []).some((file) => file.staged)) {
       fail(FAILURES.nothingToCommit, "Stage a change first.");
@@ -1089,11 +1275,13 @@ const handlers: Record<string, Handler> = {
       gitio.changesOf(where, ["--cached"]),
       gitio.lastSubjects(where, 8),
     ]);
-    const ran = await draft("commit", commitPrompt(changes, subjects), args.ticket, from);
+    const ran = await draft("commit", commitPrompt(changes, subjects), cwd, args.ticket, from);
     return { message: tidyMessage(ran.text), stopped: ran.stopped };
   },
 
   [CALLS.draftPull]: async (args: { ticket: string }, from: From): Promise<PullDraft> => {
+    // Asked before the branch is pushed for it.
+    const cwd = folderHere("an agent cannot write its pull request.");
     const where = need();
     const { branch, base } = await pullEnds(where);
     // The page compares what is on the server, so the branch goes there first.
@@ -1112,6 +1300,7 @@ const handlers: Record<string, Handler> = {
     const ran = await draft(
       "pr",
       pullPrompt(branch, base.name, commits, changes),
+      cwd,
       args.ticket,
       from,
     );
@@ -1166,7 +1355,7 @@ const handlers: Record<string, Handler> = {
   },
 };
 
-async function pushNow(where: string, force: boolean): Promise<void> {
+async function pushNow(where: Place, force: boolean): Promise<void> {
   const branch = tree?.repository.branch;
   if (!branch) fail(FAILURES.failed, "There is no branch checked out to push.");
   const args = ["push", "-q", ...(force ? ["--force-with-lease"] : [])];
@@ -1243,11 +1432,20 @@ function tick(): void {
   void refresh();
 }
 
+/** How long to the next reading: longer for a repository on another machine. */
+function period(): number {
+  return root?.machine === undefined ? POLL_MS : POLL_ELSEWHERE_MS;
+}
+
 function following(): void {
   if (open > 0 && poll === null) {
-    poll = lume.timers.setInterval(tick, POLL_MS);
+    poll = lume.timers.setTimeout(() => {
+      poll = null;
+      tick();
+      following();
+    }, period());
   } else if (open === 0 && poll !== null) {
-    lume.timers.clearInterval(poll);
+    lume.timers.clearTimeout(poll);
     poll = null;
   }
 }
@@ -1272,28 +1470,55 @@ function soon(): void {
   }, SETTLE_MS);
 }
 
-lume.sessions.onEvent((report) => {
-  if (report.kind === "cwd") {
-    const details = report.details as { cwd?: string } | null;
-    const folder = typeof details?.cwd === "string" ? details.cwd : null;
-    if (folder !== null) {
-      void rootFor(folder).then(async (found) => {
-        if (found === null) return;
-        if (!known.includes(found)) known = [...known, found];
-        // The repository the user last went into is the one that is followed.
-        if (!pinned && found !== root) {
-          await use(found);
-          await refresh(true);
-        }
-      });
+/** Where each session was last said to be, so that a place said again is not news. */
+const placeOfSession = new Map<string, string>();
+
+/** A terminal went into a folder: the repository it is in is the one that is followed. */
+function follow(folder: Known): void {
+  void rootFor(folder).then(async (found) => {
+    if (found === null) {
+      // A machine that could not be looked at says so, with its button.
+      if (folder.machine !== undefined && blocked.has(folder.machine)) publish();
+      return;
     }
+    if (!known.some((one) => samePlace(one, found))) known = [...known, found];
+    // The repository the user last went into is the one that is followed.
+    if (!pinned && !samePlace(found, root)) {
+      await use(found);
+      await refresh(true);
+    }
+  });
+}
+
+lume.sessions.onEvent((report) => {
+  let moved = false;
+  if (report.kind === "cwd") {
+    // A session of this machine says where it is as an address: `{ url }`.
+    const folder = reportedFolder(report.details);
+    if (folder !== null) {
+      placeOfSession.delete(report.session);
+      follow({ root: folder });
+      moved = true;
+    }
+  } else if (report.kind === "place") {
+    // One of another machine says it again with every change of its state.
+    const there = reportedPlace(report.details);
+    const key = there === null ? "" : placeKey(there);
+    if (there !== null && placeOfSession.get(report.session) !== key) {
+      placeOfSession.set(report.session, key);
+      follow(there);
+      moved = true;
+    }
+  } else if (report.kind === "exit") {
+    placeOfSession.delete(report.session);
   }
-  if (report.kind === "cwd" || report.kind === "command_finished") soon();
+  if (moved || report.kind === "command_finished") soon();
 });
 
 lume.workspace.onChange(() => {
   pinned = false;
   roots.clear();
+  blocked.clear();
   root = null;
   tree = null;
   void refresh(true);

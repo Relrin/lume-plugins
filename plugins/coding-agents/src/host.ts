@@ -27,7 +27,19 @@ import { Chats, type Offer } from "./host/chats.ts";
 import { folderOf, type ListRow, listLines, runVerb } from "./host/cli.ts";
 import { OFFER_MODELS_MAX, type Offers, onWindows, profileLists, skippedNote, terminalLaunch } from "./host/launch.ts";
 import { type RunArgs, Runs } from "./host/runs.ts";
-import { jobsOf, pickStart, shownText, startsOf, type Targets, type TargetSession } from "./host/services.ts";
+import {
+  askedElsewhere,
+  cannotRunThere,
+  type Elsewhere,
+  elsewhereOf,
+  jobsOf,
+  namedWith,
+  pickStart,
+  shownText,
+  startsOf,
+  type Targets,
+  type TargetSession,
+} from "./host/services.ts";
 import {
   type AgentDef,
   type AgentRow,
@@ -290,6 +302,8 @@ interface TerminalAgent {
   readonly program: string;
   readonly title: string;
   readonly cwd?: string;
+  /** Where it is, if that is another machine: there its folder is a path of that machine's. */
+  readonly place?: Elsewhere;
   /** Which of the agents the plugin knows it is, where it is one. */
   readonly agent?: string;
 }
@@ -396,11 +410,13 @@ async function terminalAgents(): Promise<TerminalAgent[]> {
     const program = def ? plain(def.tui.program) : running.find((name) => names.includes(name));
     if (program === undefined) continue;
     const agent = def ?? defs.find((one) => plain(one.tui.program) === program);
+    const place = elsewhereOf(session.place);
     found.push({
       pane: session.pane,
       program,
       title: session.title ?? program,
       ...(session.cwd ? { cwd: session.cwd } : {}),
+      ...(place ? { place } : {}),
       ...(agent ? { agent: agent.id } : {}),
     });
   }
@@ -639,9 +655,11 @@ async function targets(): Promise<Targets> {
     pane: one.pane,
     kind: "terminal" as const,
     ...(one.agent ? { agent: one.agent } : {}),
-    label: defs.find((agent) => agent.id === one.agent)?.label ?? one.program,
+    // One on another machine is named with it, so that it is not taken for one here.
+    label: namedWith(defs.find((agent) => agent.id === one.agent)?.label ?? one.program, one.place),
     title: one.title,
     ...(one.cwd ? { cwd: one.cwd } : {}),
+    ...(one.place ? { place: one.place } : {}),
   }));
   for (const [pane, known] of await paneRecords()) {
     if (known.form !== "ui" || known.chat === undefined || known.agent === undefined) continue;
@@ -681,6 +699,9 @@ lume.services.export("start", async (args) => {
     throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
   }
   const job = asked["job"];
+  // A folder of another machine is not one here: no chat is opened for it.
+  const there = askedElsewhere(asked);
+  if (there) cannotRunThere("A new agent session", there);
   const current = await readConfig();
   const here = await workspace();
   const defs = agentsOf(current);
@@ -728,6 +749,8 @@ lume.services.export("start", async (args) => {
 // held open a short while for more.
 lume.services.export("run", async (args) => {
   const asked = record(args);
+  const there = askedElsewhere(asked);
+  if (there) cannotRunThere("The agent", there);
   const job = asked["job"];
   const started = await runs.start({
     prompt: typeof asked["prompt"] === "string" ? asked["prompt"] : "",
@@ -945,7 +968,17 @@ async function swapIn(old: string, made: string): Promise<void> {
   await lume.layout.apply({ type: "focus", target: { type: "pane", pane: made } }).catch(() => {});
 }
 
-/** A terminal that runs an agent becomes that agent's chat, where the terminal was. */
+/** Where the session in a pane is, if that is another machine. */
+async function placeOfPane(pane: string): Promise<Elsewhere | undefined> {
+  const sessions = await lume.sessions.list().catch(() => []);
+  const session = sessions.find((one) => one.pane === pane && !one.exited);
+  return elsewhereOf(session?.place);
+}
+
+/**
+ * A terminal that runs an agent becomes that agent's chat, where the terminal was. A
+ * terminal on another machine cannot: the chat's agent runs on this machine.
+ */
 async function toUi(pane: string): Promise<void> {
   const current = await readConfig();
   const before = (await paneRecords()).get(pane);
@@ -954,6 +987,9 @@ async function toUi(pane: string): Promise<void> {
   const defs = agentsOf(current);
   const agent = defs.find((one) => one.id === known?.agent) ?? defs.find((one) => running && plain(one.tui.program) === running.program);
   if (!agent) fail(ERRORS.notRunning, "No coding agent that the plugin knows is running in that pane.");
+  // The chat would run here, in a folder of this machine, and end the terminal there.
+  const there = running?.place ?? (await placeOfPane(pane));
+  if (there) cannotRunThere(`${agent.label} as a chat`, there);
   if (!agent.acp) {
     fail(ERRORS.notInstalled, `${agent.label} has no program set that the chat can talk to. Set one in the plugin's settings view.`);
   }

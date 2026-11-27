@@ -7,7 +7,7 @@
  * while, so a long review is many calls.
  */
 
-import { FAILURES } from "../shared.ts";
+import { FAILURES, type Place } from "../shared.ts";
 import * as gitio from "./git.ts";
 import { type Call, startJob, stepJob } from "./jobs.ts";
 import { reviewPrompt } from "./prompts.ts";
@@ -57,7 +57,7 @@ interface Subject {
 }
 
 /** The changes that are not committed: staged, not staged, and the names of new files. */
-async function uncommitted(root: string): Promise<Subject> {
+async function uncommitted(root: Place): Promise<Subject> {
   const committed = await gitio.isCommit(root, "HEAD");
   const [changes, untracked] = await Promise.all([
     gitio.changesOf(root, committed ? gitio.commits("HEAD") : ["--cached"]),
@@ -70,7 +70,7 @@ async function uncommitted(root: string): Promise<Subject> {
  * What a range that was typed names. With none: what the branch has that the one it
  * follows on the server has not, or else what is not committed.
  */
-async function subjectOf(root: string, range: string | undefined): Promise<Subject> {
+async function subjectOf(root: Place, range: string | undefined): Promise<Subject> {
   if (range === undefined) {
     const upstream = await gitio.upstreamOf(root);
     if (upstream !== null) {
@@ -119,13 +119,14 @@ export async function reviewVerb(call: Call, args: unknown): Promise<VerbStep> {
       return { err: `lume review: ${parsed.why}\n${REVIEW_USAGE}\n`, code: 2 };
     }
     const cwd = typeof asked["cwd"] === "string" ? asked["cwd"] : "";
-    const root = cwd === "" ? null : await gitio.rootOf(cwd).catch(() => null);
+    // What the command line is typed in is a folder of this machine.
+    const root = cwd === "" ? null : await gitio.rootOf({ root: cwd }).catch(() => null);
     if (root === null) {
       return { err: `lume review: not a git repository: ${cwd === "" ? "(no folder)" : cwd}\n`, code: 2 };
     }
     let subject: Subject;
     try {
-      subject = await subjectOf(root, parsed.range);
+      subject = await subjectOf({ root }, parsed.range);
     } catch (error) {
       // Git did not know the commits that were typed, or could not read them.
       const typed = codeOf(error) === FAILURES.failed || codeOf(error) === "invalid";

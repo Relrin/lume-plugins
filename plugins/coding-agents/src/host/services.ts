@@ -18,9 +18,57 @@ export interface TargetSession {
   /** The agent's name, or its program's. */
   readonly label: string;
   readonly title: string;
+  /** Its folder, as a path of this machine. */
   readonly cwd?: string;
+  /** Where it is, if that is another machine: the machine, and the folder there. */
+  readonly place?: Elsewhere;
   /** A chat whose agent is in the middle of a turn. */
   readonly busy?: boolean;
+}
+
+/**
+ * Where a terminal is that is not on this machine: in WSL, over SSH or on a Rex server.
+ * Its folder is a path of that machine's, and is never taken for one of this one.
+ */
+export interface Elsewhere {
+  readonly machine: string;
+  readonly label: string;
+  readonly folder?: string;
+}
+
+/** Where a session is, as Lume gives it, if that is another machine. */
+export function elsewhereOf(place: unknown): Elsewhere | undefined {
+  const told = (typeof place === "object" && place !== null ? place : {}) as Record<string, unknown>;
+  const machine = told["machine"];
+  if (typeof machine !== "string" || machine === "") return undefined;
+  const label = typeof told["label"] === "string" && told["label"] !== "" ? told["label"] : machine;
+  const folder = told["folder"];
+  return { machine, label, ...(typeof folder === "string" && folder !== "" ? { folder } : {}) };
+}
+
+/** An agent's name, with the machine it is on where that is another: "Claude Code on devbox". */
+export function namedWith(label: string, place: Elsewhere | undefined): string {
+  return place === undefined ? label : `${label} on ${place.label}`;
+}
+
+/**
+ * The failure of something that would run an agent for a terminal or a folder of another
+ * machine. Agents run on this machine, and a folder there is not one here: nothing is
+ * started, and nothing falls back to a folder of this machine.
+ */
+export function cannotRunThere(what: string, place: Pick<Elsewhere, "machine" | "label">): never {
+  fail(ERRORS.elsewhere, `${what} cannot run on ${place.label}: agents run on this machine only.`, {
+    machine: place.machine,
+    label: place.label,
+  });
+}
+
+/**
+ * The machine a caller named, as `machine` (and `label`) beside the rest of what it
+ * asks: a folder there, which this plugin cannot work in.
+ */
+export function askedElsewhere(asked: Record<string, unknown>): Elsewhere | undefined {
+  return elsewhereOf({ machine: asked["machine"], label: asked["label"] });
 }
 
 /** Something a new session can be started with: a profile, or an agent as it is. */

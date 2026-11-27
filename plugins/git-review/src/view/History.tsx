@@ -270,7 +270,7 @@ export function History() {
   const repository = snapshot.repository;
   const { loaded, loading, version, older } = useHistory(
     // Read again when the branch moves: a commit was made, undone, pulled or switched to.
-    `${repository?.root ?? ""}\n${repository?.head ?? ""}\n${repository?.branch ?? ""}`,
+    `${repository?.machine ?? ""}\n${repository?.root ?? ""}\n${repository?.head ?? ""}\n${repository?.branch ?? ""}`,
   );
 
   const scroller = useRef<HTMLDivElement>(null);

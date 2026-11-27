@@ -22,6 +22,7 @@ import { labelOf } from "../host/recipients.ts";
 import { FileHunks } from "./Diff.tsx";
 import { Icon } from "./icons.tsx";
 import { count, keyFor, progress, splitPath, stateOf } from "./model.ts";
+import { NoRepository } from "./Problem.tsx";
 import { useRecipients } from "./recipients.tsx";
 import { StatusLetter } from "./StatusLetter.tsx";
 import { useReview } from "./store.tsx";
@@ -381,20 +382,7 @@ export function ReviewView() {
     if (next) run(CALLS.show, { shown: { kind: "file", path: next.path, staged: next.staged } });
   };
 
-  if (repository === null) {
-    return (
-      <main className="rv-pane">
-        <div className="rv-allclear">
-          {snapshot.problem?.message ?? "No folder here is in a git repository."}
-          <div>
-            <button type="button" className="rv-btn" onClick={() => run(CALLS.refresh)}>
-              Look again
-            </button>
-          </div>
-        </div>
-      </main>
-    );
-  }
+  if (repository === null) return <NoRepository snapshot={snapshot} />;
 
   if (shown.kind === "commit") {
     const path = shown.path ?? "";

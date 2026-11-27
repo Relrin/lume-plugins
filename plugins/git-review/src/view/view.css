@@ -93,6 +93,40 @@ button:focus-visible,
   text-align: center;
 }
 
+.rv-allclear-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+/* The other machines that could not be looked at, above the repository that could. */
+
+.rv-blocked {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--rv-ring);
+}
+
+.rv-blocked-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  color: var(--rv-dim);
+  font-size: 11.5px;
+}
+
+.rv-blocked-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .rv-plain {
   padding: 24px 16px;
   color: var(--rv-dim);
