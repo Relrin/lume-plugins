@@ -347,7 +347,7 @@ packages:
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
   '@lume/plugin-api@file:vendor/lume-plugin-api-1.0.0.tgz':
-    resolution: {integrity: sha512-D4sxb4jQgacSmVSv4HHtJcSqaSB1DyBC6n1XZ5Nwp90SERVBJQvFSp7npeQxfS81Zqv15AKbHmXOEoZZajaAcA==, tarball: file:vendor/lume-plugin-api-1.0.0.tgz}
+    resolution: {integrity: sha512-FXm0DWYBpsjkDAb0SrcItad0BhWaUUwNizWUOGCwBT8RBLjbfgAo/kZb8D5EJP8/FtMlKcVh0uFldyq1bxcKXQ==, tarball: file:vendor/lume-plugin-api-1.0.0.tgz}
     version: 1.0.0
 
   '@lume/plugin-kit@file:vendor/lume-plugin-kit-1.0.0.tgz':

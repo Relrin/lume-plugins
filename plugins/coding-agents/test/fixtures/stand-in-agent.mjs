@@ -298,6 +298,40 @@ function serve() {
       await say(session, "agent_message_chunk", "Brave mode is on now.");
       return "end_turn";
     }
+    if (/\bsubagents\b/i.test(text)) {
+      // Two subagents, as Claude Code's Task starts them, each with a tool run under it.
+      const tasks = [
+        { id: "sub1", title: "Audit billing tests", path: "tests/invoice_4471.rs" },
+        { id: "sub2", title: "Update API schema", path: "api/schema/openapi.yaml" },
+      ];
+      for (const task of tasks) {
+        update(id, {
+          sessionUpdate: "tool_call",
+          toolCallId: task.id,
+          title: task.title,
+          kind: "think",
+          status: "in_progress",
+          rawInput: { description: task.title, subagent_type: "general-purpose", prompt: task.title },
+        });
+      }
+      for (const task of tasks) {
+        await sleep(1500);
+        if (session.cancelled) return "cancelled";
+        update(id, {
+          sessionUpdate: "tool_call",
+          toolCallId: `${task.id}-edit`,
+          title: `Edit ${task.path}`,
+          kind: "edit",
+          status: "completed",
+          locations: [{ path: task.path }],
+          _meta: { claudeCode: { parentToolUseId: task.id } },
+        });
+        await sleep(1500);
+        update(id, { sessionUpdate: "tool_call_update", toolCallId: task.id, status: "completed" });
+      }
+      await say(session, "agent_message_chunk", "Both subagents are done.");
+      return "end_turn";
+    }
     if (/\bshort\b/i.test(text)) {
       await say(session, "agent_message_chunk", "A short answer, as asked.");
       return "end_turn";

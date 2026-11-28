@@ -121,6 +121,37 @@ describe("the sidebar's code", () => {
     expect(fake.commands.at(-1)).toEqual({ id: "lume.panel.toggle", args: { panel: "addons.sidebar.sidebar" } });
   });
 
+  it("opens a terminal for a new session while Coding agents is not there", async () => {
+    expect(snapshots().at(-1)!.agents).toBe("missing");
+    const before = fake.commands.length;
+    await fake.call(CALLS.newSession, { name: "web" });
+    expect(fake.commands.slice(before)).toEqual([{ id: "lume.tab.new", args: null }]);
+  });
+
+  it("lists the agents once Coding agents answers, and reads them again when it says they changed", async () => {
+    fake.panes = [{ pane: "chat", workspace: "acme" }];
+    fake.agents = [{ key: "c1", pane: "chat", kind: "chat", agent: "claude", label: "Claude Code", title: "Fix it", state: "work", since: 5, subs: [] }];
+    fake.tell("session", { kind: "exit", session: "9" });
+    await settle(30);
+    const acme = () => snapshots().at(-1)!.hosts[0]!.spaces.find((space) => space.name === "acme")!;
+    expect(snapshots().at(-1)!.agents).toBe("on");
+    expect(acme().items.map((item) => `${item.key}:${item.state}`)).toContain("c1:work");
+    fake.agents = [{ ...(fake.agents[0] as object), state: "wait" }];
+    fake.tell("agents", { revision: 2 });
+    await settle(30);
+    expect(acme().items.map((item) => `${item.key}:${item.state}`)).toContain("c1:wait");
+  });
+
+  it("starts a new session in a workspace, putting that one on show first", async () => {
+    fake.workspaces = fake.workspaces.map((one) => ({ ...one, current: one.name === "web" }));
+    fake.tell("workspaces", fake.workspaces);
+    await settle(30);
+    const before = fake.commands.length;
+    await fake.call(CALLS.newSession, { name: "acme" });
+    expect(fake.commands.slice(before)).toEqual([{ id: "lume.workspace.switch", args: { name: "acme" } }]);
+    expect(fake.called.at(-1)).toEqual({ plugin: "addons.coding-agents", name: "start", args: { job: "sessions" } });
+  });
+
   it("stops sending once the view closes", async () => {
     fake.closeView();
     const before = fake.posts.length;

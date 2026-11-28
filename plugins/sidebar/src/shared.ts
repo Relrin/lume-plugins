@@ -9,6 +9,7 @@ export const CALLS = {
   openFolder: "open-folder",
   emptyWorkspace: "empty-workspace",
   newTerminal: "new-terminal",
+  newSession: "new-session",
   pin: "pin",
 } as const;
 
@@ -48,6 +49,9 @@ export const PRESETS: Readonly<Record<Detail, Flags>> = {
   minimal: { branch: false, git: false, pr: false, time: false, subs: false, quiet: true },
 };
 
+/** The add-on the agents are asked of, and its service and event. */
+export const AGENTS = { plugin: "addons.coding-agents", sessions: "sessions", start: "start" } as const;
+
 /** The sidebar's settings, as the configuration has them. */
 export interface Settings {
   readonly layout: "tabs" | "split";
@@ -75,17 +79,38 @@ export function flagsOf(settings: Settings): Flags {
 /** Where a session of the list is in its life. */
 export type ItemState = "wait" | "work" | "done" | "idle";
 
-/** Something that runs in a workspace: a terminal, for now. */
-export interface Item {
-  /** What it is known by across restarts of the view: its session. */
+/** The order the states are listed in: what needs the user first. */
+export const STATES: readonly ItemState[] = ["wait", "work", "done", "idle"];
+
+/** How an agent's row is marked: by the agent, where the sidebar has a mark for it. */
+export type Tile = "claude" | "codex" | "local" | "other";
+
+/** A subagent an agent started. */
+export interface Sub {
   readonly key: string;
-  readonly type: "term";
+  readonly title: string;
+  readonly state: ItemState;
+  /** When it came to its state, in milliseconds since 1970. */
+  readonly since: number;
+}
+
+/** Something that runs in a workspace: a plain terminal, or an agent. */
+export interface Item {
+  /** What it is known by across restarts of the view: its session, or the agent session's key. */
+  readonly key: string;
+  readonly type: "term" | "agent";
   readonly title: string;
   /** The machine it runs on, when that is not the workspace's own. */
   readonly sub?: string;
   /** The pane that shows it, if one does. */
   readonly pane?: string;
   readonly state: ItemState;
+  /** When it came to its state, in milliseconds since 1970, where that is known. */
+  readonly since?: number;
+  /** For an agent: its mark, and the agent's name the mark stands for. */
+  readonly tile?: Tile;
+  readonly kindLabel?: string;
+  readonly subs: readonly Sub[];
 }
 
 /** A workspace of a machine: a local one, or a Rex server's session. */
@@ -133,4 +158,6 @@ export interface Snapshot {
   /** The keys of the pinned items. */
   readonly pinned: readonly string[];
   readonly settings: Settings;
+  /** Whether agents are listed: `missing` while the Coding agents add-on is not there to ask. */
+  readonly agents: "on" | "missing";
 }

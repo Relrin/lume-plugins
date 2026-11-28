@@ -20,6 +20,12 @@ export interface FakeLume {
   sessions: unknown[];
   focus: unknown;
   settings: unknown;
+  /** Every pane with its workspace. */
+  panes: { pane: string; workspace: string }[];
+  /** What Coding agents says of its sessions; null while it is not there to ask. */
+  agents: unknown[] | null;
+  /** The services of other plugins that were called, with their arguments. */
+  readonly called: { plugin: string; name: string; args: unknown }[];
   /** The views open when the code starts. */
   instances: { instance: string; view: string; place: string }[];
   readonly kv: Map<string, unknown>;
@@ -33,7 +39,7 @@ export interface FakeLume {
   readonly posts: { to: string; event: string; payload: unknown }[];
   call<T = unknown>(name: string, args?: unknown): Promise<T>;
   /** Tells the code something changed, as the application would. */
-  tell(topic: "workspaces" | "hosts" | "focus" | "settings" | "session", value: unknown): void;
+  tell(topic: "workspaces" | "hosts" | "focus" | "settings" | "session" | "agents", value: unknown): void;
   runCommand(name: string): Promise<unknown>;
   openView(): void;
   closeView(): void;
@@ -61,6 +67,9 @@ export function installLume(): FakeLume {
     sessions: [],
     focus: null,
     settings: {},
+    panes: [],
+    agents: null,
+    called: [],
     instances: [],
     kv: new Map(),
     commands: [],
@@ -73,7 +82,8 @@ export function installLume(): FakeLume {
       return (await handler(args, { instance: "i1", view: "sidebar", place: "panel" })) as T;
     },
     tell(topic, value) {
-      for (const listener of listeners.get(topic) ?? []) listener(value);
+      const named = topic === "agents" ? "event:addons.coding-agents:sessions" : topic;
+      for (const listener of listeners.get(named) ?? []) listener(value);
     },
     async runCommand(name) {
       const run = own.get(name);
@@ -101,7 +111,19 @@ export function installLume(): FakeLume {
       get: async (key: string) => structuredClone(fake.kv.get(key) ?? null),
       set: async (key: string, value: unknown) => void fake.kv.set(key, structuredClone(value)),
     },
-    workspace: { list: async () => structuredClone(fake.workspaces), onListChange: listen("workspaces") },
+    workspace: {
+      list: async () => structuredClone(fake.workspaces),
+      onListChange: listen("workspaces"),
+      panes: async () => structuredClone(fake.panes),
+    },
+    services: {
+      call: async (plugin: string, name: string, args: unknown = null) => {
+        fake.called.push({ plugin, name, args });
+        if (fake.agents === null) throw new LumeError("not_found", `${plugin} is not installed`);
+        return name === "sessions" ? structuredClone(fake.agents) : { ticket: "s1", pane: "p9" };
+      },
+      onEvent: (plugin: string, event: string, listener: Listener) => listen(`event:${plugin}:${event}`)(listener),
+    },
     hosts: {
       list: async () => structuredClone(fake.hosts),
       onChange: listen("hosts"),

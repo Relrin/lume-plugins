@@ -5,8 +5,18 @@
  * server's session, add a workspace or a terminal, and pin a row.
  */
 
-import { build, freeName, type HostIn, type SessionIn, settingsOf, type Told, type WorkspaceIn } from "./model.ts";
-import { CALLS, EVENTS, type Focus, type Settings, type Snapshot, VIEWS } from "./shared.ts";
+import {
+  type AgentIn,
+  build,
+  freeName,
+  type HostIn,
+  type PaneIn,
+  type SessionIn,
+  settingsOf,
+  type Told,
+  type WorkspaceIn,
+} from "./model.ts";
+import { AGENTS, CALLS, EVENTS, type Focus, type Settings, type Snapshot, VIEWS } from "./shared.ts";
 
 /** Any value that can be written as JSON, as the application passes them. */
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -23,7 +33,7 @@ const RELIST = new Set(["exit", "title", "place", "foreground", "program_status"
 /** The panel's full id, as `lume.panel.*` names it. */
 const PANEL = `${lume.self.id}.${VIEWS.sidebar}`;
 
-let told: Told = { hosts: [], workspaces: [], sessions: [], focus: null };
+let told: Told = { hosts: [], workspaces: [], sessions: [], focus: null, panes: [], agents: null };
 let settings: Settings = settingsOf(null);
 let pinned: string[] = [];
 let revision = 0;
@@ -32,7 +42,7 @@ const open = new Set<string>();
 let gathering: number | null = null;
 
 function snapshot(): Snapshot {
-  return { revision, hosts: build(told), focus: told.focus, pinned, settings };
+  return { revision, hosts: build(told), focus: told.focus, pinned, settings, agents: told.agents === null ? "missing" : "on" };
 }
 
 /** Tells the open sidebar what it shows, once for changes that come together. */
@@ -49,24 +59,54 @@ function note(what: string): (error: unknown) => void {
   return (error) => lume.log.warn(`${what} could not be read`, error);
 }
 
+/** The agent sessions, or null where the Coding agents add-on is not there to ask. */
+async function agentsNow(): Promise<AgentIn[] | null> {
+  try {
+    const listed = await lume.services.call(AGENTS.plugin, AGENTS.sessions);
+    hearAgents();
+    return Array.isArray(listed) ? (listed as unknown as AgentIn[]) : [];
+  } catch {
+    // Not installed, turned off or not allowed: agents are not listed, and asked for
+    // again with the next change.
+    return null;
+  }
+}
+
+/** Reads the sessions again, with the panes they are in and the agents among them. */
 async function readSessions(): Promise<void> {
-  told = { ...told, sessions: (await lume.sessions.list()) as unknown as SessionIn[] };
+  const [sessions, panes, agents] = await Promise.all([
+    lume.sessions.list(),
+    lume.workspace.panes().catch(() => told.panes),
+    agentsNow(),
+  ]);
+  told = { ...told, sessions: sessions as unknown as SessionIn[], panes: panes as unknown as PaneIn[], agents };
+  publish();
+}
+
+/** Reads the agents again, and the panes, a new chat's among them. */
+async function readAgents(): Promise<void> {
+  const [panes, agents] = await Promise.all([lume.workspace.panes().catch(() => told.panes), agentsNow()]);
+  told = { ...told, panes: panes as unknown as PaneIn[], agents };
   publish();
 }
 
 /** Reads everything again: at the start, and whenever a view opens. */
 async function readAll(): Promise<void> {
-  const [hosts, workspaces, sessions, focus] = await Promise.all([
+  const [hosts, workspaces, sessions, focus, panes, agents] = await Promise.all([
     lume.hosts.list().catch((error: unknown) => (note("the hosts")(error), told.hosts)),
     lume.workspace.list().catch((error: unknown) => (note("the workspaces")(error), told.workspaces)),
     lume.sessions.list().catch((error: unknown) => (note("the sessions")(error), told.sessions)),
     lume.panes.focused().catch((error: unknown) => (note("the focus")(error), told.focus)),
+    lume.workspace.panes().catch((error: unknown) => (note("the panes")(error), told.panes)),
+    agentsNow(),
   ]);
   told = {
     hosts: hosts as unknown as HostIn[],
     workspaces: workspaces as unknown as WorkspaceIn[],
     sessions: sessions as unknown as SessionIn[],
     focus: (focus ?? null) as Focus | null,
+    panes: panes as unknown as PaneIn[],
+    agents,
   };
   publish();
 }
@@ -77,6 +117,25 @@ lume.workspace.onListChange((workspaces) => {
   readSessions().catch(note("the sessions"));
   publish();
 });
+
+let hearing = false;
+
+/**
+ * Listens for Coding agents saying its sessions changed (the event names no more than
+ * that), once it was there to be asked: one added later is heard from then on.
+ */
+function hearAgents(): void {
+  if (hearing) return;
+  hearing = true;
+  try {
+    lume.services.onEvent(AGENTS.plugin, AGENTS.sessions, () => {
+      readAgents().catch(note("the agents"));
+    });
+  } catch (error) {
+    hearing = false;
+    note("the agents' changes")(error);
+  }
+}
 
 lume.hosts.onChange((hosts) => {
   told = { ...told, hosts: hosts as unknown as HostIn[] };
@@ -186,12 +245,30 @@ lume.views.handle(CALLS.emptyWorkspace, async (args) => {
   });
 });
 
-lume.views.handle(CALLS.newTerminal, async (args) => {
-  const name = text(args, "name");
-  // The new tab is the workspace in use's: that one is put on show first.
+/** Opens a terminal in a workspace. The new tab is the workspace in use's: that one is put on show first. */
+async function newTerminal(name: string): Promise<void> {
   const inUse = told.workspaces.find((one) => one.current)?.name;
   if (inUse !== name) await lume.commands.execute("lume.workspace.switch", { name });
   await lume.commands.execute("lume.tab.new");
+}
+
+lume.views.handle(CALLS.newTerminal, async (args) => {
+  await newTerminal(text(args, "name"));
+});
+
+lume.views.handle(CALLS.newSession, async (args) => {
+  const name = text(args, "name");
+  if (told.agents === null) {
+    // Without the agents' add-on a workspace's "+" opens a terminal, as it says it will.
+    await newTerminal(name);
+    return;
+  }
+  const workspace = told.workspaces.find((one) => one.name === name);
+  if (!workspace?.current) await lume.commands.execute("lume.workspace.switch", { name });
+  await lume.services.call(AGENTS.plugin, AGENTS.start, {
+    job: "sessions",
+    ...(typeof workspace?.root === "string" && workspace.root !== "" ? { cwd: workspace.root } : {}),
+  });
 });
 
 lume.views.handle(CALLS.pin, async (args) => {

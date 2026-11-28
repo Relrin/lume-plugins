@@ -133,6 +133,24 @@ function inputOf(raw: unknown): string | undefined {
   }
 }
 
+/**
+ * Whether a tool call starts a subagent: it says it started a session of its own, or it
+ * was given the kind of subagent to start, as Claude Code's Task is.
+ */
+export function startsSubagent(fields: ToolCallFields): boolean {
+  if ((fields.content ?? []).some((piece) => piece?.type === "session")) return true;
+  const input = fields.rawInput;
+  return typeof input === "object" && input !== null && typeof (input as Record<string, unknown>)["subagent_type"] === "string";
+}
+
+/** The subagent call a tool ran under, as the block id of that call, where the agent says. */
+export function parentOf(fields: ToolCallFields): string | undefined {
+  const meta = fields._meta;
+  const own = typeof meta === "object" && meta !== null ? meta["claudeCode"] : undefined;
+  const parent = typeof own === "object" && own !== null ? (own as Record<string, unknown>)["parentToolUseId"] : undefined;
+  return typeof parent === "string" && parent !== "" ? `t:${parent}` : undefined;
+}
+
 function locationsOf(locations: ToolCallFields["locations"]): { path: string; line?: number }[] {
   return (locations ?? [])
     .filter((place) => place && typeof place.path === "string")
@@ -502,6 +520,8 @@ export class Conversation {
     const since = this.started.get(id);
     const input = fields.rawInput !== undefined ? inputOf(fields.rawInput) : known?.input;
     const ms = done && since !== undefined ? Math.max(0, now - since) : known?.ms;
+    const sub = known?.sub ?? (startsSubagent(fields) ? { at: since ?? now } : undefined);
+    const parent = known?.parent ?? parentOf(fields);
     this.put({
       id,
       t: "tool",
@@ -512,6 +532,8 @@ export class Conversation {
       parts: fields.content ? partsOf(fields.content) : (known?.parts ?? []),
       ...(ms !== undefined ? { ms } : {}),
       ...(input !== undefined ? { input } : {}),
+      ...(sub !== undefined ? { sub } : {}),
+      ...(parent !== undefined && parent !== id ? { parent } : {}),
     });
     if (done) this.started.delete(id);
   }

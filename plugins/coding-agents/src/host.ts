@@ -27,6 +27,7 @@ import { Chats, type Offer } from "./host/chats.ts";
 import { folderOf, type ListRow, listLines, runVerb } from "./host/cli.ts";
 import { OFFER_MODELS_MAX, type Offers, onWindows, profileLists, skippedNote, terminalLaunch } from "./host/launch.ts";
 import { type RunArgs, Runs } from "./host/runs.ts";
+import { chatState, type ProgramStatus, type SessionState, Since, type SubSession, subsOf, terminalState, touchedOf } from "./host/status.ts";
 import {
   askedElsewhere,
   cannotRunThere,
@@ -282,6 +283,7 @@ const chats = new Chats({
       lume.kv.set(RECENT_KEY, Object.fromEntries(recentModels) as unknown as never).catch(() => {});
     },
   },
+  changed: () => sessionsChanged(),
 });
 
 /** The runs that have no pane: a profile, one message, and the text of the answer. */
@@ -306,6 +308,10 @@ interface TerminalAgent {
   readonly place?: Elsewhere;
   /** Which of the agents the plugin knows it is, where it is one. */
   readonly agent?: string;
+  /** The terminal's session. */
+  readonly session: string;
+  /** How its program last said its work stands, where it says. */
+  readonly status?: ProgramStatus;
 }
 
 /** The program in the front of each session, as the sessions last reported it. */
@@ -382,6 +388,7 @@ async function setRecord(pane: string, value: PaneRecord | null): Promise<void> 
     if (JSON.stringify(all.get(pane)) === JSON.stringify(value)) return;
     all.set(pane, value);
   }
+  sessionsChanged();
   await lume.kv.set(PANES_KEY, Object.fromEntries(all) as unknown as never).catch(() => {});
 }
 
@@ -418,6 +425,8 @@ async function terminalAgents(): Promise<TerminalAgent[]> {
       ...(session.cwd ? { cwd: session.cwd } : {}),
       ...(place ? { place } : {}),
       ...(agent ? { agent: agent.id } : {}),
+      session: session.session,
+      ...(session.status ? { status: { state: session.status.state, since: session.status.since } } : {}),
     });
   }
   for (const [pane, known] of [...all]) {
@@ -562,6 +571,9 @@ lume.sessions.onEvent((report) => {
   } else if (report.kind === "state") {
     offerSoon();
   }
+  if (report.kind === "bell") bells.set(report.session, Date.now());
+  if (report.kind === "exit") bells.delete(report.session);
+  if (TOLD_ON.has(report.kind)) sessionsChanged();
 });
 
 // What was shown before the plugin's code last stopped is looked at again as it starts:
@@ -686,15 +698,146 @@ async function targets(): Promise<Targets> {
 
 lume.services.export("targets", () => targets() as unknown as never);
 
+// ---------------------------------------------------------------------------------
+// How each agent session stands, for the plugins that list them
+// ---------------------------------------------------------------------------------
+
+/** An agent session as other plugins are told of it, with how it stands. */
+interface AgentSession {
+  /** The conversation's id for a chat; `term:` and the terminal's session for a terminal. */
+  readonly key: string;
+  readonly pane: string;
+  /** The terminal's session, for an agent in a terminal. */
+  readonly session?: string;
+  readonly kind: "chat" | "terminal";
+  readonly agent?: string;
+  /** The provider its profile names, where it names one: `ollama` for a local model. */
+  readonly provider?: string;
+  readonly label: string;
+  readonly title: string;
+  readonly state: SessionState;
+  /** When it came to that state, in milliseconds since 1970. */
+  readonly since: number;
+  readonly cwd?: string;
+  readonly place?: Elsewhere;
+  readonly subs: readonly SubSession[];
+  /** The files its tools changed, its subagents' included. */
+  readonly touched: readonly string[];
+}
+
+/** Session reports after which the sessions may stand otherwise. */
+const TOLD_ON = new Set(["program_status", "bell", "exit", "foreground", "title"]);
+/** How long changes that come together are gathered before other plugins are told once. */
+const TELL_MS = 100;
+
+/** When each terminal last rang its bell, by session. */
+const bells = new Map<string, number>();
+/** When the user last had each pane in front of them, by pane. */
+const seen = new Map<string, number>();
+/** The pane with the keyboard, as last told. */
+let focused: string | null = null;
+const since = new Since();
+let toldRevision = 0;
+let toldText = "";
+let telling: number | null = null;
+
+async function agentSessions(): Promise<AgentSession[]> {
+  const defs = agentsOf(await readConfig());
+  const now = Date.now();
+  // A pane the user is looking at is seen as it changes.
+  const seenAt = (pane: string) => (pane === focused ? now : seen.get(pane));
+  const found: AgentSession[] = [];
+  for (const one of await terminalAgents().catch(() => [])) {
+    const key = `term:${one.session}`;
+    const told = terminalState(one.status, bells.get(one.session), seenAt(one.pane));
+    found.push({
+      key,
+      pane: one.pane,
+      session: one.session,
+      kind: "terminal",
+      ...(one.agent ? { agent: one.agent } : {}),
+      label: namedWith(defs.find((agent) => agent.id === one.agent)?.label ?? one.program, one.place),
+      title: one.title,
+      state: told.state,
+      since: since.of(key, told.state, now, told.since),
+      ...(one.cwd ? { cwd: one.cwd } : {}),
+      ...(one.place ? { place: one.place } : {}),
+      subs: [],
+      touched: [],
+    });
+  }
+  for (const [pane, known] of await paneRecords()) {
+    if (known.form !== "ui" || known.chat === undefined || known.agent === undefined) continue;
+    const about = chats.about(known.chat);
+    const status = chats.status(known.chat);
+    const label = about?.label ?? defs.find((agent) => agent.id === known.agent)?.label ?? known.agent;
+    const cwd = about?.cwd ?? known.cwd;
+    const state = status ? chatState(status.phase, status.questions, status.turnEndedAt, seenAt(pane)) : "idle";
+    found.push({
+      key: known.chat,
+      pane,
+      kind: "chat",
+      agent: known.agent,
+      ...(status?.provider ? { provider: status.provider } : {}),
+      label,
+      title: about?.title ?? label,
+      state,
+      since: since.of(known.chat, state, now, state === "done" ? status?.turnEndedAt : undefined),
+      ...(cwd ? { cwd } : {}),
+      subs: status ? subsOf(status.blocks) : [],
+      touched: status ? touchedOf(status.blocks) : [],
+    });
+  }
+  since.keep(found.map((one) => one.key));
+  return found;
+}
+
+/** Tells other plugins, shortly and once for changes that come together, that the sessions changed. */
+function sessionsChanged(): void {
+  if (telling !== null) return;
+  telling = lume.timers.setTimeout(() => {
+    telling = null;
+    void agentSessions()
+      .then((now) => {
+        const text = JSON.stringify(now);
+        if (text === toldText) return;
+        toldText = text;
+        toldRevision += 1;
+        return lume.services.notify("sessions", { revision: toldRevision });
+      })
+      .catch((error: unknown) => lume.log.warn(`other plugins were not told of the sessions: ${messageOf(error)}`));
+  }, TELL_MS);
+}
+
+lume.services.export("sessions", () => agentSessions() as unknown as never);
+
+lume.panes.onFocus((now) => {
+  const at = Date.now();
+  // The pane that had the keyboard was looked at until now.
+  if (focused !== null) seen.set(focused, at);
+  focused = now?.pane ?? null;
+  if (focused !== null) seen.set(focused, at);
+  sessionsChanged();
+});
+
+lume.panes
+  .focused()
+  .then((now) => {
+    focused = now?.pane ?? null;
+  })
+  .catch(() => {});
+
 // A new session for a message: a chat in a tab of its own, with a profile or an agent,
 // that is told the message as soon as its agent is ready. The message is held here by
 // the ticket, since a view's own state is small; the ticket's outcome says how it went.
 lume.services.export("start", async (args) => {
   const asked = record(args);
-  const text = asked["text"];
-  if (typeof text !== "string" || text.trim() === "") {
-    throw new lume.LumeError("invalid", "A session is started with some text to say in it.");
+  const given = asked["text"];
+  if (given !== undefined && given !== null && typeof given !== "string") {
+    throw new lume.LumeError("invalid", "What is said in a new session is text.");
   }
+  // Without text the chat is opened ready, with nothing said in it.
+  const text = typeof given === "string" ? given : "";
   if (text.length > TEXT_MAX) {
     throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
   }
@@ -714,24 +857,28 @@ lume.services.export("start", async (args) => {
   });
   const cwd = typeof asked["cwd"] === "string" && asked["cwd"] !== "" ? asked["cwd"] : await folderForNew();
   const ticket = newTicket();
-  const outcome: Outcome = { state: "waiting" };
+  const saying = text.trim() !== "";
+  // With nothing to say, there is nothing to wait for: the chat is the outcome.
+  const outcome: Outcome = { state: saying ? "waiting" : "sent" };
   sends.set(ticket, outcome);
-  chats.expect(ticket, text, (sent, message) => {
-    if (outcome.state !== "waiting") return;
-    outcome.state = sent ? "sent" : "failed";
-    if (!sent && message !== undefined) outcome.message = message;
-  });
-  lume.timers.setTimeout(() => {
-    if (outcome.state !== "waiting") return;
-    chats.forget(ticket);
-    outcome.state = "failed";
-    outcome.message = `${picked.agent.label} was not ready to take the message in time. It is not sent; the chat is open.`;
-  }, START_WAIT_MS);
+  if (saying) {
+    chats.expect(ticket, text, (sent, message) => {
+      if (outcome.state !== "waiting") return;
+      outcome.state = sent ? "sent" : "failed";
+      if (!sent && message !== undefined) outcome.message = message;
+    });
+    lume.timers.setTimeout(() => {
+      if (outcome.state !== "waiting") return;
+      chats.forget(ticket);
+      outcome.state = "failed";
+      outcome.message = `${picked.agent.label} was not ready to take the message in time. It is not sent; the chat is open.`;
+    }, START_WAIT_MS);
+  }
   const state: ChatState = {
     agent: picked.agent.id,
     ...(picked.profile ? { profile: picked.profile.id } : {}),
     cwd,
-    kick: ticket,
+    ...(saying ? { kick: ticket } : {}),
   };
   let opened: Awaited<ReturnType<typeof lume.ui.openView>>;
   try {

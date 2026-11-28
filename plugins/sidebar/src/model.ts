@@ -13,8 +13,11 @@ import {
   type Host,
   type HostKind,
   type Item,
+  type ItemState,
   type Settings,
   type Space,
+  STATES,
+  type Tile,
 } from "./shared.ts";
 
 /** How many tints a workspace may be drawn in. */
@@ -50,11 +53,74 @@ export interface SessionIn {
   readonly place?: { readonly label?: string };
 }
 
+/** An agent session as the Coding agents add-on gives it. */
+export interface AgentIn {
+  readonly key: string;
+  readonly pane: string;
+  readonly session?: string;
+  readonly kind: "chat" | "terminal";
+  readonly agent?: string;
+  readonly provider?: string;
+  readonly label: string;
+  readonly title: string;
+  readonly state: ItemState;
+  readonly since: number;
+  readonly place?: { readonly label?: string };
+  readonly subs?: readonly { key: string; title: string; state: ItemState; since: number }[];
+}
+
+/** A pane with the workspace its tab belongs to, as `workspace.panes` gives it. */
+export interface PaneIn {
+  readonly pane: string;
+  readonly workspace: string;
+}
+
 export interface Told {
   readonly hosts: readonly HostIn[];
   readonly workspaces: readonly WorkspaceIn[];
   readonly sessions: readonly SessionIn[];
   readonly focus: Focus | null;
+  /** Every pane with its workspace, chats' among them. */
+  readonly panes: readonly PaneIn[];
+  /** The agent sessions, or null while the Coding agents add-on cannot be asked. */
+  readonly agents: readonly AgentIn[] | null;
+}
+
+/** How an agent is marked, and what the mark is called. */
+export function tileOf(agent: Pick<AgentIn, "agent" | "provider" | "label">): { tile: Tile; kindLabel: string } {
+  if (agent.provider === "ollama" || agent.agent === "qwen") return { tile: "local", kindLabel: "Local model" };
+  if (agent.agent === "claude") return { tile: "claude", kindLabel: "Claude Code" };
+  if (agent.agent === "codex") return { tile: "codex", kindLabel: "Codex" };
+  // An agent on another machine is named with it: the mark is the agent's alone.
+  return { tile: "other", kindLabel: agent.label.replace(/ on .*$/, "") };
+}
+
+/** What a row is called from what its session says, named by its program where it says a path. */
+function titled(said: string | undefined, fallback: string): string {
+  const text = said?.trim() ?? "";
+  if (text === "") return fallback;
+  return /^(?:[a-z]:)?[\\/][^\s]*$/i.test(text) ? programName(text) : text;
+}
+
+/** An agent as a row of the list. */
+function agentItem(agent: AgentIn): Item {
+  return {
+    key: agent.key,
+    type: "agent",
+    title: titled(agent.title, agent.label),
+    state: agent.state,
+    since: agent.since,
+    pane: agent.pane,
+    ...tileOf(agent),
+    ...(agent.place?.label === undefined ? {} : { sub: agent.place.label }),
+    subs: (agent.subs ?? []).map((sub) => ({ key: sub.key, title: sub.title, state: sub.state, since: sub.since })),
+  };
+}
+
+/** Agents first, what needs the user before what does not, the latest first within a state. */
+function inOrder(items: Item[]): Item[] {
+  const rank = (item: Item) => (item.type === "term" ? STATES.length : STATES.indexOf(item.state));
+  return items.sort((a, b) => rank(a) - rank(b) || (b.since ?? 0) - (a.since ?? 0));
 }
 
 /** Which of the tints a name is drawn in: the same one each time. */
@@ -109,9 +175,8 @@ export function programName(program: string): string {
 
 /** A terminal as a row of the list. */
 function itemOf(session: SessionIn): Item {
-  const said = session.title?.trim() ?? "";
   // A shell that titles itself with the path it was started from is named by its program.
-  const title = said === "" || /^(?:[a-z]:)?[\\/][^\s]*$/i.test(said) ? programName(said || session.program) : said;
+  const title = titled(session.title, programName(session.program));
   return {
     key: session.session,
     type: "term",
@@ -119,17 +184,34 @@ function itemOf(session: SessionIn): Item {
     state: "idle",
     ...(session.pane === undefined ? {} : { pane: session.pane }),
     ...(session.place?.label === undefined ? {} : { sub: session.place.label }),
+    subs: [],
   };
 }
 
 /** The hosts, each with its workspaces, as the sidebar lists them. */
 export function build(told: Told): Host[] {
   const byWorkspace = new Map<string, Item[]>();
+  const put = (workspace: string, item: Item) => {
+    const items = byWorkspace.get(workspace) ?? [];
+    items.push(item);
+    byWorkspace.set(workspace, items);
+  };
+  const agents = told.agents ?? [];
+  // A terminal an agent runs in is listed as the agent.
+  const agentSessions = new Set(agents.flatMap((agent) => (agent.session === undefined ? [] : [agent.session])));
+  const paneWorkspace = new Map(told.panes.map((one) => [one.pane, one.workspace]));
   for (const session of told.sessions) {
     if (session.exited || session.workspace === undefined) continue;
-    const items = byWorkspace.get(session.workspace) ?? [];
-    items.push(itemOf(session));
-    byWorkspace.set(session.workspace, items);
+    if (session.pane !== undefined && !paneWorkspace.has(session.pane)) paneWorkspace.set(session.pane, session.workspace);
+    if (agentSessions.has(session.session)) continue;
+    put(session.workspace, itemOf(session));
+  }
+  /** Agents in a server's layout, which is no workspace's: they go under its session on show. */
+  const onServer: Item[] = [];
+  for (const agent of agents) {
+    const workspace = paneWorkspace.get(agent.pane);
+    if (workspace !== undefined) put(workspace, agentItem(agent));
+    else onServer.push(agentItem(agent));
   }
   // With no window that has the keyboard, the workspace the application calls current
   // is the one in use.
@@ -143,7 +225,7 @@ export function build(told: Told): Host[] {
       tint: tintOf(workspace.name),
       open,
       current: open && workspace.name === inUse,
-      items: open ? (byWorkspace.get(workspace.name) ?? []) : [],
+      items: open ? inOrder(byWorkspace.get(workspace.name) ?? []) : [],
     };
   });
   return told.hosts.map((host) => {
@@ -158,7 +240,7 @@ export function build(told: Told): Host[] {
       open: session.shown,
       current: session.shown,
       rex: { host: host.id, session: session.id },
-      items: [],
+      items: session.shown ? inOrder(onServer.splice(0)) : [],
     }));
     return {
       id: host.id,

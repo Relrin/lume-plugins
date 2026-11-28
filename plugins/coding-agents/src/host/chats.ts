@@ -50,6 +50,8 @@ export interface Env {
   offered(agent: string, provider: string, offer: Offer): void;
   /** The models that were last picked for an agent, newest first; and one more. */
   recent?: { of(agent: string): readonly string[]; picked(agent: string, model: string): void };
+  /** Something about a conversation changed that other plugins may be told. */
+  changed?(): void;
 }
 
 /** What a running agent offers, as it is kept for choosing from when none runs. */
@@ -91,6 +93,8 @@ interface Chat {
   problem: Meta["problem"];
   images: boolean;
   since: number | undefined;
+  /** When its last turn ended, if one did since it was opened. */
+  turnEndedAt: number | undefined;
   running: Link | null;
   /** Ends a program that was started and has not answered yet. */
   starting: (() => void) | null;
@@ -133,6 +137,17 @@ export interface ChatAbout {
   readonly busy: boolean;
   /** Its agent runs and takes a message. */
   readonly ready: boolean;
+}
+
+/** How a conversation stands: what the sessions other plugins are told of are made from. */
+export interface ChatStatus {
+  readonly phase: Phase;
+  /** The questions the agent waits on the user for. */
+  readonly questions: number;
+  readonly turnEndedAt?: number;
+  /** The profile's provider, where it names one. */
+  readonly provider?: string;
+  readonly blocks: readonly Block[];
 }
 
 interface Kept {
@@ -219,6 +234,7 @@ export class Chats {
       void this.save(chat).then(() => {
         this.stop(chat, "its view was closed");
         this.chats.delete(chat.id);
+        this.env.changed?.();
       });
     }, LINGER_MS);
   }
@@ -268,6 +284,19 @@ export class Chats {
       ...(chat.cwd ? { cwd: chat.cwd } : {}),
       busy: chat.phase === "working" || chat.phase === "starting",
       ready: chat.phase === "ready" && chat.running !== null,
+    };
+  }
+
+  /** How a conversation stands, for the sessions other plugins are told of; null where it is not open. */
+  status(id: string): ChatStatus | null {
+    const chat = this.chats.get(id);
+    if (!chat) return null;
+    return {
+      phase: chat.phase,
+      questions: chat.answers.size,
+      ...(chat.turnEndedAt === undefined ? {} : { turnEndedAt: chat.turnEndedAt }),
+      ...(chat.profile?.provider ? { provider: chat.profile.provider } : {}),
+      blocks: chat.conv.blocks,
     };
   }
 
@@ -555,6 +584,7 @@ export class Chats {
       problem: undefined,
       images: false,
       since: undefined,
+      turnEndedAt: undefined,
       running: null,
       starting: null,
       run: 0,
@@ -708,6 +738,7 @@ export class Chats {
       chat.saveTimer = null;
       if (chat.phase !== "working") void this.save(chat);
     }, SAVE_MS);
+    this.env.changed?.();
   }
 
   private flush(chat: Chat): void {
@@ -730,6 +761,7 @@ export class Chats {
   }
 
   private settle(chat: Chat): void {
+    if (chat.phase === "working") chat.turnEndedAt = Date.now();
     chat.phase = chat.running ? "ready" : "stopped";
     chat.since = undefined;
     this.touch(chat);

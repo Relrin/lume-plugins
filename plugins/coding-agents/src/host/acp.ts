@@ -41,6 +41,8 @@ export interface ToolCallFields {
   locations?: { path: string; line?: number | null }[] | null;
   rawInput?: unknown;
   rawOutput?: unknown;
+  /** What the agent adds of its own: Claude Code names the subagent call a tool ran under. */
+  _meta?: Record<string, unknown> | null;
 }
 
 export interface ConfigValue {

@@ -10,6 +10,7 @@
 		openFolder: "open-folder",
 		emptyWorkspace: "empty-workspace",
 		newTerminal: "new-terminal",
+		newSession: "new-session",
 		pin: "pin"
 	};
 	/** The events the plugin's code sends its view. */
@@ -27,6 +28,12 @@
 		"subs",
 		"quiet"
 	];
+	/** The add-on the agents are asked of, and its service and event. */
+	var AGENTS = {
+		plugin: "addons.coding-agents",
+		sessions: "sessions",
+		start: "start"
+	};
 	var DEFAULT_SETTINGS = {
 		layout: "tabs",
 		detail: "balanced",
@@ -34,6 +41,62 @@
 		overrides: {},
 		terminals: false
 	};
+	/** The order the states are listed in: what needs the user first. */
+	var STATES = [
+		"wait",
+		"work",
+		"done",
+		"idle"
+	];
+	/** How an agent is marked, and what the mark is called. */
+	function tileOf(agent) {
+		if (agent.provider === "ollama" || agent.agent === "qwen") return {
+			tile: "local",
+			kindLabel: "Local model"
+		};
+		if (agent.agent === "claude") return {
+			tile: "claude",
+			kindLabel: "Claude Code"
+		};
+		if (agent.agent === "codex") return {
+			tile: "codex",
+			kindLabel: "Codex"
+		};
+		return {
+			tile: "other",
+			kindLabel: agent.label.replace(/ on .*$/, "")
+		};
+	}
+	/** What a row is called from what its session says, named by its program where it says a path. */
+	function titled(said, fallback) {
+		const text = said?.trim() ?? "";
+		if (text === "") return fallback;
+		return /^(?:[a-z]:)?[\\/][^\s]*$/i.test(text) ? programName(text) : text;
+	}
+	/** An agent as a row of the list. */
+	function agentItem(agent) {
+		return {
+			key: agent.key,
+			type: "agent",
+			title: titled(agent.title, agent.label),
+			state: agent.state,
+			since: agent.since,
+			pane: agent.pane,
+			...tileOf(agent),
+			...agent.place?.label === void 0 ? {} : { sub: agent.place.label },
+			subs: (agent.subs ?? []).map((sub) => ({
+				key: sub.key,
+				title: sub.title,
+				state: sub.state,
+				since: sub.since
+			}))
+		};
+	}
+	/** Agents first, what needs the user before what does not, the latest first within a state. */
+	function inOrder(items) {
+		const rank = (item) => item.type === "term" ? STATES.length : STATES.indexOf(item.state);
+		return items.sort((a, b) => rank(a) - rank(b) || (b.since ?? 0) - (a.since ?? 0));
+	}
 	/** Which of the tints a name is drawn in: the same one each time. */
 	function tintOf(name) {
 		let hash = 2166136261;
@@ -75,25 +138,40 @@
 	}
 	/** A terminal as a row of the list. */
 	function itemOf(session) {
-		const said = session.title?.trim() ?? "";
-		const title = said === "" || /^(?:[a-z]:)?[\\/][^\s]*$/i.test(said) ? programName(said || session.program) : said;
+		const title = titled(session.title, programName(session.program));
 		return {
 			key: session.session,
 			type: "term",
 			title,
 			state: "idle",
 			...session.pane === void 0 ? {} : { pane: session.pane },
-			...session.place?.label === void 0 ? {} : { sub: session.place.label }
+			...session.place?.label === void 0 ? {} : { sub: session.place.label },
+			subs: []
 		};
 	}
 	/** The hosts, each with its workspaces, as the sidebar lists them. */
 	function build(told) {
 		const byWorkspace = /* @__PURE__ */ new Map();
+		const put = (workspace, item) => {
+			const items = byWorkspace.get(workspace) ?? [];
+			items.push(item);
+			byWorkspace.set(workspace, items);
+		};
+		const agents = told.agents ?? [];
+		const agentSessions = new Set(agents.flatMap((agent) => agent.session === void 0 ? [] : [agent.session]));
+		const paneWorkspace = new Map(told.panes.map((one) => [one.pane, one.workspace]));
 		for (const session of told.sessions) {
 			if (session.exited || session.workspace === void 0) continue;
-			const items = byWorkspace.get(session.workspace) ?? [];
-			items.push(itemOf(session));
-			byWorkspace.set(session.workspace, items);
+			if (session.pane !== void 0 && !paneWorkspace.has(session.pane)) paneWorkspace.set(session.pane, session.workspace);
+			if (agentSessions.has(session.session)) continue;
+			put(session.workspace, itemOf(session));
+		}
+		/** Agents in a server's layout, which is no workspace's: they go under its session on show. */
+		const onServer = [];
+		for (const agent of agents) {
+			const workspace = paneWorkspace.get(agent.pane);
+			if (workspace !== void 0) put(workspace, agentItem(agent));
+			else onServer.push(agentItem(agent));
 		}
 		const inUse = told.focus?.workspace ?? told.workspaces.find((one) => one.current)?.name;
 		const local = told.workspaces.map((workspace) => {
@@ -105,7 +183,7 @@
 				tint: tintOf(workspace.name),
 				open,
 				current: open && workspace.name === inUse,
-				items: open ? byWorkspace.get(workspace.name) ?? [] : []
+				items: open ? inOrder(byWorkspace.get(workspace.name) ?? []) : []
 			};
 		});
 		return told.hosts.map((host) => {
@@ -128,7 +206,7 @@
 					host: host.id,
 					session: session.id
 				},
-				items: []
+				items: session.shown ? inOrder(onServer.splice(0)) : []
 			}));
 			return {
 				id: host.id,
@@ -188,7 +266,9 @@
 		hosts: [],
 		workspaces: [],
 		sessions: [],
-		focus: null
+		focus: null,
+		panes: [],
+		agents: null
 	};
 	var settings = settingsOf(null);
 	var pinned = [];
@@ -202,7 +282,8 @@
 			hosts: build(told),
 			focus: told.focus,
 			pinned,
-			settings
+			settings,
+			agents: told.agents === null ? "missing" : "on"
 		};
 	}
 	/** Tells the open sidebar what it shows, once for changes that come together. */
@@ -217,26 +298,58 @@
 	function note(what) {
 		return (error) => lume.log.warn(`${what} could not be read`, error);
 	}
+	/** The agent sessions, or null where the Coding agents add-on is not there to ask. */
+	async function agentsNow() {
+		try {
+			const listed = await lume.services.call(AGENTS.plugin, AGENTS.sessions);
+			hearAgents();
+			return Array.isArray(listed) ? listed : [];
+		} catch {
+			return null;
+		}
+	}
+	/** Reads the sessions again, with the panes they are in and the agents among them. */
 	async function readSessions() {
+		const [sessions, panes, agents] = await Promise.all([
+			lume.sessions.list(),
+			lume.workspace.panes().catch(() => told.panes),
+			agentsNow()
+		]);
 		told = {
 			...told,
-			sessions: await lume.sessions.list()
+			sessions,
+			panes,
+			agents
+		};
+		publish();
+	}
+	/** Reads the agents again, and the panes, a new chat's among them. */
+	async function readAgents() {
+		const [panes, agents] = await Promise.all([lume.workspace.panes().catch(() => told.panes), agentsNow()]);
+		told = {
+			...told,
+			panes,
+			agents
 		};
 		publish();
 	}
 	/** Reads everything again: at the start, and whenever a view opens. */
 	async function readAll() {
-		const [hosts, workspaces, sessions, focus] = await Promise.all([
+		const [hosts, workspaces, sessions, focus, panes, agents] = await Promise.all([
 			lume.hosts.list().catch((error) => (note("the hosts")(error), told.hosts)),
 			lume.workspace.list().catch((error) => (note("the workspaces")(error), told.workspaces)),
 			lume.sessions.list().catch((error) => (note("the sessions")(error), told.sessions)),
-			lume.panes.focused().catch((error) => (note("the focus")(error), told.focus))
+			lume.panes.focused().catch((error) => (note("the focus")(error), told.focus)),
+			lume.workspace.panes().catch((error) => (note("the panes")(error), told.panes)),
+			agentsNow()
 		]);
 		told = {
 			hosts,
 			workspaces,
 			sessions,
-			focus: focus ?? null
+			focus: focus ?? null,
+			panes,
+			agents
 		};
 		publish();
 	}
@@ -248,6 +361,23 @@
 		readSessions().catch(note("the sessions"));
 		publish();
 	});
+	var hearing = false;
+	/**
+	* Listens for Coding agents saying its sessions changed (the event names no more than
+	* that), once it was there to be asked: one added later is heard from then on.
+	*/
+	function hearAgents() {
+		if (hearing) return;
+		hearing = true;
+		try {
+			lume.services.onEvent(AGENTS.plugin, AGENTS.sessions, () => {
+				readAgents().catch(note("the agents"));
+			});
+		} catch (error) {
+			hearing = false;
+			note("the agents' changes")(error);
+		}
+	}
 	lume.hosts.onChange((hosts) => {
 		told = {
 			...told,
@@ -331,10 +461,26 @@
 		const workspaces = await lume.workspace.list();
 		await lume.commands.execute("lume.workspace.new", { name: freeName(workspaces.map((workspace) => workspace.name)) });
 	});
-	lume.views.handle(CALLS.newTerminal, async (args) => {
-		const name = text(args, "name");
+	/** Opens a terminal in a workspace. The new tab is the workspace in use's: that one is put on show first. */
+	async function newTerminal(name) {
 		if (told.workspaces.find((one) => one.current)?.name !== name) await lume.commands.execute("lume.workspace.switch", { name });
 		await lume.commands.execute("lume.tab.new");
+	}
+	lume.views.handle(CALLS.newTerminal, async (args) => {
+		await newTerminal(text(args, "name"));
+	});
+	lume.views.handle(CALLS.newSession, async (args) => {
+		const name = text(args, "name");
+		if (told.agents === null) {
+			await newTerminal(name);
+			return;
+		}
+		const workspace = told.workspaces.find((one) => one.name === name);
+		if (!workspace?.current) await lume.commands.execute("lume.workspace.switch", { name });
+		await lume.services.call(AGENTS.plugin, AGENTS.start, {
+			job: "sessions",
+			...typeof workspace?.root === "string" && workspace.root !== "" ? { cwd: workspace.root } : {}
+		});
 	});
 	lume.views.handle(CALLS.pin, async (args) => {
 		const key = text(args, "key");

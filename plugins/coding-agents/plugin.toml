@@ -12,7 +12,7 @@
 schema = 1
 id = "addons.coding-agents"
 name = "Coding agents"
-version = "1.4.0"
+version = "1.5.0"
 description = "Your coding agents as terminals or as chats: Markdown, diffs, diagrams and approvals, with a switch between the two."
 icon = "icons/agents.svg"
 license = "Apache-2.0"
@@ -38,6 +38,7 @@ activation = [
   "onService:start",
   "onService:run",
   "onService:result",
+  "onService:sessions",
   "onCommand:cli-run",
   "onCommand:cli-list",
   "onSessionEvent:foreground",
@@ -133,6 +134,11 @@ name = "list"
 description = "The terminal panes that run a coding agent: their pane, program, title and folder."
 
 [[contributes.services]]
+name = "sessions"
+description = "Every agent session with how it stands: waiting on you, working, done or idle, since when, its subagents and the files it changed."
+events = ["sessions"]
+
+[[contributes.services]]
 name = "send"
 description = "Asks the user to let text be passed to an agent's pane, a terminal or a chat, and gives a ticket for the outcome."
 
@@ -163,7 +169,7 @@ category = "Agents"
 
 [[contributes.commands]]
 id = "new-chat-with"
-title = "New Agent Session With…"
+title = "New Agent Session Withâ€¦"
 category = "Agents"
 
 [[contributes.commands]]

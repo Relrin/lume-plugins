@@ -233,10 +233,11 @@ the agent that made the changes.
 
 | Service   | Arguments                                 | Answer                                                              |
 | --------- | ----------------------------------------- | ------------------------------------------------------------------- |
-| `list`    | none                                      | The agents in terminals: `{ pane, program, title, cwd?, place?, agent? }[]`. |
+| `list`    | none                                      | The agents in terminals: `{ pane, program, title, cwd?, place?, agent?, session, status? }[]`. |
 | `targets` | none                                      | `{ sessions, starts, jobs }`, described below.                      |
+| `sessions`| none                                      | Every agent session with how it stands, described below.            |
 | `send`    | `{ pane, text }`                          | `{ ticket, pane, program }`, at once: you are being asked.          |
-| `start`   | `{ profile?, agent?, job?, cwd?, text }`  | `{ ticket, pane }`, at once: the chat is opening.                   |
+| `start`   | `{ profile?, agent?, job?, cwd?, text? }` | `{ ticket, pane }`, at once: the chat is opening.                   |
 | `outcome` | `{ ticket }`                              | `{ state, message? }`: `waiting`, `sent`, `declined`, `failed`.     |
 | `run`     | `{ profile?, job?, prompt, cwd?, allow? }`| `{ ticket, agent, profile? }`, at once: the run has begun.          |
 | `result`  | `{ ticket, after?, cancel? }`             | `{ state, text, at, stop?, code?, kind?, message? }`.               |
@@ -253,6 +254,27 @@ the agent that made the changes.
 - `jobs`: the profile chosen for `review`, `commit` and `pr`, `{ profile, label }` each; a kind of
   work with no profile is left out.
 
+`sessions` is what a list of agents draws. Each is
+`{ key, pane, session?, kind, agent?, provider?, label, title, state, since, cwd?, place?, subs, touched }`:
+
+- `key` is the chat's id, or `term:` and the Lume session for an agent in a terminal, whose
+  `session` is given too.
+- `state` is `wait` (a question to you is open, the program says it is blocked, or its terminal
+  rang the bell since you last looked at it), `work`, `done` (the turn ended and you have not
+  looked at its pane since) or `idle`. `since` is when it came to that state, in milliseconds
+  since 1970.
+- An agent in a terminal stands as its program tells the terminal (Lume's status report); one
+  that tells nothing is `idle` unless it rings the bell.
+- `subs` are the subagents a chat's agent started (Claude Code's Task, for one):
+  `{ key, title, state, since, touched }`, `state` being `work` or `done`.
+- `touched` lists the files the session's tools changed, its subagents' included, at most 500.
+  A subagent's own `touched` holds those the agent said ran under it.
+
+The `sessions` service has an event of the same name: `lume.services.onEvent("addons.coding-agents",
+"sessions", …)` is told `{ revision }` whenever any of that changes, gathered over a tenth of a
+second. Ask `sessions` again then. Like every event it reaches only a plugin that is running, so
+ask once as you start.
+
 `send` passes text to a session by its pane. Into a terminal it is typed, after Lume shows you the
 text; into a chat it is said as if you had typed it there, after you are shown the agent's name and
 the start of the text. It answers at once, because you may take longer to read the text than one
@@ -263,6 +285,7 @@ middle of a turn.
 
 `start` opens a chat in a tab of its own, in `cwd` or else the workspace's folder, with the profile
 that is named, or else the profile of the `job`, or else the `agent`, or else what new sessions use.
+Without `text` the chat opens ready with nothing said, and `outcome` answers `sent` at once.
 The text is said in it as soon as the agent is ready, and `outcome` then answers `sent`; it answers
 `failed` with the reason where the agent could not be started, wants you to sign in, or was not
 ready within two minutes. An agent that has only a terminal cannot be started this way.
@@ -293,7 +316,8 @@ with everything a chat draws. Add it as an agent of your own: in a terminal `nod
 arguments `<path>/stand-in-agent.mjs --tui`, as a chat `node <path>/stand-in-agent.mjs`, and
 `--resume {session}` to go on with a conversation. With `--auth-pick` after the chat command it
 wants you signed in first and names three ways to; `node <path>/stand-in-agent.mjs --logout` signs
-out again.
+out again. A message with the word `subagents` in it plays a turn in which it starts two
+subagents, each of which changes a file.
 
 ## Not here yet
 

@@ -197,8 +197,6 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  margin-top: 6px;
   padding: 0 6px;
   border-radius: 6px;
   color: var(--lume-color-text-muted);
@@ -245,8 +243,6 @@ body {
 
 .sb-host {
   gap: 8px;
-  height: 30px;
-  margin-top: 10px;
   padding: 0 8px;
   color: var(--lume-color-text-muted);
   font-size: 12px;
@@ -329,7 +325,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
+  box-sizing: border-box;
   margin: 0 2px 0 8px;
   padding: 4px 8px;
   background: var(--lume-color-popover);
@@ -495,8 +491,249 @@ body {
   }
 }
 
+/* Rows are drawn in slots of their own height, only those in sight. */
+.sb-window {
+  position: relative;
+}
+
+.sb-slot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+.sb-slot > * {
+  flex: 1;
+  min-height: 0;
+}
+
 /* A row with a menu sits in the kit's anchor, which it fills. */
-.sb-rows > .lk-anchor > .sb-line {
+.sb-slot > .lk-anchor {
+  display: flex;
+}
+
+.sb-slot > .lk-anchor > .sb-line {
   flex: 1;
   min-width: 0;
+}
+
+.sb-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* What runs in a row: an agent's mark, in the agent's colour. */
+.sb-tile-claude {
+  background: color-mix(in srgb, var(--lume-color-tab-orange) 22%, transparent);
+  color: var(--lume-color-tab-orange);
+}
+
+.sb-tile-codex {
+  background: color-mix(in srgb, var(--lume-color-tab-blue) 22%, transparent);
+  color: var(--lume-color-tab-blue);
+}
+
+.sb-tile-local {
+  background: color-mix(in srgb, var(--lume-color-tab-purple) 22%, transparent);
+  color: var(--lume-color-tab-purple);
+}
+
+.sb-tile-other {
+  background: color-mix(in srgb, var(--lume-color-text-muted) 18%, transparent);
+  color: var(--lume-color-text);
+}
+
+.sb-tile-letter {
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+/* How an agent stands: a dot, a spinner, a small dot, a ring. */
+.sb-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+}
+
+.sb-glyph > span:first-child {
+  box-sizing: border-box;
+  width: var(--sb-glyph);
+  height: var(--sb-glyph);
+  border-radius: 50%;
+}
+
+.sb-glyph-wait > span:first-child {
+  background: var(--lume-color-status-warning);
+}
+
+.sb-glyph-work > span:first-child {
+  border: 2px solid color-mix(in srgb, var(--lume-color-status-warning) 22%, transparent);
+  border-top-color: var(--lume-color-status-warning);
+  animation: sb-spin 900ms linear infinite;
+}
+
+.sb-glyph-done > span:first-child {
+  background: var(--lume-color-tab-blue);
+}
+
+.sb-glyph-idle > span:first-child {
+  border: 1.5px solid color-mix(in srgb, var(--lume-color-text-muted) 75%, transparent);
+}
+
+@keyframes sb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sb-time {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-needs {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--lume-color-status-warning) 14%, transparent);
+  color: var(--lume-color-status-warning);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sb-subs {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  border-radius: 7px;
+}
+
+.sb-subrow .sb-item-main {
+  color: var(--lume-color-text-muted);
+  font-size: 12.5px;
+}
+
+/* A status section's name is in its status's colour. */
+.sb-tone {
+  font-weight: 500;
+}
+
+.sb-tone-wait,
+.sb-tone-work {
+  color: var(--lume-color-status-warning);
+}
+
+.sb-tone-done {
+  color: var(--lume-color-tab-blue);
+}
+
+.sb-tone-idle {
+  color: var(--lume-color-text-muted);
+}
+
+/* The split layout: workspaces above, a divider, the sessions below. */
+.sb-split {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.sb-split-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  flex: none;
+  padding: 0 8px 0 0;
+}
+
+.sb-split-sessions {
+  height: 34px;
+  padding: 0 8px 2px 0;
+}
+
+.sb-split-title {
+  padding: 0 8px;
+  font-weight: 600;
+  color: var(--lume-color-text);
+}
+
+.sb-split-top {
+  box-sizing: border-box;
+  padding-bottom: 6px;
+}
+
+.sb-seg-small {
+  padding: 2px;
+  border-radius: 8px;
+}
+
+.sb-seg-small .sb-seg-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.sb-divider {
+  position: relative;
+  flex: none;
+  height: 13px;
+  margin-right: 8px;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.sb-divider::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 6px;
+  height: 1px;
+  background: var(--sb-line);
+}
+
+.sb-divider:focus-visible {
+  outline: var(--lume-size-focus-ring, 2px) solid var(--lume-color-border-focus);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.sb-grip {
+  position: absolute;
+  left: 50%;
+  top: 4.5px;
+  width: 30px;
+  height: 4px;
+  margin-left: -15px;
+  border-radius: 2px;
+  background: var(--lume-color-border);
+  box-shadow: 0 0 0 3px var(--lume-color-surface);
+}
+
+.sb-space[data-picked] {
+  background-color: var(--sb-selected);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-glyph-work > span:first-child {
+    animation: none;
+  }
 }

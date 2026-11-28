@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  type AgentIn,
   build,
   freeName,
   type HostIn,
+  tileOf,
   letterOf,
   metaOf,
   programName,
@@ -42,9 +44,73 @@ function told(change: Partial<Told> = {}): Told {
       { session: "5", program: "zsh", exited: false },
     ],
     focus: null,
+    panes: [],
+    agents: null,
     ...change,
   };
 }
+
+const chat: AgentIn = {
+  key: "c1",
+  pane: "chat-pane",
+  kind: "chat",
+  agent: "claude",
+  label: "Claude Code",
+  title: "Fix regional tax rounding",
+  state: "wait",
+  since: 500,
+  subs: [{ key: "t:a", title: "Audit billing tests", state: "work", since: 400 }],
+};
+
+describe("agents", () => {
+  it("go under the workspace of their pane, what needs the user first", () => {
+    const [pc] = build(
+      told({
+        panes: [{ pane: "chat-pane", workspace: "acme-api" }],
+        agents: [chat, { ...chat, key: "c2", pane: "p1", title: "", state: "done", since: 900, subs: [] }],
+      }),
+    );
+    const acme = pc!.spaces.find((space) => space.name === "acme-api")!;
+    expect(acme.items.map((item) => `${item.type}:${item.key}:${item.state}`)).toEqual([
+      "agent:c1:wait",
+      "agent:c2:done",
+      "term:1:idle",
+    ]);
+    expect(acme.items[0]).toMatchObject({ tile: "claude", kindLabel: "Claude Code", since: 500, subs: [{ title: "Audit billing tests" }] });
+    // An agent with no title is called by its name, and one titled with a path by its program.
+    expect(acme.items[1]!.title).toBe("Claude Code");
+    const [named] = build(
+      told({ panes: [{ pane: "chat-pane", workspace: "acme-api" }], agents: [{ ...chat, title: "C:\\Users\\me\\bin\\claude.exe" }] }),
+    );
+    expect(named!.spaces.find((space) => space.name === "acme-api")!.items[0]!.title).toBe("claude");
+  });
+
+  it("take the place of the terminal they run in", () => {
+    const [pc] = build(
+      told({ agents: [{ ...chat, key: "term:1", kind: "terminal", pane: "p1", session: "1", state: "work" }] }),
+    );
+    const acme = pc!.spaces.find((space) => space.name === "acme-api")!;
+    expect(acme.items.map((item) => `${item.type}:${item.key}`)).toEqual(["agent:term:1"]);
+  });
+
+  it("in a server's layout go under its session on show", () => {
+    const hosts = build(told({ agents: [{ ...chat, pane: "on-server" }] }));
+    expect(hosts[1]!.spaces.map((space) => space.items.map((item) => item.key))).toEqual([[], ["c1"]]);
+  });
+
+  it("are marked by the agent, or as a local model, or by the agent's first letter", () => {
+    expect(tileOf({ agent: "claude", label: "Claude Code" })).toEqual({ tile: "claude", kindLabel: "Claude Code" });
+    expect(tileOf({ agent: "codex", label: "Codex" })).toEqual({ tile: "codex", kindLabel: "Codex" });
+    expect(tileOf({ agent: "qwen", label: "Qwen Code" })).toEqual({ tile: "local", kindLabel: "Local model" });
+    expect(tileOf({ agent: "pi", provider: "ollama", label: "Pi" })).toEqual({ tile: "local", kindLabel: "Local model" });
+    expect(tileOf({ agent: "gemini", label: "Gemini CLI on devbox" })).toEqual({ tile: "other", kindLabel: "Gemini CLI" });
+  });
+
+  it("are none while the Coding agents add-on is not there", () => {
+    const [pc] = build(told({ agents: null }));
+    expect(pc!.spaces.flatMap((space) => space.items).every((item) => item.type === "term")).toBe(true);
+  });
+});
 
 describe("the hosts", () => {
   it("keep the order they were given in, with what each says at its right", () => {

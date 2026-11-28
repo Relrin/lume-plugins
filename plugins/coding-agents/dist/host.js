@@ -1634,6 +1634,22 @@
 			return;
 		}
 	}
+	/**
+	* Whether a tool call starts a subagent: it says it started a session of its own, or it
+	* was given the kind of subagent to start, as Claude Code's Task is.
+	*/
+	function startsSubagent(fields) {
+		if ((fields.content ?? []).some((piece) => piece?.type === "session")) return true;
+		const input = fields.rawInput;
+		return typeof input === "object" && input !== null && typeof input["subagent_type"] === "string";
+	}
+	/** The subagent call a tool ran under, as the block id of that call, where the agent says. */
+	function parentOf(fields) {
+		const meta = fields._meta;
+		const own = typeof meta === "object" && meta !== null ? meta["claudeCode"] : void 0;
+		const parent = typeof own === "object" && own !== null ? own["parentToolUseId"] : void 0;
+		return typeof parent === "string" && parent !== "" ? `t:${parent}` : void 0;
+	}
 	function locationsOf(locations) {
 		return (locations ?? []).filter((place) => place && typeof place.path === "string").map((place) => typeof place.line === "number" ? {
 			path: place.path,
@@ -2021,6 +2037,8 @@
 			const since = this.started.get(id);
 			const input = fields.rawInput !== void 0 ? inputOf(fields.rawInput) : known?.input;
 			const ms = done && since !== void 0 ? Math.max(0, now - since) : known?.ms;
+			const sub = known?.sub ?? (startsSubagent(fields) ? { at: since ?? now } : void 0);
+			const parent = known?.parent ?? parentOf(fields);
 			this.put({
 				id,
 				t: "tool",
@@ -2030,7 +2048,9 @@
 				locations: fields.locations ? locationsOf(fields.locations) : known?.locations ?? [],
 				parts: fields.content ? partsOf(fields.content) : known?.parts ?? [],
 				...ms !== void 0 ? { ms } : {},
-				...input !== void 0 ? { input } : {}
+				...input !== void 0 ? { input } : {},
+				...sub !== void 0 ? { sub } : {},
+				...parent !== void 0 && parent !== id ? { parent } : {}
 			});
 			if (done) this.started.delete(id);
 		}
@@ -2606,6 +2626,7 @@
 				this.save(chat).then(() => {
 					this.stop(chat, "its view was closed");
 					this.chats.delete(chat.id);
+					this.env.changed?.();
 				});
 			}, LINGER_MS);
 		}
@@ -2653,6 +2674,18 @@
 				...chat.cwd ? { cwd: chat.cwd } : {},
 				busy: chat.phase === "working" || chat.phase === "starting",
 				ready: chat.phase === "ready" && chat.running !== null
+			};
+		}
+		/** How a conversation stands, for the sessions other plugins are told of; null where it is not open. */
+		status(id) {
+			const chat = this.chats.get(id);
+			if (!chat) return null;
+			return {
+				phase: chat.phase,
+				questions: chat.answers.size,
+				...chat.turnEndedAt === void 0 ? {} : { turnEndedAt: chat.turnEndedAt },
+				...chat.profile?.provider ? { provider: chat.profile.provider } : {},
+				blocks: chat.conv.blocks
 			};
 		}
 		/** Says something in a conversation, by its id. */
@@ -2914,6 +2947,7 @@
 				problem: void 0,
 				images: false,
 				since: void 0,
+				turnEndedAt: void 0,
 				running: null,
 				starting: null,
 				run: 0,
@@ -3064,6 +3098,7 @@
 				chat.saveTimer = null;
 				if (chat.phase !== "working") this.save(chat);
 			}, SAVE_MS);
+			this.env.changed?.();
 		}
 		flush(chat) {
 			const ops = chat.conv.drain();
@@ -3087,6 +3122,7 @@
 			});
 		}
 		settle(chat) {
+			if (chat.phase === "working") chat.turnEndedAt = Date.now();
 			chat.phase = chat.running ? "ready" : "stopped";
 			chat.since = void 0;
 			this.touch(chat);
@@ -3885,6 +3921,104 @@
 			}, this.limits.keepMs);
 		}
 	};
+	/** The kinds of tool that change files. */
+	var CHANGES = /* @__PURE__ */ new Set([
+		"edit",
+		"delete",
+		"move"
+	]);
+	/**
+	* How a conversation stands.
+	* - Before its agent runs: idle.
+	* - In a turn: waiting while a question to the user is open, else working.
+	* - After a turn the user has not looked at since: done. Otherwise idle.
+	*/
+	function chatState(phase, questions, turnEndedAt, seenAt) {
+		if (phase === "working") return questions > 0 ? "wait" : "work";
+		if (phase === "choose" || phase === "starting") return "idle";
+		return unseen(turnEndedAt, seenAt) ? "done" : "idle";
+	}
+	/**
+	* How an agent in a terminal stands, by what its program said and the bell.
+	* - Working: work. Blocked, or a bell rung since the user last looked: wait.
+	* - Done or failed, and not looked at since: done. Anything else: idle.
+	*/
+	function terminalState(status, bellAt, seenAt) {
+		if (status?.state === "blocked") return {
+			state: "wait",
+			since: status.since
+		};
+		if (unseen(bellAt, seenAt) && status?.state !== "working") return {
+			state: "wait",
+			...bellAt === void 0 ? {} : { since: bellAt }
+		};
+		if (status?.state === "working") return {
+			state: "work",
+			since: status.since
+		};
+		if ((status?.state === "done" || status?.state === "error") && unseen(status.since, seenAt)) return {
+			state: "done",
+			since: status.since
+		};
+		return { state: "idle" };
+	}
+	function unseen(at, seenAt) {
+		return at !== void 0 && (seenAt === void 0 || seenAt < at);
+	}
+	/** The files the tools of these blocks changed, each once, in the order first changed. */
+	function changed(blocks, under) {
+		const paths = /* @__PURE__ */ new Set();
+		for (const block of blocks) {
+			if (block.t !== "tool" || !CHANGES.has(block.kind)) continue;
+			if (under !== void 0 && block.parent !== under) continue;
+			for (const place of block.locations) {
+				if (paths.size >= 500) return [...paths];
+				paths.add(place.path);
+			}
+		}
+		return [...paths];
+	}
+	/** Every file the conversation's tools changed, its subagents' included. */
+	function touchedOf(blocks) {
+		return changed(blocks);
+	}
+	/** The subagents a conversation's agent started, in the order they began. */
+	function subsOf(blocks) {
+		const subs = [];
+		for (const block of blocks) {
+			if (block.t !== "tool" || block.sub === void 0) continue;
+			const finished = block.status === "ok" || block.status === "fail";
+			subs.push({
+				key: block.id,
+				title: block.title,
+				state: finished ? "done" : "work",
+				since: finished ? block.sub.at + (block.ms ?? 0) : block.sub.at,
+				touched: changed(blocks, block.id)
+			});
+		}
+		return subs;
+	}
+	/**
+	* When each session came to the state it is in, for those whose state says no time of
+	* its own: kept by key, and taken to be now the first time a state is seen.
+	*/
+	var Since = class {
+		known = /* @__PURE__ */ new Map();
+		of(key, state, now, given) {
+			const before = this.known.get(key);
+			const since = given ?? (before?.state === state ? before.since : now);
+			this.known.set(key, {
+				state,
+				since
+			});
+			return since;
+		}
+		/** Forgets the sessions that are not among these. */
+		keep(keys) {
+			const kept = new Set(keys);
+			for (const key of [...this.known.keys()]) if (!kept.has(key)) this.known.delete(key);
+		}
+	};
 	// src/host/services.ts
 	/**
 	* What other plugins are told they can address: the agent sessions that are open, what
@@ -4222,7 +4356,8 @@
 				recentModels.set(agent, [model, ...before.filter((one) => one !== model)].slice(0, RECENT_MAX));
 				lume.kv.set(RECENT_KEY, Object.fromEntries(recentModels)).catch(() => {});
 			}
-		}
+		},
+		changed: () => sessionsChanged()
 	});
 	/** The runs that have no pane: a profile, one message, and the text of the answer. */
 	var runs = new Runs({
@@ -4281,6 +4416,7 @@
 			if (JSON.stringify(all.get(pane)) === JSON.stringify(value)) return;
 			all.set(pane, value);
 		}
+		sessionsChanged();
 		await lume.kv.set(PANES_KEY, Object.fromEntries(all)).catch(() => {});
 	}
 	async function terminalAgents() {
@@ -4312,7 +4448,12 @@
 				title: session.title ?? program,
 				...session.cwd ? { cwd: session.cwd } : {},
 				...place ? { place } : {},
-				...agent ? { agent: agent.id } : {}
+				...agent ? { agent: agent.id } : {},
+				session: session.session,
+				...session.status ? { status: {
+					state: session.status.state,
+					since: session.status.since
+				} } : {}
 			});
 		}
 		for (const [pane, known] of [...all]) {
@@ -4444,6 +4585,9 @@
 				}).catch(() => {});
 			}
 		} else if (report.kind === "state") offerSoon();
+		if (report.kind === "bell") bells.set(report.session, Date.now());
+		if (report.kind === "exit") bells.delete(report.session);
+		if (TOLD_ON.has(report.kind)) sessionsChanged();
 	});
 	(async () => {
 		const open = await lume.views.instances(VIEWS.chat).catch(() => []);
@@ -4547,10 +4691,105 @@
 		};
 	}
 	lume.services.export("targets", () => targets());
+	/** Session reports after which the sessions may stand otherwise. */
+	var TOLD_ON = /* @__PURE__ */ new Set([
+		"program_status",
+		"bell",
+		"exit",
+		"foreground",
+		"title"
+	]);
+	/** How long changes that come together are gathered before other plugins are told once. */
+	var TELL_MS = 100;
+	/** When each terminal last rang its bell, by session. */
+	var bells = /* @__PURE__ */ new Map();
+	/** When the user last had each pane in front of them, by pane. */
+	var seen = /* @__PURE__ */ new Map();
+	/** The pane with the keyboard, as last told. */
+	var focused = null;
+	var since = new Since();
+	var toldRevision = 0;
+	var toldText = "";
+	var telling = null;
+	async function agentSessions() {
+		const defs = agentsOf(await readConfig());
+		const now = Date.now();
+		const seenAt = (pane) => pane === focused ? now : seen.get(pane);
+		const found = [];
+		for (const one of await terminalAgents().catch(() => [])) {
+			const key = `term:${one.session}`;
+			const told = terminalState(one.status, bells.get(one.session), seenAt(one.pane));
+			found.push({
+				key,
+				pane: one.pane,
+				session: one.session,
+				kind: "terminal",
+				...one.agent ? { agent: one.agent } : {},
+				label: namedWith(defs.find((agent) => agent.id === one.agent)?.label ?? one.program, one.place),
+				title: one.title,
+				state: told.state,
+				since: since.of(key, told.state, now, told.since),
+				...one.cwd ? { cwd: one.cwd } : {},
+				...one.place ? { place: one.place } : {},
+				subs: [],
+				touched: []
+			});
+		}
+		for (const [pane, known] of await paneRecords()) {
+			if (known.form !== "ui" || known.chat === void 0 || known.agent === void 0) continue;
+			const about = chats.about(known.chat);
+			const status = chats.status(known.chat);
+			const label = about?.label ?? defs.find((agent) => agent.id === known.agent)?.label ?? known.agent;
+			const cwd = about?.cwd ?? known.cwd;
+			const state = status ? chatState(status.phase, status.questions, status.turnEndedAt, seenAt(pane)) : "idle";
+			found.push({
+				key: known.chat,
+				pane,
+				kind: "chat",
+				agent: known.agent,
+				...status?.provider ? { provider: status.provider } : {},
+				label,
+				title: about?.title ?? label,
+				state,
+				since: since.of(known.chat, state, now, state === "done" ? status?.turnEndedAt : void 0),
+				...cwd ? { cwd } : {},
+				subs: status ? subsOf(status.blocks) : [],
+				touched: status ? touchedOf(status.blocks) : []
+			});
+		}
+		since.keep(found.map((one) => one.key));
+		return found;
+	}
+	/** Tells other plugins, shortly and once for changes that come together, that the sessions changed. */
+	function sessionsChanged() {
+		if (telling !== null) return;
+		telling = lume.timers.setTimeout(() => {
+			telling = null;
+			agentSessions().then((now) => {
+				const text = JSON.stringify(now);
+				if (text === toldText) return;
+				toldText = text;
+				toldRevision += 1;
+				return lume.services.notify("sessions", { revision: toldRevision });
+			}).catch((error) => lume.log.warn(`other plugins were not told of the sessions: ${messageOf(error)}`));
+		}, TELL_MS);
+	}
+	lume.services.export("sessions", () => agentSessions());
+	lume.panes.onFocus((now) => {
+		const at = Date.now();
+		if (focused !== null) seen.set(focused, at);
+		focused = now?.pane ?? null;
+		if (focused !== null) seen.set(focused, at);
+		sessionsChanged();
+	});
+	lume.panes.focused().then((now) => {
+		focused = now?.pane ?? null;
+	}).catch(() => {});
 	lume.services.export("start", async (args) => {
 		const asked = record(args);
-		const text = asked["text"];
-		if (typeof text !== "string" || text.trim() === "") throw new lume.LumeError("invalid", "A session is started with some text to say in it.");
+		const given = asked["text"];
+		if (given !== void 0 && given !== null && typeof given !== "string") throw new lume.LumeError("invalid", "What is said in a new session is text.");
+		const text = typeof given === "string" ? given : "";
 		if (text.length > TEXT_MAX) throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
 		const job = asked["job"];
 		const there = askedElsewhere(asked);
@@ -4567,24 +4806,27 @@
 		});
 		const cwd = typeof asked["cwd"] === "string" && asked["cwd"] !== "" ? asked["cwd"] : await folderForNew();
 		const ticket = newTicket();
-		const outcome = { state: "waiting" };
+		const saying = text.trim() !== "";
+		const outcome = { state: saying ? "waiting" : "sent" };
 		sends.set(ticket, outcome);
-		chats.expect(ticket, text, (sent, message) => {
-			if (outcome.state !== "waiting") return;
-			outcome.state = sent ? "sent" : "failed";
-			if (!sent && message !== void 0) outcome.message = message;
-		});
-		lume.timers.setTimeout(() => {
-			if (outcome.state !== "waiting") return;
-			chats.forget(ticket);
-			outcome.state = "failed";
-			outcome.message = `${picked.agent.label} was not ready to take the message in time. It is not sent; the chat is open.`;
-		}, START_WAIT_MS);
+		if (saying) {
+			chats.expect(ticket, text, (sent, message) => {
+				if (outcome.state !== "waiting") return;
+				outcome.state = sent ? "sent" : "failed";
+				if (!sent && message !== void 0) outcome.message = message;
+			});
+			lume.timers.setTimeout(() => {
+				if (outcome.state !== "waiting") return;
+				chats.forget(ticket);
+				outcome.state = "failed";
+				outcome.message = `${picked.agent.label} was not ready to take the message in time. It is not sent; the chat is open.`;
+			}, START_WAIT_MS);
+		}
 		const state = {
 			agent: picked.agent.id,
 			...picked.profile ? { profile: picked.profile.id } : {},
 			cwd,
-			kick: ticket
+			...saying ? { kick: ticket } : {}
 		};
 		let opened;
 		try {

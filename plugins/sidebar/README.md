@@ -9,14 +9,32 @@ the panes.
   title bar's selector does. A server that is offline says so.
 - **SSH and WSL machines** that sessions are on are listed too. Their terminals sit under
   the workspace they are in, with the machine named below their title.
-- Choosing a terminal shows its tab and gives it the keyboard. Whichever pane has the
-  keyboard is marked in the list.
+- **Agents** (with the Coding agents add-on) are listed under the workspace their pane is
+  in, chats and agents in terminals alike, with how each stands:
+  - an amber dot: it needs you (a question is open, or its terminal rang the bell);
+  - a spinner: it is working;
+  - a blue dot: it is done, and you have not looked at it since. Looking at its pane
+    makes it idle;
+  - a ring: idle.
+
+  Each says how long it has been so. The agents that wait are counted at the top, and on
+  their workspace's row. An agent's subagents (Claude Code's tasks, for one) open under it
+  from the arrow at its right.
+- The **Agents** tab lists every agent by how it stands: Needs you, Working, Done, Idle.
+- Choosing a terminal or an agent shows its tab and gives it the keyboard. Whichever pane
+  has the keyboard is marked in the list.
 - A machine's **+** opens a workspace on it:
   - **Open folder…** (on this PC only);
   - **Empty workspace**, which starts with one terminal. On a Rex server it is a new
     session.
-- A workspace's **+** opens a new terminal in it.
-- Right-click a terminal to pin it. Pinned rows are listed first.
+- A workspace's **+** starts a new agent session in it, with the profile new sessions use,
+  or a terminal where there is no Coding agents add-on.
+- Right-click a row to pin it. Pinned rows are listed first.
+
+With `layout = "split"` the workspaces' names are listed above and the sessions below,
+with a divider between that can be dragged, or moved with the arrow keys. Below, **This
+workspace** lists the picked workspace's sessions and **All agents** every agent by how
+it stands. Picking a workspace marks the session there that most needs you.
 
 **Toggle sidebar** folds the panel away and back. On a Mac it is ⌘B; elsewhere it has no
 key until you give it one.
@@ -33,18 +51,20 @@ Under `[plugins."addons.sidebar"]` in the configuration:
 | `overrides` | a table of `branch`, `git`, `pr`, `time`, `subs`, `quiet` switches, each set apart from the preset | `{}` |
 | `terminals` | whether plain terminals are listed under their workspace | `false` |
 
-With `quiet` on (the `balanced` and `minimal` presets), idle terminals fold into one
-"n quiet" row. The terminal with the keyboard and pinned ones stay in sight.
+With `quiet` on (the `balanced` and `minimal` presets), done and idle rows fold into one
+"n quiet" row. What needs you, what works, the row with the keyboard and pinned ones stay
+in sight. `time` shows how long each agent has been in its state, and `subs` its
+subagents.
 
 ## Permissions
 
 | Permission | For |
 |---|---|
-| `workspace.read` | the machines, the workspaces, the sessions and the pane with the keyboard |
+| `workspace.read` | the machines, the workspaces, the sessions and panes, and the pane with the keyboard |
 | `layout.write` | showing a pane, opening a workspace or a folder, and folding the panel |
 | `hosts.show` | showing a Rex server's session when you choose it |
 | `sessions.spawn` | a new terminal from a workspace's **+** |
-| `services.use` | what `addons.coding-agents` and `addons.git-review` offer, when they are installed |
+| `services.use` | the agent sessions of `addons.coding-agents` and a new one, and what `addons.git-review` offers, when they are installed |
 
 ## Building
 
