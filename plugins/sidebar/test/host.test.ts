@@ -1,0 +1,131 @@
+import { beforeAll, describe, expect, it } from "vitest";
+
+import { CALLS, EVENTS, type Snapshot } from "../src/shared.ts";
+import { type FakeLume, installLume, settle } from "./support/lume.ts";
+
+let fake: FakeLume;
+
+beforeAll(async () => {
+  fake = installLume();
+  fake.workspaces = [
+    { name: "acme", open: true, holds: true, current: true },
+    { name: "web", open: false, holds: false, current: false },
+  ];
+  fake.sessions = [{ session: "1", program: "zsh", exited: false, pane: "p1", workspace: "acme" }];
+  fake.focus = { pane: "p1", workspace: "acme", session: "1" };
+  fake.kv.set("pinned", ["1", 7]);
+  await import("../src/host.ts");
+  await settle(5);
+});
+
+function snapshots(): Snapshot[] {
+  return fake.posts.filter((post) => post.event === EVENTS.snapshot).map((post) => post.payload as Snapshot);
+}
+
+describe("the sidebar's code", () => {
+  it("sends nothing while no view is open, and everything once one opens", async () => {
+    expect(snapshots()).toEqual([]);
+    fake.openView();
+    await settle(30);
+    const [first] = snapshots();
+    expect(first?.hosts[0]?.spaces.map((space) => space.name)).toEqual(["acme", "web"]);
+    expect(first?.focus).toEqual({ pane: "p1", workspace: "acme", session: "1" });
+    expect(first?.pinned).toEqual(["1"]);
+  });
+
+  it("sends changes that come together once, as the newest revision", async () => {
+    const before = snapshots().length;
+    const revision = snapshots().at(-1)!.revision;
+    fake.tell("hosts", [
+      { id: "local", kind: "local", label: "This PC", state: "connected" },
+      { id: "rex:box", kind: "rex", label: "box", state: "connected", latencyMs: 9, sessions: [] },
+    ]);
+    fake.tell("settings", { density: "compact" });
+    fake.tell("focus", null);
+    await settle(30);
+    const sent = snapshots().slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.revision).toBeGreaterThan(revision);
+    expect(sent[0]!.hosts.map((host) => host.meta)).toEqual(["local", "Rex · 9 ms"]);
+    expect(sent[0]!.settings.density).toBe("compact");
+    expect(sent[0]!.focus).toBeNull();
+  });
+
+  it("reads the sessions again when a workspace opens", async () => {
+    fake.sessions = [
+      ...fake.sessions,
+      { session: "2", program: "pwsh", exited: false, pane: "p2", workspace: "web" },
+    ];
+    fake.tell("workspaces", [
+      { name: "acme", open: true, holds: true, current: false },
+      { name: "web", open: true, holds: false, current: true },
+    ]);
+    await settle(30);
+    const web = snapshots().at(-1)!.hosts[0]!.spaces.find((space) => space.name === "web")!;
+    expect(web.open).toBe(true);
+    expect(web.items.map((item) => item.key)).toEqual(["2"]);
+  });
+
+  it("focuses a pane, opens a workspace and a folder", async () => {
+    await fake.call(CALLS.activate, { pane: "p2" });
+    expect(fake.applied.at(-1)).toEqual({ type: "focus", target: { type: "pane", pane: "p2" } });
+    await fake.call(CALLS.openWorkspace, { name: "web" });
+    await fake.call(CALLS.openFolder);
+    expect(fake.commands.slice(-2)).toEqual([
+      { id: "lume.workspace.switch", args: { name: "web" } },
+      { id: "lume.workspace.open-folder", args: null },
+    ]);
+    await expect(fake.call(CALLS.activate, {})).rejects.toThrow("pane");
+  });
+
+  it("begins an empty workspace with a name none has, or a new session on a server", async () => {
+    fake.workspaces = [...fake.workspaces, { name: "workspace-1", open: false, holds: false, current: false }];
+    await fake.call(CALLS.emptyWorkspace, { host: "local" });
+    expect(fake.commands.at(-1)).toEqual({ id: "lume.workspace.new", args: { name: "workspace-2" } });
+    await fake.call(CALLS.emptyWorkspace, { host: "rex:box" });
+    expect(fake.shown.at(-1)).toEqual({ host: "rex:box" });
+  });
+
+  it("opens a terminal in a workspace, putting that one on show first", async () => {
+    const before = fake.commands.length;
+    await fake.call(CALLS.newTerminal, { name: "acme" });
+    expect(fake.commands.slice(before)).toEqual([
+      { id: "lume.workspace.switch", args: { name: "acme" } },
+      { id: "lume.tab.new", args: null },
+    ]);
+    const now = fake.commands.length;
+    await fake.call(CALLS.newTerminal, { name: "web" });
+    expect(fake.commands.slice(now)).toEqual([{ id: "lume.tab.new", args: null }]);
+  });
+
+  it("shows a server's session, and says in the view when that is refused", async () => {
+    await fake.call(CALLS.showRex, { host: "rex:box", session: "s1" });
+    await settle(5);
+    expect(fake.shown.at(-1)).toEqual({ host: "rex:box", session: "s1" });
+    await fake.call(CALLS.showRex, { host: "rex:refused" });
+    await settle(5);
+    expect(fake.posts.at(-1)).toEqual({ to: "i1", event: EVENTS.problem, payload: "the user said no" });
+  });
+
+  it("pins and unpins, keeping them", async () => {
+    await fake.call(CALLS.pin, { key: "2", on: true });
+    expect(fake.kv.get("pinned")).toEqual(["1", "2"]);
+    await fake.call(CALLS.pin, { key: "1", on: false });
+    expect(fake.kv.get("pinned")).toEqual(["2"]);
+    await settle(30);
+    expect(snapshots().at(-1)!.pinned).toEqual(["2"]);
+  });
+
+  it("folds the side its panel is at", async () => {
+    await fake.runCommand("toggle");
+    expect(fake.commands.at(-1)).toEqual({ id: "lume.panel.toggle", args: { panel: "addons.sidebar.sidebar" } });
+  });
+
+  it("stops sending once the view closes", async () => {
+    fake.closeView();
+    const before = fake.posts.length;
+    fake.tell("hosts", fake.hosts);
+    await settle(30);
+    expect(fake.posts.length).toBe(before);
+  });
+});

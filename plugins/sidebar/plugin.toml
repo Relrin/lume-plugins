@@ -1,0 +1,81 @@
+# Sidebar: the machines, their workspaces and what runs in them, beside the panes. The
+# panel is drawn by the page in `ui/`, with the plugin's code in `dist/host.js` behind it.
+schema = 1
+id = "addons.sidebar"
+name = "Sidebar"
+version = "0.1.0"
+description = "Workspaces and what runs in them, by machine, beside the panes."
+license = "Apache-2.0"
+api = "1"
+main = "dist/host.js"
+icon = "icons/sidebar.svg"
+activation = ["onView:sidebar", "onCommand:toggle"]
+
+[permissions]
+"workspace.read" = true
+"layout.write" = true
+"hosts.show" = true
+"sessions.spawn" = true
+"services.use" = ["addons.coding-agents", "addons.git-review"]
+
+[dependencies]
+"addons.coding-agents" = { version = "1", optional = true }
+"addons.git-review" = { version = "1", optional = true }
+
+[[contributes.images]]
+id = "sidebar"
+file = "icons/sidebar.svg"
+tint = true
+
+[[contributes.commands]]
+id = "toggle"
+title = "Toggle sidebar"
+
+[[contributes.keybindings]]
+macos = "cmd+b"
+command = "toggle"
+
+[[contributes.panels]]
+id = "sidebar"
+title = "Sidebar"
+kind = "frame"
+area = "left"
+header = false
+width = 346
+icon = "sidebar"
+entry = "ui/sidebar.html"
+
+# How the sidebar looks. The Sidebar page of the settings shows these; until then
+# they are set in the configuration, under [plugins."addons.sidebar"].
+[[contributes.settings]]
+key = "layout"
+type = "string"
+default = "tabs"
+choices = [{ value = "tabs", label = "In a tab" }, { value = "split", label = "Split below workspaces" }]
+
+[[contributes.settings]]
+key = "detail"
+type = "string"
+default = "balanced"
+choices = [
+  { value = "detailed", label = "Detailed" },
+  { value = "balanced", label = "Balanced" },
+  { value = "minimal", label = "Minimal" },
+]
+
+[[contributes.settings]]
+key = "density"
+type = "string"
+default = "comfortable"
+choices = [{ value = "compact", label = "Compact" }, { value = "comfortable", label = "Comfortable" }]
+
+# Each of these, set, overrides what the detail preset says.
+[[contributes.settings]]
+key = "overrides"
+type = "table"
+default = {}
+
+[[contributes.settings]]
+key = "terminals"
+type = "boolean"
+default = false

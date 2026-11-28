@@ -1,0 +1,142 @@
+// Enough of `lume` for the plugin's code to run in a test: what it asks of the
+// application is answered from what the test sets, what it does is written down, and
+// what the view would call is called as the view would call it.
+
+export class LumeError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "LumeError";
+  }
+}
+
+type Listener = (value: unknown) => void;
+
+export interface FakeLume {
+  hosts: unknown[];
+  workspaces: { name: string; open: boolean; holds: boolean; current: boolean }[];
+  sessions: unknown[];
+  focus: unknown;
+  settings: unknown;
+  /** The views open when the code starts. */
+  instances: { instance: string; view: string; place: string }[];
+  readonly kv: Map<string, unknown>;
+  /** The application's commands run, with their arguments. */
+  readonly commands: { id: string; args: unknown }[];
+  /** The layout intents applied. */
+  readonly applied: unknown[];
+  /** The servers' sessions put on show. */
+  readonly shown: { host: string; session?: string }[];
+  /** What was sent to views. */
+  readonly posts: { to: string; event: string; payload: unknown }[];
+  call<T = unknown>(name: string, args?: unknown): Promise<T>;
+  /** Tells the code something changed, as the application would. */
+  tell(topic: "workspaces" | "hosts" | "focus" | "settings" | "session", value: unknown): void;
+  runCommand(name: string): Promise<unknown>;
+  openView(): void;
+  closeView(): void;
+}
+
+export function settle(ms = 0): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function installLume(): FakeLume {
+  const handlers = new Map<string, (args: unknown, from: unknown) => unknown>();
+  const own = new Map<string, (args: unknown) => unknown>();
+  const listeners = new Map<string, Listener[]>();
+  const opened: ((view: unknown) => void)[] = [];
+  const closed: ((view: unknown) => void)[] = [];
+  const view = { instance: "i1", view: "sidebar", place: "panel" };
+  const listen = (topic: string) => (listener: Listener) => {
+    listeners.set(topic, [...(listeners.get(topic) ?? []), listener]);
+    return { dispose: () => undefined };
+  };
+
+  const fake: FakeLume = {
+    hosts: [{ id: "local", kind: "local", label: "This PC", state: "connected" }],
+    workspaces: [],
+    sessions: [],
+    focus: null,
+    settings: {},
+    instances: [],
+    kv: new Map(),
+    commands: [],
+    applied: [],
+    shown: [],
+    posts: [],
+    async call<T>(name: string, args: unknown = null): Promise<T> {
+      const handler = handlers.get(name);
+      if (!handler) throw new Error(`no handler for ${name}`);
+      return (await handler(args, { instance: "i1", view: "sidebar", place: "panel" })) as T;
+    },
+    tell(topic, value) {
+      for (const listener of listeners.get(topic) ?? []) listener(value);
+    },
+    async runCommand(name) {
+      const run = own.get(name);
+      if (!run) throw new Error(`no command ${name}`);
+      return run(null);
+    },
+    openView() {
+      for (const open of opened) open(view);
+    },
+    closeView() {
+      for (const close of closed) close(view);
+    },
+  };
+
+  const lume = {
+    LumeError,
+    self: { id: "addons.sidebar", manifestId: "addons.sidebar", name: "Sidebar", version: "0.0.0-test" },
+    log: { info: () => {}, warn: () => {}, error: () => {} },
+    timers: {
+      setTimeout: (run: () => void, ms = 0) => setTimeout(run, Math.min(ms, 10)) as unknown as number,
+      clearTimeout: (id: number) => clearTimeout(id),
+    },
+    settings: { get: async () => fake.settings, onChange: listen("settings") },
+    kv: {
+      get: async (key: string) => structuredClone(fake.kv.get(key) ?? null),
+      set: async (key: string, value: unknown) => void fake.kv.set(key, structuredClone(value)),
+    },
+    workspace: { list: async () => structuredClone(fake.workspaces), onListChange: listen("workspaces") },
+    hosts: {
+      list: async () => structuredClone(fake.hosts),
+      onChange: listen("hosts"),
+      show: async (host: string, session?: string) => {
+        if (host === "rex:refused") throw new LumeError("denied", "the user said no");
+        fake.shown.push(session === undefined ? { host } : { host, session });
+      },
+    },
+    sessions: { list: async () => structuredClone(fake.sessions), onEvent: listen("session") },
+    panes: { focused: async () => structuredClone(fake.focus), onFocus: listen("focus") },
+    layout: { apply: async (intent: unknown) => void fake.applied.push(intent) },
+    commands: {
+      execute: async (id: string, args: unknown = null) => void fake.commands.push({ id, args }),
+      register: (name: string, run: (args: unknown) => unknown) => {
+        own.set(name, run);
+        return { dispose: () => undefined };
+      },
+    },
+    views: {
+      handle: (name: string, handler: (args: unknown, from: unknown) => unknown) => {
+        handlers.set(name, handler);
+        return { dispose: () => undefined };
+      },
+      post: async (to: string, event: string, payload: unknown) => void fake.posts.push({ to, event, payload }),
+      instances: async () => structuredClone(fake.instances),
+      onOpen: (listener: (view: unknown) => void) => {
+        opened.push(listener);
+        return { dispose: () => undefined };
+      },
+      onClose: (listener: (view: unknown) => void) => {
+        closed.push(listener);
+        return { dispose: () => undefined };
+      },
+    },
+  };
+  (globalThis as unknown as { lume: unknown }).lume = lume;
+  return fake;
+}

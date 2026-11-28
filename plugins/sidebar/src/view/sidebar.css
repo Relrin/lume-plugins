@@ -1,0 +1,502 @@
+/* The sidebar. Every colour is one of the window's tokens, so it follows the theme. */
+
+:root {
+  --sb-tint-0: var(--lume-color-tab-teal);
+  --sb-tint-1: var(--lume-color-tab-blue);
+  --sb-tint-2: var(--lume-color-tab-yellow);
+  --sb-tint-3: var(--lume-color-tab-purple);
+  --sb-tint-4: var(--lume-color-text-muted);
+  --sb-hover: color-mix(in srgb, var(--lume-color-text) 7%, transparent);
+  --sb-hover-row: color-mix(in srgb, var(--lume-color-text) 4.5%, transparent);
+  --sb-selected: color-mix(in srgb, var(--lume-color-text) 7.5%, transparent);
+  --sb-line: color-mix(in srgb, var(--lume-color-border) 80%, transparent);
+  --sb-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --sb-mono: var(--lume-font-family), var(--lume-font-fallback), monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: transparent;
+}
+
+body {
+  color: var(--lume-color-text);
+  font-family: var(--lume-font-ui-family), system-ui, sans-serif;
+  font-size: 13px;
+  overflow: hidden;
+}
+
+.sb-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 0 0 0 8px;
+}
+
+.sb-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--sb-ease),
+    color 140ms var(--sb-ease),
+    transform 140ms var(--sb-ease);
+}
+
+.sb-btn:hover:not(:disabled) {
+  background-color: var(--sb-hover);
+  color: var(--lume-color-text);
+}
+
+.sb-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.sb-btn:focus-visible {
+  outline: var(--lume-size-focus-ring, 2px) solid var(--lume-color-border-focus);
+  outline-offset: -2px;
+}
+
+.sb-btn:disabled {
+  cursor: default;
+}
+
+.sb-mono {
+  font-family: var(--sb-mono);
+}
+
+.sb-muted {
+  color: var(--lume-color-text-muted);
+}
+
+.sb-spacer {
+  flex: 1;
+}
+
+.sb-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* The header: Workspaces | Agents, and what waits on the user. */
+.sb-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px 8px 0;
+}
+
+.sb-seg {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--lume-color-surface) 60%, transparent);
+  border: 1px solid var(--sb-line);
+}
+
+.sb-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-seg-btn[aria-pressed="true"] {
+  background-color: var(--lume-color-control-active);
+  color: var(--lume-color-text);
+}
+
+.sb-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid var(--lume-color-border);
+  font-family: var(--sb-mono);
+  font-size: 11px;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--lume-color-status-warning) 14%, transparent);
+  color: var(--lume-color-status-warning);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sb-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* The list. */
+.sb-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 12px 0;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+}
+
+.sb-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.sb-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 8px;
+  color: var(--lume-color-text-muted);
+  font-size: 12.5px;
+}
+
+.sb-problem {
+  margin: 0 8px 8px 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--lume-color-status-danger) 14%, transparent);
+  color: var(--lume-color-text);
+  font-size: 12px;
+}
+
+.sb-chevron {
+  display: inline-flex;
+  color: var(--lume-color-text-muted);
+}
+
+/* Sections: Pinned. */
+.sb-section {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-top: 6px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--lume-color-text-muted);
+  font-size: 12px;
+  text-align: left;
+}
+
+/* Machines and workspaces share a row whose "+" shows on hover and focus. */
+.sb-space-row {
+  display: flex;
+  align-items: center;
+  border-radius: 7px;
+}
+
+.sb-space-row:hover {
+  background-color: var(--sb-hover-row);
+}
+
+.sb-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--lume-color-text-muted);
+  opacity: 0;
+  transition:
+    opacity 120ms var(--sb-ease),
+    background-color 140ms var(--sb-ease);
+}
+
+.sb-space-row:hover .sb-add,
+.sb-space-row:focus-within .sb-add,
+.sb-add[data-open] {
+  opacity: 1;
+}
+
+.sb-add[data-open] {
+  background-color: var(--sb-hover);
+  color: var(--lume-color-text);
+}
+
+.sb-host {
+  gap: 8px;
+  height: 30px;
+  margin-top: 10px;
+  padding: 0 8px;
+  color: var(--lume-color-text-muted);
+  font-size: 12px;
+}
+
+.sb-host-name {
+  white-space: nowrap;
+}
+
+.sb-meta {
+  font-size: 11px;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-space {
+  min-height: calc(var(--sb-h) + 4px);
+  font-size: var(--sb-fs);
+}
+
+.sb-space[data-current] {
+  background-color: var(--sb-selected);
+}
+
+.sb-space-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  align-self: stretch;
+  padding: 0 4px 0 8px;
+  border-radius: 7px 0 0 7px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.sb-space-name:hover:not(:disabled),
+.sb-space-fill:hover:not(:disabled) {
+  background-color: transparent;
+}
+
+.sb-space[data-closed] .sb-space-name {
+  color: var(--lume-color-text-muted);
+  font-weight: 500;
+}
+
+.sb-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.sb-space[data-closed] .sb-letter {
+  opacity: 0.6;
+}
+
+.sb-add-space {
+  width: 24px;
+  margin: 5px 0;
+}
+
+.sb-space-fill {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1;
+  align-self: stretch;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: 0 7px 7px 0;
+}
+
+/* The inline "new workspace" menu: one bordered box of rows. */
+.sb-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin: 0 2px 0 8px;
+  padding: 4px 8px;
+  background: var(--lume-color-popover);
+  border: 1px solid var(--lume-color-border);
+  border-top-width: 0;
+  border-bottom-width: 0;
+  border-radius: 0;
+  text-align: left;
+}
+
+.sb-option[data-first] {
+  border-top-width: 1px;
+  border-radius: 10px 10px 0 0;
+  padding-top: 6px;
+}
+
+.sb-option[data-last] {
+  border-bottom-width: 1px;
+  border-radius: 0 0 10px 10px;
+  padding-bottom: 6px;
+}
+
+.sb-option[data-first][data-last] {
+  border-radius: 10px;
+}
+
+.sb-option-icon {
+  display: inline-flex;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-option-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.sb-option-label {
+  color: var(--lume-color-text);
+}
+
+.sb-option-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-key {
+  font-size: 11px;
+  color: var(--lume-color-text-muted);
+}
+
+/* Rows under a workspace. */
+.sb-line {
+  display: flex;
+  align-items: stretch;
+  min-height: var(--sb-h);
+  border-radius: 7px;
+}
+
+.sb-guide {
+  position: relative;
+  flex: none;
+  align-self: stretch;
+}
+
+.sb-guide-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--sb-line);
+}
+
+.sb-item[data-selected] {
+  background-color: var(--sb-selected);
+}
+
+.sb-item-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: color-mix(in srgb, var(--lume-color-text) 90%, transparent);
+  font-size: var(--sb-fs);
+  text-align: left;
+}
+
+.sb-item[data-selected] .sb-item-main {
+  color: var(--lume-color-text);
+}
+
+.sb-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-title {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.sb-term-title {
+  font-size: 12.5px;
+}
+
+.sb-sub {
+  font-size: 11.5px;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-pin {
+  display: inline-flex;
+  color: var(--lume-color-accent);
+}
+
+.sb-quiet {
+  flex: 1;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--lume-color-text-muted);
+  font-size: 12px;
+  text-align: left;
+}
+
+.sb-menu {
+  min-width: 120px;
+}
+
+.sb-retry {
+  margin-top: 8px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--lume-color-border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-btn,
+  .sb-add {
+    transition: none;
+  }
+
+  .sb-btn:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* A row with a menu sits in the kit's anchor, which it fills. */
+.sb-rows > .lk-anchor > .sb-line {
+  flex: 1;
+  min-width: 0;
+}

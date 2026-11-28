@@ -276,6 +276,40 @@ importers:
         specifier: 5.1.0
         version: 5.1.0(vite@8.3.8)
 
+  plugins/sidebar:
+    dependencies:
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@lume/plugin-api':
+        specifier: file:../../vendor/lume-plugin-api-1.0.0.tgz
+        version: file:vendor/lume-plugin-api-1.0.0.tgz
+      '@lume/plugin-kit':
+        specifier: file:../../vendor/lume-plugin-kit-1.0.0.tgz
+        version: file:vendor/lume-plugin-kit-1.0.0.tgz(react@19.3.1)
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: 19.3.0
+        version: 19.3.0(@types/react@19.3.0)
+      '@vitejs/plugin-react':
+        specifier: 6.3.0
+        version: 6.3.0(vite@8.3.8)
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+      vite:
+        specifier: 8.3.8
+        version: 8.3.8
+      vitest:
+        specifier: 5.1.0
+        version: 5.1.0(vite@8.3.8)
+
 packages:
 
   '@agentclientprotocol/sdk@2.9.0':
@@ -313,7 +347,7 @@ packages:
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
   '@lume/plugin-api@file:vendor/lume-plugin-api-1.0.0.tgz':
-    resolution: {integrity: sha512-Xi3pXCZiDdWCve+MqSDwYDf5xAQmmHVRHhPS3xOFIkba/ikfUvAksSkMcocFD9IIbP3tjg/SPhqEcs0iGxT29A==, tarball: file:vendor/lume-plugin-api-1.0.0.tgz}
+    resolution: {integrity: sha512-D4sxb4jQgacSmVSv4HHtJcSqaSB1DyBC6n1XZ5Nwp90SERVBJQvFSp7npeQxfS81Zqv15AKbHmXOEoZZajaAcA==, tarball: file:vendor/lume-plugin-api-1.0.0.tgz}
     version: 1.0.0
 
   '@lume/plugin-kit@file:vendor/lume-plugin-kit-1.0.0.tgz':

@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  build,
+  freeName,
+  type HostIn,
+  letterOf,
+  metaOf,
+  programName,
+  settingsOf,
+  TINTS,
+  tintOf,
+  type Told,
+} from "../src/model.ts";
+
+const local: HostIn = { id: "local", kind: "local", label: "This PC", state: "connected" };
+const rex: HostIn = {
+  id: "rex:devbox:7300",
+  kind: "rex",
+  label: "devbox-01",
+  state: "connected",
+  latencyMs: 12,
+  sessions: [
+    { id: "s1", name: "infra", shown: false },
+    { id: "s2", name: "ml-train", shown: true },
+  ],
+};
+
+function told(change: Partial<Told> = {}): Told {
+  return {
+    hosts: [local, rex],
+    workspaces: [
+      { name: "acme-api", open: true, holds: true, current: false },
+      { name: "notes", open: false, holds: false, current: false },
+      { name: "web", open: true, holds: false, current: true },
+    ],
+    sessions: [
+      { session: "1", program: "zsh", exited: false, pane: "p1", workspace: "acme-api" },
+      { session: "2", program: "pwsh", exited: false, pane: "p2", workspace: "web", title: "  cargo test " },
+      { session: "3", program: "bash", exited: true, pane: "p3", workspace: "web" },
+      { session: "4", program: "bash", exited: false, pane: "p4", workspace: "web", place: { label: "Ubuntu" } },
+      { session: "5", program: "zsh", exited: false },
+    ],
+    focus: null,
+    ...change,
+  };
+}
+
+describe("the hosts", () => {
+  it("keep the order they were given in, with what each says at its right", () => {
+    const hosts = build(told());
+    expect(hosts.map((host) => host.label)).toEqual(["This PC", "devbox-01"]);
+    expect(hosts.map((host) => host.meta)).toEqual(["local", "Rex · 12 ms"]);
+  });
+
+  it("say how a server stands, and add workspaces only where that can be done", () => {
+    expect(metaOf({ ...rex, state: "connecting" })).toBe("connecting…");
+    expect(metaOf({ ...rex, state: "failed" })).toBe("offline");
+    expect(metaOf({ ...rex, state: "waiting" })).toBe("offline");
+    expect(metaOf({ ...rex, latencyMs: undefined })).toBe("Rex");
+    expect(metaOf({ id: "ssh:box", kind: "ssh", label: "box", state: "connected" })).toBe("SSH");
+    const hosts = build(
+      told({
+        hosts: [local, { ...rex, state: "failed" }, { id: "wsl:Ubuntu", kind: "wsl", label: "Ubuntu", state: "connected" }],
+      }),
+    );
+    expect(hosts.map((host) => host.adds)).toEqual([true, false, false]);
+    expect(build(told({ hosts: [local, { ...rex, state: "idle" }] }))[1]!.adds).toBe(true);
+  });
+});
+
+describe("the workspaces of this machine", () => {
+  it("list open ones with their terminals and closed ones with none", () => {
+    const [pc] = build(told());
+    const names = pc!.spaces.map((space) => `${space.name}:${space.open}:${space.items.length}`);
+    expect(names).toEqual(["acme-api:true:1", "notes:false:0", "web:true:2"]);
+  });
+
+  it("title a terminal by what it says, or by its program, and give another machine's", () => {
+    const web = build(told())[0]!.spaces.find((space) => space.name === "web")!;
+    expect(web.items.map((item) => item.title)).toEqual(["cargo test", "bash"]);
+    const titled = build(
+      told({
+        sessions: [
+          { session: "9", program: "cmd.exe", exited: false, workspace: "web", title: "C:\\windows\\system32\\cmd.exe" },
+          { session: "8", program: "zsh", exited: false, workspace: "web", title: "/usr/bin/zsh" },
+        ],
+      }),
+    )[0]!.spaces.find((space) => space.name === "web")!;
+    expect(titled.items.map((item) => item.title)).toEqual(["cmd", "zsh"]);
+    expect(web.items[1]!.sub).toBe("Ubuntu");
+    expect(web.items[0]!.sub).toBeUndefined();
+  });
+
+  it("call the one with the focused pane's tab the one in use, or else the current one", () => {
+    const current = (given: Told) =>
+      build(given)[0]!.spaces.filter((space) => space.current).map((space) => space.name);
+    expect(current(told())).toEqual(["web"]);
+    expect(current(told({ focus: { pane: "p1", workspace: "acme-api" } }))).toEqual(["acme-api"]);
+  });
+});
+
+describe("a Rex server's sessions", () => {
+  it("are its workspaces, the one on show in use", () => {
+    const server = build(told())[1]!;
+    expect(server.spaces.map((space) => [space.name, space.letter, space.current])).toEqual([
+      ["infra", "I", false],
+      ["ml-train", "M", true],
+    ]);
+    expect(server.spaces[0]!.rex).toEqual({ host: "rex:devbox:7300", session: "s1" });
+    expect(server.spaces[0]!.key).not.toBe(build(told())[0]!.spaces[0]!.key);
+  });
+});
+
+describe("tints, letters and names", () => {
+  it("draw a name in the same tint each time", () => {
+    for (const name of ["acme-api", "web", "infra", "ml-train", "日本"]) {
+      expect(tintOf(name)).toBe(tintOf(name));
+      expect(tintOf(name)).toBeGreaterThanOrEqual(0);
+      expect(tintOf(name)).toBeLessThan(TINTS);
+    }
+    const used = new Set(["a", "b", "c", "d", "e", "f", "g", "h"].map(tintOf));
+    expect(used.size).toBeGreaterThan(1);
+  });
+
+  it("name a program by its file", () => {
+    expect(programName("C:\\windows\\system32\\cmd.exe")).toBe("cmd");
+    expect(programName("/usr/bin/zsh")).toBe("zsh");
+    expect(programName("pwsh.EXE")).toBe("pwsh");
+    expect(programName("bash")).toBe("bash");
+  });
+
+  it("take a letter from the first character", () => {
+    expect(letterOf("acme")).toBe("A");
+    expect(letterOf("  web")).toBe("W");
+    expect(letterOf("")).toBe("?");
+    expect(letterOf("😀x")).toBe("😀");
+  });
+
+  it("name a new workspace with the first free number", () => {
+    expect(freeName([])).toBe("workspace-1");
+    expect(freeName(["workspace-1", "workspace-2", "workspace-4"])).toBe("workspace-3");
+  });
+});
+
+describe("the settings", () => {
+  it("fall back to their defaults for anything unusable", () => {
+    expect(settingsOf(null)).toEqual({
+      layout: "tabs",
+      detail: "balanced",
+      density: "comfortable",
+      overrides: {},
+      terminals: false,
+    });
+    expect(
+      settingsOf({ layout: "split", detail: "nope", density: "compact", terminals: true, overrides: { git: false, x: true, time: "yes" } }),
+    ).toEqual({ layout: "split", detail: "balanced", density: "compact", overrides: { git: false }, terminals: true });
+  });
+});
