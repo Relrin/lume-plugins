@@ -284,6 +284,13 @@ describe("row heights and times", () => {
     expect(heightOf(rows[4]!, "compact")).toBe(28);
   });
 
+  it("gives the new-workspace menu's rows the box's edges above the first and below the last", () => {
+    const local = workspaceRows(withAgents(), ui({ menu: "local" })).filter((row) => row.type === "option");
+    expect(local.map((row) => heightOf(row, "comfortable"))).toEqual([45, 51]);
+    const alone = { type: "option", key: "o", host: local[0]!.host, option: "empty", first: true, last: true } as const;
+    expect(heightOf(alone, "compact")).toBe(56);
+  });
+
   it("says how long ago, shortly", () => {
     const now = 10 * 24 * 3_600_000;
     expect(ago(undefined, now)).toBeNull();

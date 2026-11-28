@@ -69,31 +69,32 @@ function LayoutCard({
 }) {
   return (
     <button type="button" role="radio" aria-checked={checked} className="st-card" data-checked={checked ? "" : undefined} onClick={pick}>
-      <span className={`st-thumb st-thumb-${value}`} aria-hidden="true">
+      <span className="st-thumb" aria-hidden="true">
         {value === "tabs" ? (
           <>
             <span className="st-thumb-tabs">
               <span data-on="" />
               <span />
             </span>
-            <span className="st-thumb-bar" data-wide="" />
-            <span className="st-thumb-bar" data-in="" />
-            <span className="st-thumb-bar" data-in="" />
-            <span className="st-thumb-bar" data-wide="" />
+            <span className="st-thumb-bar" data-strong="" style={{ width: "70%" }} />
+            <span className="st-thumb-bar" data-in="" style={{ width: "55%" }} />
+            <span className="st-thumb-bar" data-in="" style={{ width: "60%" }} />
+            <span className="st-thumb-bar" data-strong="" style={{ width: "65%" }} />
           </>
         ) : (
           <>
-            <span className="st-thumb-bar" data-wide="" />
-            <span className="st-thumb-bar" data-wide="" />
+            <span className="st-thumb-bar" data-strong="" style={{ width: "60%" }} />
+            <span className="st-thumb-bar" data-strong="" style={{ width: "50%" }} />
             <span className="st-thumb-line" />
-            <span className="st-thumb-bar" />
-            <span className="st-thumb-bar" />
-            <span className="st-thumb-bar" />
+            <span className="st-thumb-bar" style={{ width: "75%" }} />
+            <span className="st-thumb-bar" style={{ width: "65%" }} />
           </>
         )}
       </span>
-      <span className="st-card-title">{title}</span>
-      <span className="st-card-text">{text}</span>
+      <span className="st-card-words">
+        <span className="st-card-title">{title}</span>
+        <span className="st-card-text">{text}</span>
+      </span>
     </button>
   );
 }
@@ -177,7 +178,7 @@ export function Page() {
 
         <section className="st-section">
           <h2>Detail</h2>
-          <div className="st-seg st-seg-tall" data-custom={preset === null ? "" : undefined}>
+          <div className="st-seg st-seg-tall">
             <Segmented
               label="Detail preset"
               value={preset ?? ("" as Detail)}
@@ -190,11 +191,17 @@ export function Page() {
             />
           </div>
           <p className="st-hint">{HINT[preset ?? "custom"]}</p>
-          <h3>Workspaces</h3>
+        </section>
+
+        <section className="st-section st-switches">
+          <h2>Workspaces</h2>
           {WORKSPACE_SWITCHES.map((one) => (
             <SwitchRow key={one.key} label={one.label} help={one.help} on={flags[one.key]} set={flip(one.key)} />
           ))}
-          <h3>Rows</h3>
+        </section>
+
+        <section className="st-section st-switches">
+          <h2>Rows</h2>
           {ROW_SWITCHES.map((one) => (
             <SwitchRow key={one.key} label={one.label} help={one.help} on={flags[one.key]} set={flip(one.key)} />
           ))}
@@ -208,7 +215,7 @@ export function Page() {
 
         <section className="st-section">
           <h2>Density</h2>
-          <div className="st-seg">
+          <div className="st-seg st-seg-tall">
             <Segmented
               label="Density"
               value={settings.density}

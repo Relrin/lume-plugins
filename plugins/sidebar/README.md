@@ -5,8 +5,15 @@ the panes.
 
 - **This PC** lists every workspace. An open one shows the terminals in it; a closed
   one is opened when you choose it, its tabs added after the ones already there.
-- **Each Rex server** lists its sessions. Choosing one shows it in the window, as the
-  title bar's selector does. A server that is offline says so.
+- **Each Rex server** lists its sessions, with how long a message to it takes. Choosing
+  one shows it in the window, as the title bar's selector does. A server that is not
+  reached says how it stands:
+  - **reconnecting…** while Lume reaches it again by itself;
+  - **offline**, with **Reconnect now**, once Lume gave up. The row's tooltip says why;
+  - **Connect**, for one nothing asked to reach yet.
+
+  A server whose connection would not be encrypted is connected to from the title bar,
+  where you agree to that.
 - **SSH and WSL machines** that sessions are on are listed too. Their terminals sit under
   the workspace they are in, with the machine named below their title.
 - **Agents** (with the Coding agents add-on) are listed under the workspace their pane is
@@ -28,7 +35,8 @@ the panes.
   - **Empty workspace**, which starts with one terminal. On a Rex server it is a new
     session.
 - A workspace's **+** starts a new agent session in it, with the profile new sessions use,
-  or a terminal where there is no Coding agents add-on.
+  or a terminal where there is no Coding agents add-on. On a Rex server's session it opens
+  a terminal there: agents run on this PC only, and the button says so.
 - Right-click a row to pin it. Pinned rows are listed first.
 - **Git** (with the Git review add-on): a workspace's row says what its repository's
   branch has, in that order:
@@ -41,16 +49,19 @@ the panes.
 
   Each other worktree of the repository gets a row of its own, with the terminals and
   agents whose folder is in it listed below it. A lock says git can't run on the
-  workspace's machine.
+  workspace's machine. An amber lock can be pressed: it asks you to allow git there, or
+  has you sign in to the machine, as the review's own buttons do. A grey one says why in
+  its tooltip (the machine is not connected, say).
 - **Review** (with the Git review add-on): an agent or subagent that is done and changed
   files says **Ready for review** while some of them still have changes to decide, and
   shows a check once all are decided. This shows on the rows under a workspace, and in the
   Agents tab. While the review is open, pressing such a row lists that session's files
   alone in the review, and pressing it again lists every file.
 
-  An agent the review asked to review a session's changes is listed under that session,
-  not as an agent of its own: "Review: …", with a spinner while it works and the number of
-  its findings once done. Pressing it shows its first finding, or its chat while it works.
+  An agent the review asked to review a session's changes is listed right under that
+  session, before its subagents, not as an agent of its own: the reviewer's sign (✳ Claude
+  Code, ◎ Codex, ▢ OpenCode, π Pi), "Review: …", a spinner while it works and the number
+  of its findings once done. Pressing it shows its first finding, or its chat while it works.
 
 With `layout = "split"` the workspaces' names are listed above and the sessions below,
 with a divider between that can be dragged, or moved with the arrow keys. Below, **This
@@ -100,9 +111,9 @@ without it, what runs in a worktree is listed with the workspace's own.
 |---|---|
 | `workspace.read` | the machines, the workspaces, the sessions and panes, and the pane with the keyboard |
 | `layout.write` | showing a pane, opening a workspace or a folder, folding and placing the panel, and opening a pull request in the browser |
-| `hosts.show` | showing a Rex server's session when you choose it |
+| `hosts.show` | showing a Rex server's session when you choose it, and connecting to a server again from its row |
 | `sessions.spawn` | a new terminal from a workspace's **+** |
-| `services.use` | the agent sessions of `addons.coding-agents` and a new one, and the repositories' state and pull requests from `addons.git-review`, when they are installed |
+| `services.use` | the agent sessions of `addons.coding-agents` and a new one, and the repositories' state and pull requests from `addons.git-review`, and its question to let git run on a machine, when they are installed |
 
 ## Building
 

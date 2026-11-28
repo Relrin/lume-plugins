@@ -1,4 +1,4 @@
-/** The sidebar's icons: Lucide-style shapes on a 24×24 grid, drawn in the text's colour. */
+/** The sidebar's icons: shapes on a 24×24 grid, drawn in the text's colour. */
 
 import type { ReactNode } from "react";
 
@@ -15,8 +15,8 @@ const SHAPES = {
   ),
   lock: (
     <>
-      <rect x="3" y="11" width="18" height="11" rx="2" />
-      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+      <rect x="5" y="11" width="14" height="10" rx="2" />
+      <path d="M8 11V8a4 4 0 0 1 8 0v3" />
     </>
   ),
   plus: (
@@ -40,19 +40,17 @@ const SHAPES = {
       <path d="M6 17.5h.01" />
     </>
   ),
-  folder: (
-    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z" />
-  ),
+  folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
   "plus-square": (
     <>
-      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <rect x="3" y="3" width="18" height="18" rx="3" />
       <path d="M12 8v8" />
       <path d="M8 12h8" />
     </>
   ),
   prompt: (
     <>
-      <path d="m4 17 6-5-6-5" />
+      <path d="m4 17 6-6-6-6" />
       <path d="M12 19h8" />
     </>
   ),
@@ -68,20 +66,33 @@ const SHAPES = {
       <path d="M9 3v18" />
     </>
   ),
-  sparkle: <path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8" />,
+  /** A four-pointed star. */
+  sparkle: <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />,
   bolt: <path d="M13 2 4 14h7l-1 8 9-12h-7z" />,
-  cube: (
+  /** A magnifier: a model that runs on this machine. */
+  lens: (
     <>
-      <path d="M21 8 12 3 3 8v8l9 5 9-5z" />
-      <path d="m3 8 9 5 9-5" />
-      <path d="M12 13v8" />
+      <circle cx="11" cy="11" r="6" />
+      <path d="M15.5 15.5 20 20" />
     </>
   ),
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof SHAPES;
 
-export function Icon({ name, size = 14, weight = 2 }: { name: IconName; size?: number; weight?: number }) {
+/** How heavy each shape is drawn, where that is not the usual 1.8. */
+const WEIGHTS: Partial<Record<IconName, number>> = {
+  chevron: 2.2,
+  plus: 2.2,
+  check: 2.8,
+  prompt: 2,
+  pin: 1.9,
+  sparkle: 2.4,
+  bolt: 2.4,
+  lens: 2.6,
+};
+
+export function Icon({ name, size = 14, weight }: { name: IconName; size?: number; weight?: number }) {
   return (
     <svg
       width={size}
@@ -89,7 +100,7 @@ export function Icon({ name, size = 14, weight = 2 }: { name: IconName; size?: n
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={weight}
+      strokeWidth={weight ?? WEIGHTS[name] ?? 1.8}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

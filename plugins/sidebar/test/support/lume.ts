@@ -49,6 +49,8 @@ export interface FakeLume {
   readonly applied: unknown[];
   /** The servers' sessions put on show. */
   readonly shown: { host: string; session?: string }[];
+  /** The servers the code asked to be connected to again. */
+  readonly connected: string[];
   /** What was sent to views. */
   readonly posts: { to: string; event: string; payload: unknown }[];
   call<T = unknown>(name: string, args?: unknown): Promise<T>;
@@ -92,6 +94,7 @@ export function installLume(): FakeLume {
     settingsSet: [],
     applied: [],
     shown: [],
+    connected: [],
     posts: [],
     async call<T>(name: string, args: unknown = null): Promise<T> {
       const handler = handlers.get(name);
@@ -160,7 +163,7 @@ export function installLume(): FakeLume {
             if (fake.git.review === undefined) throw new LumeError("not_found", "no such service");
             return structuredClone(fake.git.review());
           }
-          if (name === "review.open") return null;
+          if (name === "review.open" || name === "machine.unblock") return null;
           return structuredClone(name === "status" ? fake.git.status(places) : fake.git.pull(places));
         }
         fake.called.push({ plugin, name, args });
@@ -175,6 +178,9 @@ export function installLume(): FakeLume {
       show: async (host: string, session?: string) => {
         if (host === "rex:refused") throw new LumeError("denied", "the user said no");
         fake.shown.push(session === undefined ? { host } : { host, session });
+      },
+      connect: async (host: string) => {
+        fake.connected.push(host);
       },
     },
     sessions: { list: async () => structuredClone(fake.sessions), onEvent: listen("session") },

@@ -8,6 +8,7 @@ import {
   tileOf,
   letterOf,
   metaOf,
+  stateOf,
   programName,
   settingsOf,
   TINTS,
@@ -104,6 +105,8 @@ describe("agents", () => {
     expect(tileOf({ agent: "codex", label: "Codex" })).toEqual({ tile: "codex", kindLabel: "Codex" });
     expect(tileOf({ agent: "qwen", label: "Qwen Code" })).toEqual({ tile: "local", kindLabel: "Local model" });
     expect(tileOf({ agent: "pi", provider: "ollama", label: "Pi" })).toEqual({ tile: "local", kindLabel: "Local model" });
+    expect(tileOf({ agent: "pi", label: "Pi" })).toEqual({ tile: "pi", kindLabel: "Pi" });
+    expect(tileOf({ agent: "opencode", label: "OpenCode" })).toEqual({ tile: "opencode", kindLabel: "OpenCode" });
     expect(tileOf({ agent: "gemini", label: "Gemini CLI on devbox" })).toEqual({ tile: "other", kindLabel: "Gemini CLI" });
   });
 
@@ -123,7 +126,7 @@ describe("the hosts", () => {
   it("say how a server stands, and add workspaces only where that can be done", () => {
     expect(metaOf({ ...rex, state: "connecting" })).toBe("connecting…");
     expect(metaOf({ ...rex, state: "failed" })).toBe("offline");
-    expect(metaOf({ ...rex, state: "waiting" })).toBe("offline");
+    expect(metaOf({ ...rex, state: "waiting" })).toBe("reconnecting…");
     expect(metaOf({ ...rex, latencyMs: undefined })).toBe("Rex");
     expect(metaOf({ id: "ssh:box", kind: "ssh", label: "box", state: "connected" })).toBe("SSH");
     const hosts = build(
@@ -133,6 +136,20 @@ describe("the hosts", () => {
     );
     expect(hosts.map((host) => host.adds)).toEqual([true, false, false]);
     expect(build(told({ hosts: [local, { ...rex, state: "idle" }] }))[1]!.adds).toBe(true);
+  });
+
+  it("say whether a server is reached, being reached again, given up on or never asked for", () => {
+    expect(stateOf({ ...rex, state: "connected" })).toBe("up");
+    expect(stateOf({ ...rex, state: "connecting" })).toBe("connecting");
+    expect(stateOf({ ...rex, state: "waiting" })).toBe("waiting");
+    expect(stateOf({ ...rex, state: "failed" })).toBe("offline");
+    expect(stateOf({ ...rex, state: "idle" })).toBe("idle");
+    // Only a server is ever anything but reached.
+    expect(stateOf({ id: "ssh:box", kind: "ssh", label: "box", state: "failed" })).toBe("up");
+    const [pc, server] = build(told({ hosts: [local, { ...rex, state: "failed", reason: "No route to host." }] }));
+    expect(pc!.state).toBe("up");
+    expect(server).toMatchObject({ state: "offline", reason: "No route to host." });
+    expect(build(told())[1]!.reason).toBeUndefined();
   });
 });
 

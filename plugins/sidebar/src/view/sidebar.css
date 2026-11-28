@@ -1,17 +1,31 @@
 /* The sidebar. Every colour is one of the window's tokens, so it follows the theme. */
 
 :root {
-  --sb-tint-0: var(--lume-color-tab-teal);
+  --sb-tint-0: var(--lume-color-accent);
   --sb-tint-1: var(--lume-color-tab-blue);
-  --sb-tint-2: var(--lume-color-tab-yellow);
+  --sb-tint-2: var(--lume-color-status-warning);
   --sb-tint-3: var(--lume-color-tab-purple);
-  --sb-tint-4: var(--lume-color-text-muted);
+  --sb-tint-4: color-mix(in srgb, var(--lume-color-text-muted) 60%, var(--lume-color-text));
   --sb-hover: color-mix(in srgb, var(--lume-color-text) 7%, transparent);
   --sb-hover-row: color-mix(in srgb, var(--lume-color-text) 4.5%, transparent);
   --sb-selected: color-mix(in srgb, var(--lume-color-text) 7.5%, transparent);
   --sb-line: color-mix(in srgb, var(--lume-color-border) 80%, transparent);
+  /* The quieter of the two greys: times, hints, what a row says beside its name. */
+  --sb-faint: color-mix(in srgb, var(--lume-color-text-muted) 85%, var(--lume-color-surface));
+  --sb-line-strong: color-mix(in srgb, var(--lume-color-text-muted) 6%, var(--lume-color-border));
+  --sb-grip: color-mix(in srgb, var(--lume-color-text-muted) 8%, var(--lume-color-border));
+  --sb-pressed: color-mix(in srgb, var(--lume-color-text-muted) 4%, var(--lume-color-border));
+  --sb-well: color-mix(in srgb, black 25%, transparent);
+  --sb-claude: color-mix(in srgb, var(--lume-color-tab-orange) 50%, var(--lume-color-tab-red));
+  --sb-codex: color-mix(in srgb, var(--lume-color-tab-blue) 85%, var(--lume-color-text));
+  --sb-local: color-mix(in srgb, var(--lume-color-tab-purple) 85%, var(--lume-color-text));
   --sb-ease: cubic-bezier(0.23, 1, 0.32, 1);
   --sb-mono: var(--lume-font-family), var(--lume-font-fallback), monospace;
+}
+
+/* A dark window sinks its wells into shadow; a light one only shades them. */
+:root[data-scheme="light"] {
+  --sb-well: color-mix(in srgb, var(--lume-color-text) 5%, transparent);
 }
 
 html,
@@ -45,14 +59,16 @@ body {
   font: inherit;
   cursor: pointer;
   transition:
-    background-color 140ms var(--sb-ease),
-    color 140ms var(--sb-ease),
+    background-color 120ms ease,
+    color 120ms ease,
     transform 140ms var(--sb-ease);
 }
 
-.sb-btn:hover:not(:disabled) {
-  background-color: var(--sb-hover);
-  color: var(--lume-color-text);
+@media (hover: hover) and (pointer: fine) {
+  .sb-btn:hover:not(:disabled) {
+    background-color: var(--sb-hover);
+    color: var(--lume-color-text);
+  }
 }
 
 .sb-btn:active:not(:disabled) {
@@ -76,6 +92,10 @@ body {
   color: var(--lume-color-text-muted);
 }
 
+.sb-faint {
+  color: var(--sb-faint);
+}
+
 .sb-spacer {
   flex: 1;
 }
@@ -92,6 +112,7 @@ body {
   display: flex;
   align-items: center;
   gap: 4px;
+  /* The lists keep a gutter for their scrollbar at the right: what is above them keeps as much. */
   padding: 2px 8px 8px 0;
 }
 
@@ -100,7 +121,7 @@ body {
   gap: 2px;
   padding: 3px;
   border-radius: 9px;
-  background: color-mix(in srgb, var(--lume-color-surface) 60%, transparent);
+  background: var(--sb-well);
   border: 1px solid var(--sb-line);
 }
 
@@ -115,7 +136,7 @@ body {
 }
 
 .sb-seg-btn[aria-pressed="true"] {
-  background-color: var(--lume-color-control-active);
+  background-color: var(--sb-pressed);
   color: var(--lume-color-text);
 }
 
@@ -128,7 +149,7 @@ body {
   height: 18px;
   padding: 0 5px;
   border-radius: 5px;
-  border: 1px solid var(--lume-color-border);
+  border: 1px solid var(--sb-line-strong);
   font-family: var(--sb-mono);
   font-size: 11px;
   color: var(--lume-color-text-muted);
@@ -138,6 +159,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex: none;
   height: 19px;
   padding: 0 6px;
   border-radius: 5px;
@@ -145,6 +167,11 @@ body {
   color: var(--lume-color-status-warning);
   font-size: 11px;
   font-weight: 600;
+}
+
+/* On a workspace's row: the count alone. */
+.sb-waiting-plain {
+  height: 17px;
 }
 
 .sb-dot {
@@ -159,8 +186,9 @@ body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 8px 12px 0;
+  padding: 0 0 12px;
   scrollbar-width: thin;
+  scrollbar-color: var(--sb-grip) transparent;
   scrollbar-gutter: stable;
 }
 
@@ -189,7 +217,7 @@ body {
 
 .sb-chevron {
   display: inline-flex;
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
 }
 
 /* Sections: Pinned. */
@@ -211,8 +239,10 @@ body {
   border-radius: 7px;
 }
 
-.sb-space-row:hover {
-  background-color: var(--sb-hover-row);
+@media (hover: hover) and (pointer: fine) {
+  .sb-space-row:hover {
+    background-color: var(--sb-hover-row);
+  }
 }
 
 .sb-add {
@@ -226,14 +256,26 @@ body {
   color: var(--lume-color-text-muted);
   opacity: 0;
   transition:
-    opacity 120ms var(--sb-ease),
-    background-color 140ms var(--sb-ease);
+    opacity 120ms ease,
+    background-color 120ms ease;
 }
 
-.sb-space-row:hover .sb-add,
 .sb-space-row:focus-within .sb-add,
 .sb-add[data-open] {
   opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sb-space-row:hover .sb-add {
+    opacity: 1;
+  }
+}
+
+/* Where nothing hovers, the "+" is always there to press. */
+@media (hover: none) {
+  .sb-add {
+    opacity: 1;
+  }
 }
 
 .sb-add[data-open] {
@@ -249,20 +291,51 @@ body {
 }
 
 .sb-host-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .sb-meta {
+  flex: none;
   font-size: 11px;
+  color: var(--sb-faint);
+}
+
+/* A server that is not reached says so, and offers to reach it again. */
+.sb-host[data-state="offline"] .sb-meta {
+  color: var(--lume-color-status-danger);
+}
+
+.sb-reconnect {
+  flex: none;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
   color: var(--lume-color-text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.sb-connecting {
+  flex: none;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--sb-grip);
+  border-top-color: var(--lume-color-text-muted);
+  border-radius: 50%;
+  animation: sb-spin 900ms linear infinite;
 }
 
 .sb-space {
+  align-items: stretch;
   min-height: calc(var(--sb-h) + 4px);
   font-size: var(--sb-fs);
 }
 
-.sb-space[data-current] {
+.sb-space[data-picked] {
   background-color: var(--sb-selected);
 }
 
@@ -271,16 +344,21 @@ body {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  align-self: stretch;
-  padding: 0 4px 0 8px;
+  padding: 0 2px 0 8px;
   border-radius: 7px 0 0 7px;
   font-weight: 600;
   text-align: left;
 }
 
+/* The row is one thing to press: its halves neither light up nor shrink alone. */
 .sb-space-name:hover:not(:disabled),
 .sb-space-fill:hover:not(:disabled) {
   background-color: transparent;
+}
+
+.sb-space-name:active:not(:disabled),
+.sb-space-fill:active:not(:disabled) {
+  transform: none;
 }
 
 .sb-space[data-closed] .sb-space-name {
@@ -296,6 +374,8 @@ body {
   width: 18px;
   height: 18px;
   border-radius: 5px;
+  background: color-mix(in srgb, var(--sb-tint) 14%, var(--lume-color-surface));
+  color: var(--sb-tint);
   font-size: 10px;
   font-weight: 700;
 }
@@ -306,6 +386,7 @@ body {
 
 .sb-add-space {
   width: 24px;
+  height: auto;
   margin: 5px 0;
 }
 
@@ -314,9 +395,8 @@ body {
   align-items: center;
   justify-content: flex-end;
   flex: 1;
-  align-self: stretch;
   gap: 8px;
-  padding: 0 8px;
+  padding: 0 8px 0 4px;
   border-radius: 0 7px 7px 0;
 }
 
@@ -333,20 +413,20 @@ body {
 .sb-git-branch {
   max-width: 84px;
   flex-shrink: 1;
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
 }
 
 .sb-git-dirty {
-  color: var(--lume-color-tab-yellow);
+  color: var(--lume-color-status-warning);
 }
 
 .sb-git-up,
 .sb-git-pr {
-  color: var(--lume-color-tab-green);
+  color: var(--lume-color-status-success);
 }
 
 .sb-git-down {
-  color: var(--lume-color-tab-red);
+  color: var(--lume-color-status-danger);
 }
 
 .sb-git-pr {
@@ -354,13 +434,33 @@ body {
   border-radius: 4px;
 }
 
-.sb-git-pr:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  .sb-git-pr:hover {
+    text-decoration: underline;
+  }
 }
 
 .sb-git-lock {
   display: inline-flex;
-  color: var(--lume-color-text-muted);
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--sb-faint);
+}
+
+/* A lock that can be opened from here: by allowing git there, or by signing in. */
+.sb-git-lock[data-acts] {
+  color: var(--lume-color-status-warning);
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sb-git-lock[data-acts]:hover {
+    background-color: var(--sb-hover);
+  }
 }
 
 .sb-branch-body {
@@ -370,44 +470,52 @@ body {
   flex: 1;
   min-width: 0;
   padding: 0 8px;
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
 }
 
 .sb-branch-name {
+  flex: 1;
   font-size: 12.5px;
   color: var(--lume-color-text);
 }
 
-/* The inline "new workspace" menu: one bordered box of rows. */
+/* The inline "new workspace" menu: one bordered box, each option a row inside it. */
+.sb-option-box {
+  display: flex;
+  box-sizing: border-box;
+  margin: 0 2px 0 8px;
+  padding: 0 4px;
+  background: var(--lume-color-popover);
+  border: 0 solid var(--sb-line-strong);
+  border-width: 0 1px;
+}
+
+.sb-option-box[data-first] {
+  padding-top: 4px;
+  border-top-width: 1px;
+  border-radius: 10px 10px 0 0;
+}
+
+.sb-option-box[data-last] {
+  margin-bottom: 6px;
+  padding-bottom: 4px;
+  border-bottom-width: 1px;
+  border-radius: 0 0 10px 10px;
+}
+
+.sb-option-box[data-first][data-last] {
+  border-radius: 10px;
+}
+
 .sb-option {
   display: flex;
   align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
-  margin: 0 2px 0 8px;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
   padding: 4px 8px;
-  background: var(--lume-color-popover);
-  border: 1px solid var(--lume-color-border);
-  border-top-width: 0;
-  border-bottom-width: 0;
-  border-radius: 0;
+  border-radius: 7px;
   text-align: left;
-}
-
-.sb-option[data-first] {
-  border-top-width: 1px;
-  border-radius: 10px 10px 0 0;
-  padding-top: 6px;
-}
-
-.sb-option[data-last] {
-  border-bottom-width: 1px;
-  border-radius: 0 0 10px 10px;
-  padding-bottom: 6px;
-}
-
-.sb-option[data-first][data-last] {
-  border-radius: 10px;
 }
 
 .sb-option-icon {
@@ -423,6 +531,7 @@ body {
   flex-direction: column;
   flex: 1;
   min-width: 0;
+  line-height: 1.3;
 }
 
 .sb-option-label {
@@ -434,12 +543,12 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11.5px;
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
 }
 
 .sb-key {
   font-size: 11px;
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
 }
 
 /* Rows under a workspace. */
@@ -461,7 +570,7 @@ body {
   top: 0;
   bottom: 0;
   width: 1px;
-  background: var(--sb-line);
+  background: var(--sb-pressed);
 }
 
 .sb-item[data-selected] {
@@ -476,13 +585,18 @@ body {
   min-width: 0;
   padding: 0 8px;
   border-radius: 7px;
-  color: color-mix(in srgb, var(--lume-color-text) 90%, transparent);
+  color: color-mix(in srgb, var(--lume-color-text) 93%, transparent);
   font-size: var(--sb-fs);
   text-align: left;
 }
 
 .sb-item[data-selected] .sb-item-main {
   color: var(--lume-color-text);
+}
+
+/* In a dark window the chosen row's name is the brightest thing in the list. */
+:root[data-scheme="dark"] .sb-item[data-selected] .sb-item-main {
+  color: color-mix(in srgb, var(--lume-color-text) 0%, white);
 }
 
 .sb-kind {
@@ -493,7 +607,7 @@ body {
   width: 16px;
   height: 16px;
   border-radius: 4px;
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
 }
 
 .sb-title {
@@ -510,7 +624,7 @@ body {
 
 .sb-sub {
   font-size: 11.5px;
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
 }
 
 .sb-pin {
@@ -519,6 +633,9 @@ body {
 }
 
 .sb-quiet {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex: 1;
   padding: 0 8px;
   border-radius: 7px;
@@ -535,7 +652,7 @@ body {
   margin-top: 8px;
   padding: 4px 10px;
   border-radius: 6px;
-  border: 1px solid var(--lume-color-border);
+  border: 1px solid var(--sb-line-strong);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -587,24 +704,30 @@ body {
   white-space: nowrap;
 }
 
-/* What runs in a row: an agent's mark, in the agent's colour. */
+/* What runs in a row: an agent's mark, bright on a dark ground of its own colour. */
 .sb-tile-claude {
-  background: color-mix(in srgb, var(--lume-color-tab-orange) 22%, transparent);
-  color: var(--lume-color-tab-orange);
+  background: color-mix(in srgb, var(--sb-claude) 17%, var(--lume-color-surface));
+  color: var(--sb-claude);
 }
 
 .sb-tile-codex {
-  background: color-mix(in srgb, var(--lume-color-tab-blue) 22%, transparent);
-  color: var(--lume-color-tab-blue);
+  background: color-mix(in srgb, var(--lume-color-tab-blue) 17%, var(--lume-color-surface));
+  color: var(--sb-codex);
 }
 
-.sb-tile-local {
-  background: color-mix(in srgb, var(--lume-color-tab-purple) 22%, transparent);
-  color: var(--lume-color-tab-purple);
+.sb-tile-local,
+.sb-tile-opencode {
+  background: color-mix(in srgb, var(--lume-color-tab-purple) 17%, var(--lume-color-surface));
+  color: var(--sb-local);
+}
+
+.sb-tile-pi {
+  background: color-mix(in srgb, var(--lume-color-accent) 14%, var(--lume-color-surface));
+  color: var(--lume-color-accent);
 }
 
 .sb-tile-other {
-  background: color-mix(in srgb, var(--lume-color-text-muted) 18%, transparent);
+  background: color-mix(in srgb, var(--lume-color-text-muted) 18%, var(--lume-color-surface));
   color: var(--lume-color-text);
 }
 
@@ -619,7 +742,7 @@ body {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 12px;
+  width: 10px;
 }
 
 .sb-glyph > span:first-child {
@@ -640,11 +763,11 @@ body {
 }
 
 .sb-glyph-done > span:first-child {
-  background: var(--lume-color-tab-blue);
+  background: var(--lume-color-status-info);
 }
 
 .sb-glyph-idle > span:first-child {
-  border: 1.5px solid color-mix(in srgb, var(--lume-color-text-muted) 75%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--lume-color-text-muted) 55%, var(--lume-color-surface));
 }
 
 @keyframes sb-spin {
@@ -656,7 +779,7 @@ body {
 .sb-time {
   flex: none;
   font-size: 11.5px;
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
 }
 
 .sb-needs {
@@ -681,11 +804,6 @@ body {
   border-radius: 7px;
 }
 
-.sb-subrow .sb-item-main {
-  color: var(--lume-color-text-muted);
-  font-size: 12.5px;
-}
-
 /* A status section's name is in its status's colour. */
 .sb-tone {
   font-weight: 500;
@@ -697,7 +815,7 @@ body {
 }
 
 .sb-tone-done {
-  color: var(--lume-color-tab-blue);
+  color: var(--lume-color-status-info);
 }
 
 .sb-tone-idle {
@@ -718,12 +836,12 @@ body {
   gap: 4px;
   height: 36px;
   flex: none;
-  padding: 0 8px 0 0;
+  padding: 0 8px 2px 0;
 }
 
 .sb-split-sessions {
+  gap: 6px;
   height: 34px;
-  padding: 0 8px 2px 0;
 }
 
 .sb-split-title {
@@ -782,12 +900,8 @@ body {
   height: 4px;
   margin-left: -15px;
   border-radius: 2px;
-  background: var(--lume-color-border);
+  background: var(--sb-grip);
   box-shadow: 0 0 0 3px var(--lume-color-surface);
-}
-
-.sb-space[data-picked] {
-  background-color: var(--sb-selected);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -839,6 +953,7 @@ body {
   width: 18px;
 }
 
+/* Who reviews: the agent's sign in a circle of its colour. */
 .sb-avatar {
   display: inline-flex;
   flex-shrink: 0;
@@ -847,8 +962,32 @@ body {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  font-size: 9px;
+  background: color-mix(in srgb, var(--lume-color-text-muted) 16%, transparent);
+  color: var(--lume-color-text-muted);
+  font-size: 9.5px;
   font-weight: 700;
+  line-height: 1;
+}
+
+.sb-avatar-claude {
+  background: color-mix(in srgb, var(--lume-color-status-warning) 15%, transparent);
+  color: var(--lume-color-status-warning);
+}
+
+.sb-avatar-codex {
+  background: color-mix(in srgb, var(--lume-color-tab-blue) 16%, transparent);
+  color: var(--sb-codex);
+}
+
+.sb-avatar-opencode,
+.sb-avatar-local {
+  background: color-mix(in srgb, var(--lume-color-tab-purple) 16%, transparent);
+  color: var(--sb-local);
+}
+
+.sb-avatar-pi {
+  background: color-mix(in srgb, var(--lume-color-accent) 14%, transparent);
+  color: var(--lume-color-accent);
 }
 
 .sb-reviewing {
@@ -856,14 +995,15 @@ body {
   box-sizing: border-box;
   width: 12px;
   height: 12px;
-  border: 2px solid color-mix(in srgb, var(--lume-color-accent) 22%, transparent);
+  border: 2px solid var(--sb-grip);
   border-top-color: var(--lume-color-accent);
   border-radius: 50%;
-  animation: sb-spin 900ms linear infinite;
+  animation: sb-spin 800ms linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sb-reviewing {
+  .sb-reviewing,
+  .sb-connecting {
     animation: none;
   }
 }
@@ -874,17 +1014,16 @@ body {
   align-items: center;
   justify-content: center;
   min-width: 18px;
-  height: 17px;
+  height: 18px;
   padding: 0 5px;
   border-radius: 5px;
-  background-color: color-mix(in srgb, var(--lume-color-tab-purple) 14%, transparent);
-  color: color-mix(in srgb, var(--lume-color-tab-purple) 80%, var(--lume-color-text));
+  background-color: color-mix(in srgb, var(--lume-color-text-muted) 12%, var(--lume-color-surface));
+  color: var(--lume-color-text-muted);
   font-family: var(--sb-mono);
   font-size: 11px;
   box-sizing: border-box;
 }
 
 .sb-findings[data-failed] {
-  background-color: color-mix(in srgb, var(--lume-color-text-muted) 14%, transparent);
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
 }

@@ -20,7 +20,7 @@ import {
   useState,
 } from "react";
 
-import { CALLS, type Item, type ItemState, type Pull, type Settings, type Snapshot, type Sub } from "../shared.ts";
+import { CALLS, type Item, type ItemState, type Pull, type Settings, type Snapshot, type Sub, type Tile as TileKind } from "../shared.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import {
   agentCounts,
@@ -106,10 +106,11 @@ function Chevron({ collapsed }: { collapsed: boolean }) {
   );
 }
 
-function Waiting({ count, title }: { count: number; title: string }) {
+/** How many agents wait on the user: with a dot in the header, the count alone on a workspace's row. */
+function Waiting({ count, title, plain = false }: { count: number; title: string; plain?: boolean }) {
   return (
-    <span className="sb-waiting" title={title}>
-      <span className="sb-dot" />
+    <span className={plain ? "sb-waiting sb-waiting-plain" : "sb-waiting"} title={title}>
+      {plain ? null : <span className="sb-dot" />}
       {count}
     </span>
   );
@@ -134,11 +135,30 @@ function PullMark({ pull }: { pull: Pull }) {
 
 /** What git says on a workspace's row: the branch, the changes, the commits, the pull request. */
 function GitMarks({ row }: { row: Extract<Row, { type: "space" }> }) {
+  const { run } = useSide();
   const git = row.space.git;
   if (git === undefined) return null;
   if (git.blocked !== undefined) {
+    const { label, machine, fix } = git.blocked;
+    if (machine === undefined || fix === undefined) {
+      return (
+        <span className="sb-git-lock" title={`Git can't run on ${label}`}>
+          <Icon name="lock" size={12} />
+        </span>
+      );
+    }
+    // It sits in the row's own button, so it is no button itself.
+    const what = fix === "allow" ? `Allow git on ${label}` : `Sign in to ${label}`;
     return (
-      <span className="sb-git-lock" title={`Git can't run on ${git.blocked.label}`}>
+      <span
+        className="sb-git-lock"
+        data-acts=""
+        title={`Git can't run on ${label} yet. ${what}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          run(CALLS.unblockGit, { machine, fix });
+        }}
+      >
         <Icon name="lock" size={12} />
       </span>
     );
@@ -183,14 +203,14 @@ function Glyph({ state, size = 10 }: { state: ItemState; size?: number }) {
   );
 }
 
-const TILE_ICONS: Readonly<Record<string, IconName>> = { claude: "sparkle", codex: "bolt", local: "cube" };
+const TILE_ICONS: Readonly<Partial<Record<TileKind, IconName>>> = { claude: "sparkle", codex: "bolt", local: "lens" };
 
 /** The small square that says what runs in a row: an agent's mark, or a terminal's prompt. */
 function Tile({ item }: { item: Item }) {
   if (item.type === "term") {
     return (
       <span className="sb-kind" title="Terminal">
-        <Icon name="prompt" size={12} />
+        <Icon name="prompt" size={13} />
       </span>
     );
   }
@@ -198,14 +218,26 @@ function Tile({ item }: { item: Item }) {
   const icon = TILE_ICONS[tile];
   return (
     <span className={`sb-kind sb-tile-${tile}`} title={item.kindLabel}>
-      {icon === undefined ? <span className="sb-tile-letter">{[...(item.kindLabel ?? "?")][0]?.toUpperCase()}</span> : <Icon name={icon} size={11} weight={2.2} />}
+      {icon === undefined ? <span className="sb-tile-letter">{[...(item.kindLabel ?? "?")][0]?.toUpperCase()}</span> : <Icon name={icon} size={10} />}
     </span>
   );
 }
 
-export function Sidebar() {
+/** The signs agents are known by where one reviews: in a circle, in the agent's colour. */
+const AVATAR_SIGNS: Readonly<Partial<Record<TileKind, string>>> = { claude: "✳", codex: "◎", opencode: "▢", pi: "π" };
+
+function Avatar({ tile, label }: { tile: TileKind; label: string }) {
+  return (
+    <span className={`sb-avatar sb-avatar-${tile}`} title={label}>
+      {AVATAR_SIGNS[tile] ?? [...label][0]?.toUpperCase()}
+    </span>
+  );
+}
+
+/** `opened` are the agents whose subagents are shown before the user folds or opens any. */
+export function Sidebar({ opened }: { opened?: Readonly<Record<string, boolean>> }) {
   const { snapshot, problem } = useSide();
-  const [kept, setKept] = useViewState<Kept>({ ...EMPTY_UI, tab: "spaces", top: null });
+  const [kept, setKept] = useViewState<Kept>({ ...EMPTY_UI, expanded: opened ?? {}, tab: "spaces", top: null });
   const now = useNow(TICK_MS);
   const setUi: SetUi = useCallback((change) => setKept((before) => ({ ...before, ...change(before) })), [setKept]);
   if (snapshot === null) return <div className="sb-root" />;
@@ -424,8 +456,10 @@ function RowView({ row }: { row: Row }): ReactNode {
     case "host": {
       const { host } = row;
       const adds = host.adds && host.kind !== "ssh" && host.kind !== "wsl";
+      // A server the application gave up on, or was never asked to reach, is reached from here.
+      const connect = host.state === "offline" ? "Reconnect now" : host.state === "idle" && host.kind === "rex" ? "Connect" : null;
       return (
-        <div className="sb-space-row sb-host">
+        <div className="sb-space-row sb-host" data-state={host.state} title={host.reason}>
           <Icon name={host.kind === "local" ? "monitor" : "server"} size={14} />
           <span className="sb-host-name">{host.label}</span>
           {adds ? (
@@ -442,6 +476,12 @@ function RowView({ row }: { row: Row }): ReactNode {
             </button>
           ) : null}
           <span className="sb-spacer" />
+          {connect === null ? null : (
+            <button type="button" className="sb-btn sb-reconnect" onClick={() => run(CALLS.connectHost, { host: host.id })}>
+              {connect}
+            </button>
+          )}
+          {host.state === "connecting" || host.state === "waiting" ? <span className="sb-connecting" aria-hidden="true" /> : null}
           <span className="sb-mono sb-meta">{host.meta}</span>
         </div>
       );
@@ -454,16 +494,18 @@ function RowView({ row }: { row: Row }): ReactNode {
         else run(CALLS.emptyWorkspace, { host: host.id });
       };
       return (
-        <button type="button" className="sb-btn sb-option" data-first={row.first ? "" : undefined} data-last={row.last ? "" : undefined} onClick={pick}>
-          <span className="sb-option-icon">
-            <Icon name={option === "folder" ? "folder" : "plus-square"} size={15} />
-          </span>
-          <span className="sb-option-text">
-            <span className="sb-option-label">{option === "folder" ? "Open folder…" : "Empty workspace"}</span>
-            <span className="sb-option-hint">{option === "folder" ? `A folder on ${host.label} becomes a workspace` : "Starts with one terminal"}</span>
-          </span>
-          {option === "folder" ? <span className="sb-mono sb-key">{ON_MAC ? "⌘O" : "Ctrl O"}</span> : null}
-        </button>
+        <div className="sb-option-box" data-first={row.first ? "" : undefined} data-last={row.last ? "" : undefined}>
+          <button type="button" className="sb-btn sb-option" onClick={pick}>
+            <span className="sb-option-icon">
+              <Icon name={option === "folder" ? "folder" : "plus-square"} size={15} />
+            </span>
+            <span className="sb-option-text">
+              <span className="sb-option-label">{option === "folder" ? "Open folder…" : "Empty workspace"}</span>
+              <span className="sb-option-hint">{option === "folder" ? `A folder on ${host.label} becomes a workspace` : "Starts with one terminal"}</span>
+            </span>
+            {option === "folder" ? <span className="sb-mono sb-key">{ON_MAC ? "⌘O" : "Ctrl O"}</span> : null}
+          </button>
+        </div>
       );
     }
     case "space": {
@@ -491,17 +533,17 @@ function RowView({ row }: { row: Row }): ReactNode {
       };
       const sessions = snapshot.agents === "on" && space.rex === undefined;
       const addLabel = `${sessions ? "New session" : "New terminal"} in ${space.name} on ${host.label}`;
+      // On a server the "+" opens a terminal even with agents installed: say why.
+      const addTitle = space.rex !== undefined && snapshot.agents === "on" ? `${addLabel}. Agents run on this PC only.` : addLabel;
       const add = () => {
         if (space.rex !== undefined) run(CALLS.showRex, { host: space.rex.host });
         else run(sessions ? CALLS.newSession : CALLS.newTerminal, { name: space.name });
       };
-      const tint = `var(--sb-tint-${space.tint})`;
       const expandable = !row.split && space.open && space.rex === undefined;
       return (
         <div
           className="sb-space-row sb-space"
           data-closed={space.open ? undefined : ""}
-          data-current={!row.split && space.current ? "" : undefined}
           data-picked={row.picked ? "" : undefined}
         >
           <button
@@ -512,17 +554,17 @@ function RowView({ row }: { row: Row }): ReactNode {
             title={space.open ? space.name : `Open ${space.name}`}
             onClick={choose}
           >
-            <span className="sb-letter" style={{ color: tint, background: `color-mix(in srgb, ${tint} 18%, transparent)` }}>
+            <span className="sb-letter" style={{ "--sb-tint": `var(--sb-tint-${space.tint})` } as CSSProperties}>
               {space.letter}
             </span>
             <span className="sb-ellipsis">{space.name}</span>
           </button>
-          <button type="button" className="sb-btn sb-add sb-add-space" aria-label={addLabel} title={addLabel} onClick={add}>
+          <button type="button" className="sb-btn sb-add sb-add-space" aria-label={addLabel} title={addTitle} onClick={add}>
             <Icon name="plus" size={13} />
           </button>
           <button type="button" className="sb-btn sb-space-fill" tabIndex={-1} aria-hidden="true" onClick={choose}>
             <GitMarks row={row} />
-            {row.chip ? <Waiting count={row.waiting} title="Waiting on you" /> : null}
+            {row.chip ? <Waiting count={row.waiting} title="Waiting on you" plain /> : null}
             {expandable ? <Chevron collapsed={row.collapsed} /> : null}
           </button>
         </div>
@@ -558,7 +600,8 @@ function RowView({ row }: { row: Row }): ReactNode {
               "Hide quiet items"
             ) : (
               <>
-                {row.count} quiet <span className="sb-muted">· done or idle</span>
+                <span>{row.count} quiet</span>
+                <span className="sb-faint">· done or idle</span>
               </>
             )}
           </button>
@@ -644,9 +687,9 @@ function ItemRow({ row }: { row: ItemRowData }) {
                 <Icon name="pin" size={12} />
               </span>
             ) : null}
+            {time === null ? null : <span className="sb-mono sb-time">{time}</span>}
             {row.needsYou ? <span className="sb-needs">Needs you</span> : null}
             <ReviewMark review={row.review} />
-            {time === null ? null : <span className="sb-mono sb-time">{time}</span>}
             {agent ? <Glyph state={item.state} size={item.state === "done" ? 8 : 10} /> : null}
           </button>
           {row.subsOpen === null ? null : (
@@ -698,11 +741,12 @@ function SubRow({ row }: { row: Extract<Row, { type: "sub" }> }) {
           else if (pane !== undefined) run(CALLS.activate, { pane });
         }}
       >
+        <Tile item={row.parent} />
         <span className="sb-title">
           <span className="sb-ellipsis">{sub.title}</span>
         </span>
-        <ReviewMark review={row.review} />
         {time === null ? null : <span className="sb-mono sb-time">{time}</span>}
+        <ReviewMark review={row.review} />
         <Glyph state={sub.state} size={sub.state === "done" ? 8 : 10} />
       </button>
     </div>
@@ -713,7 +757,6 @@ function SubRow({ row }: { row: Extract<Row, { type: "sub" }> }) {
 function ReviewerRow({ row }: { row: Extract<Row, { type: "reviewer" }> }) {
   const { run } = useSide();
   const { reviewer } = row;
-  const icon = TILE_ICONS[reviewer.tile];
   const press = () => {
     if (reviewer.state === "done" && reviewer.first !== undefined) run(CALLS.openFinding, { path: reviewer.first });
     else run(CALLS.activate, { pane: reviewer.pane });
@@ -728,9 +771,7 @@ function ReviewerRow({ row }: { row: Extract<Row, { type: "reviewer" }> }) {
         title={reviewer.state === "work" ? `${reviewer.kindLabel} is reviewing: show its chat` : reviewer.title}
         onClick={press}
       >
-        <span className={`sb-avatar sb-tile-${reviewer.tile}`} title={reviewer.kindLabel}>
-          {icon === undefined ? [...reviewer.kindLabel][0]?.toUpperCase() : <Icon name={icon} size={9} weight={2.4} />}
-        </span>
+        <Avatar tile={reviewer.tile} label={reviewer.kindLabel} />
         <span className="sb-title">
           <span className="sb-ellipsis">{reviewer.title}</span>
         </span>

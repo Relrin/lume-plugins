@@ -102,8 +102,8 @@ export function sampleHosts(now: number): Host[] {
     items: [agent("a5", "Summarize eval results", "idle", 120, now)],
   });
   return [
-    { id: "pc", kind: "local", label: "This PC", meta: "local", adds: true, spaces: [acme, web] },
-    { id: "devbox", kind: "rex", label: "devbox-01", meta: "Rex · 12 ms", adds: true, spaces: [infra, ml] },
+    { id: "pc", kind: "local", label: "This PC", meta: "local", state: "up", adds: true, spaces: [acme, web] },
+    { id: "devbox", kind: "rex", label: "devbox-01", meta: "Rex · 12 ms", state: "up", adds: true, spaces: [infra, ml] },
   ];
 }
 

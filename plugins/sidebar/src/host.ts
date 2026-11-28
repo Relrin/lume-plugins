@@ -452,6 +452,18 @@ lume.views.handle(CALLS.showRex, (args, from) => {
   return null;
 });
 
+// Asked for, not waited for: how the server stands then comes with the hosts' changes.
+lume.views.handle(CALLS.connectHost, async (args) => {
+  await lume.hosts.connect(text(args, "host"));
+});
+
+lume.views.handle(CALLS.unblockGit, async (args) => {
+  const fix = (args as Record<string, Json> | null)?.["fix"];
+  if (fix !== "allow" && fix !== "sign-in") throw new lume.LumeError("invalid", "the call needs `fix`");
+  await lume.services.call(GIT.plugin, GIT.unblock, { machine: text(args, "machine"), how: fix });
+  await readGit();
+});
+
 lume.views.handle(CALLS.openFolder, async () => {
   await lume.commands.execute("lume.workspace.open-folder");
 });

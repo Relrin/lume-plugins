@@ -94,12 +94,12 @@ describe("reviewers in the sidebar", () => {
     const ui = { ...EMPTY_UI, expanded: { c1: true } };
     expect(shape(workspaceRows(snapshot(), ui))).toEqual([
       "  item c1",
+      "  reviewer v1 work 0",
+      "  reviewer v2 done 3",
       "    sub t1",
-      "    reviewer v1 work 0",
-      "    reviewer v2 done 3",
       "  reviewer v3 failed 0",
     ]);
-    expect(shape(agentRows(snapshot(), EMPTY_UI))).toContain("  reviewer v2 done 3");
+    expect(shape(agentRows(snapshot(), EMPTY_UI))).toContain("reviewer v2 done 3");
   });
 
   it("are not drawn in the split layout's list, which the review leaves alone", () => {

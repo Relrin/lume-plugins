@@ -69,15 +69,18 @@ a file is a session's when one of its tools changed it, and a subagent's (Claude
 tasks, for one) when the tool ran under that subagent. A file several sessions changed is
 each of theirs.
 
-- **The line under the tools** says how many sessions have changes still to review, and
-  which is next. Pressing it, or `]`, lists that session's files alone.
-- **The session bar** names the session the list is filtered to. **×** shows every file
-  again, and the arrows, or `[` and `]`, go to the previous and next session with files to
-  review.
+- **The card under the files** says how many sessions have changes still to review, and
+  which is next. Pressing it, or `]`, lists that session's files alone. While the list is
+  one session's, it counts the sessions that wait after it.
+- **The session bar**, over the tools, names the session the list is filtered to. **×**
+  shows every file again, and the arrows, or `[` and `]`, go to the previous and next
+  session with files to review; with none, a press says so. The count beside them is the
+  session's place among all that changed files.
 - **Once a session's files are all decided**, the panel says so, and offers the next
   session, or every file.
-- **Over a diff**, "from {agent} {session}" names the session that made the change.
-  Pressing it filters the list to that session.
+- **Over a diff**, "from {agent} {session}" names the session that made the change, with
+  the agent's sign. Pressing it filters the list to that session, and again shows every
+  file.
 
 A file git does not know yet has no changes to decide, so it never holds a session back.
 In the Sidebar add-on, a finished session shows **Ready for review** while its files wait,
@@ -195,6 +198,11 @@ Sidebar add-on does):
   `source`, the session whose files it reviews, if any), its chat's `pane` and `key`,
   `state` (`work`, `done`, or `failed` for an answer with no findings that could be read),
   how many `findings` it left, and the file of the `first`.
+- **`machine.unblock`** takes `{machine, how}`, with `how` either `allow` or `sign-in`: what
+  the review's own **Allow** and **Sign in** buttons do. The window asks the user, and the
+  machine's folders are looked at again; it fails with `declined` when they say no. It is
+  for a press on what `status` gave as `blocked`, whose `code` says which is wanted
+  (`git.not-allowed` or `git.sign-in`).
 - **`review.open`** takes `{session?, path?}`. It follows the repository of the session,
   filters the list to the session's files (`session: null` shows every file), shows its first
   file still to review (or `path`), and opens the Review and the Changes panel.

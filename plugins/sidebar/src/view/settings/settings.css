@@ -1,6 +1,12 @@
 /* The Sidebar page of the settings: controls on the left as stacked cards, the live
    preview on the right; the preview goes under the controls in a narrow window. */
 
+:root {
+  --st-card: color-mix(in srgb, var(--lume-color-popover) 80%, var(--lume-color-card));
+  --st-off: color-mix(in srgb, var(--lume-color-text-muted) 17%, var(--lume-color-border));
+  --st-knob: color-mix(in srgb, var(--lume-color-text) 55%, white);
+}
+
 html,
 body,
 #root {
@@ -12,26 +18,26 @@ body {
 }
 
 .st-page {
-  display: flex;
-  gap: 24px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 22px;
+  align-items: start;
   box-sizing: border-box;
   min-height: 100%;
-  padding: 16px 20px 24px;
+  padding: 0 22px 32px;
 }
 
 .st-controls {
   display: flex;
-  flex: 1 1 0;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
-  max-width: 560px;
+  max-width: 760px;
 }
 
 .st-intro {
-  margin: 0 0 4px;
-  color: var(--lume-color-text-muted);
+  margin: 2px 0 2px 2px;
+  color: var(--sb-faint);
   font-size: 12.5px;
   line-height: 1.5;
 }
@@ -39,10 +45,10 @@ body {
 .st-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   padding: 12px;
   border-radius: 10px;
-  background: var(--lume-color-card);
+  background: var(--st-card);
   box-shadow: inset 0 0 0 1px var(--lume-color-border);
 }
 
@@ -52,28 +58,69 @@ body {
   font-weight: 600;
 }
 
-.st-section h3 {
-  margin: 6px 0 0;
-  color: var(--lume-color-text-muted);
+/* A card of switches: a small heading, and its rows close together. */
+.st-switches {
+  gap: 2px;
+}
+
+.st-switches h2 {
+  margin: 0 0 6px;
+  color: var(--sb-faint);
   font-size: 11px;
-  font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 
+/* The kit's segmented control, at this page's size. */
 .st-seg {
   align-self: flex-start;
 }
 
-/* With switches set apart from every preset, no preset is shown pressed. */
-.st-seg[data-custom] [aria-pressed="true"],
-.st-seg[data-custom] [aria-checked="true"] {
-  background: transparent;
+.st-seg .lk-segmented {
+  gap: 0;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--lume-color-card);
+  box-shadow: inset 0 0 0 1px var(--lume-color-border);
+}
+
+.st-seg .lk-segmented > button {
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 140ms var(--sb-ease);
+}
+
+.st-seg-tall .lk-segmented {
+  gap: 2px;
+}
+
+.st-seg-tall .lk-segmented > button {
+  height: 30px;
+}
+
+.st-seg .lk-segmented > button[aria-checked="true"] {
+  background-color: var(--sb-pressed);
+  box-shadow: none;
+}
+
+.st-seg .lk-segmented > button:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-seg .lk-segmented > button:not([aria-checked="true"]):hover {
+    background-color: color-mix(in srgb, var(--lume-color-text) 6%, transparent);
+  }
 }
 
 .st-hint {
-  margin: -2px 0 0;
-  color: var(--lume-color-text-muted);
+  margin: 0;
+  color: var(--sb-faint);
   font-size: 12px;
 }
 
@@ -88,8 +135,8 @@ body {
 .st-row-text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
   min-width: 0;
+  line-height: 1.3;
 }
 
 .st-row-label {
@@ -97,8 +144,32 @@ body {
 }
 
 .st-row-help {
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
   font-size: 12px;
+}
+
+/* The kit's switch, at this page's size, with a knob that stays light. */
+.st-row .lk-switch {
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+  background-color: var(--st-off);
+}
+
+.st-row .lk-switch[aria-checked="true"] {
+  background-color: var(--lume-color-accent);
+}
+
+.st-row .lk-switch-knob,
+.st-row .lk-switch[aria-checked="true"] .lk-switch-knob {
+  width: 16px;
+  height: 16px;
+  background: var(--st-knob);
+  transition: transform 160ms var(--sb-ease);
+}
+
+.st-row .lk-switch[aria-checked="true"] .lk-switch-knob {
+  transform: translateX(14px);
 }
 
 .st-problem {
@@ -118,20 +189,34 @@ body {
 .st-card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
   padding: 10px;
-  border: 1px solid var(--lume-color-border);
+  border: 1px solid var(--sb-pressed);
   border-radius: 10px;
-  background: var(--lume-color-control);
+  background: var(--lume-color-card);
   color: var(--lume-color-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    transform 140ms var(--sb-ease);
+}
+
+.st-card:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-card:not([data-checked]):hover {
+    background: color-mix(in srgb, var(--lume-color-text) 4%, var(--lume-color-card));
+  }
 }
 
 .st-card[data-checked] {
   border-color: var(--lume-color-accent);
-  background: color-mix(in srgb, var(--lume-color-accent) 8%, var(--lume-color-control));
+  background: color-mix(in srgb, var(--lume-color-accent) 6%, var(--lume-color-card));
 }
 
 .st-card:focus-visible {
@@ -139,15 +224,20 @@ body {
   outline-offset: 2px;
 }
 
+.st-card-words {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+
 .st-card-title {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .st-card-text {
-  color: var(--lume-color-text-muted);
-  font-size: 11.5px;
-  line-height: 1.4;
+  color: var(--sb-faint);
+  font-size: 12px;
 }
 
 .st-thumb {
@@ -156,78 +246,86 @@ body {
   gap: 4px;
   box-sizing: border-box;
   height: 64px;
-  margin-bottom: 4px;
-  padding: 8px;
+  padding: 6px;
   border-radius: 6px;
   background: var(--lume-color-surface);
 }
 
 .st-thumb-tabs {
   display: flex;
-  gap: 3px;
+  gap: 4px;
 }
 
 .st-thumb-tabs > span {
   width: 22px;
-  height: 5px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--lume-color-text-muted) 35%, transparent);
+  height: 6px;
+  border-radius: 3px;
+  background: var(--lume-color-border);
 }
 
 .st-thumb-tabs > span[data-on] {
-  background: color-mix(in srgb, var(--lume-color-accent) 70%, transparent);
+  background: var(--st-off);
 }
 
 .st-thumb-bar {
-  width: 60%;
-  height: 4px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--lume-color-text-muted) 30%, transparent);
+  height: 5px;
+  border-radius: 3px;
+  background: var(--lume-color-border);
 }
 
-.st-thumb-bar[data-wide] {
-  width: 80%;
-  background: color-mix(in srgb, var(--lume-color-text-muted) 50%, transparent);
+.st-thumb-bar[data-strong] {
+  background: var(--sb-pressed);
 }
 
 .st-thumb-bar[data-in] {
-  margin-left: 10px;
+  margin-left: 8px;
 }
 
 .st-thumb-line {
   height: 1px;
-  margin: 1px 0;
-  background: var(--lume-color-border);
+  margin: 2px 0;
+  background: var(--st-off);
 }
 
-/* The live preview: a narrow window's sidebar, at its real width. */
+/* The live preview: a narrow window's sidebar, in a card of its own. */
 .st-pv {
   position: sticky;
   top: 12px;
   display: flex;
-  flex: none;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--lume-color-surface);
+  box-shadow: inset 0 0 0 1px var(--lume-color-border);
 }
 
 .st-cap {
   display: flex;
   justify-content: space-between;
-  width: 300px;
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
   font-size: 11.5px;
 }
 
 .st-frame {
   display: flex;
   flex-direction: column;
+  align-self: center;
   box-sizing: border-box;
   width: 300px;
+  max-width: 100%;
   height: 680px;
   overflow: hidden;
-  border: 1px solid var(--lume-color-border);
+  border: 1px solid var(--sb-line-strong);
   border-radius: 14px;
-  background: var(--lume-color-surface);
+  background:
+    radial-gradient(
+      600px 420px at 12% -10%,
+      color-mix(in srgb, var(--lume-color-accent) 10%, var(--lume-color-surface)) 0%,
+      transparent 60%
+    ),
+    linear-gradient(180deg, var(--lume-color-card) 0%, var(--lume-color-surface) 100%);
   font-size: 13px;
 }
 
@@ -235,19 +333,21 @@ body {
   display: flex;
   flex: none;
   align-items: center;
+  gap: 10px;
   height: 44px;
-  padding: 0 10px;
+  padding: 0 8px;
 }
 
 .st-chip {
   display: inline-flex;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
-  height: 26px;
+  box-sizing: border-box;
+  height: 30px;
   padding: 0 10px;
+  border: 1px solid var(--sb-line-strong);
   border-radius: 8px;
-  background: var(--lume-color-control);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .st-chip-dot {
@@ -263,7 +363,7 @@ body {
 
 .st-chip-sep,
 .st-chip-ms {
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
 }
 
 .st-chip-ms {
@@ -277,9 +377,8 @@ body {
 }
 
 .st-pv-text {
-  width: 300px;
   margin: 0;
-  color: var(--lume-color-text-muted);
+  color: var(--sb-faint);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -291,10 +390,23 @@ body {
 
 @media (max-width: 720px) {
   .st-page {
-    flex-direction: column;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .st-pv {
     position: static;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-seg .lk-segmented > button,
+  .st-card,
+  .st-row .lk-switch-knob {
+    transition: none;
+  }
+
+  .st-seg .lk-segmented > button:active,
+  .st-card:active {
+    transform: none;
   }
 }

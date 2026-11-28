@@ -11,8 +11,10 @@ import {
   type Flags,
   type Focus,
   type GitState,
+  type Blocked,
   type Host,
   type HostKind,
+  type HostState,
   type Item,
   type ItemState,
   type Place,
@@ -35,6 +37,8 @@ export interface HostIn {
   readonly label: string;
   readonly state: "connected" | "connecting" | "waiting" | "failed" | "idle";
   readonly latencyMs?: number;
+  /** Why a server is not connected, as a sentence. */
+  readonly reason?: string;
   readonly sessions?: readonly { id: string; name: string; shown: boolean }[];
 }
 
@@ -135,7 +139,16 @@ export interface RepoIn {
   readonly behind: number;
   readonly dirty: number;
   readonly worktrees: readonly { readonly path: string; readonly branch: string | null; readonly main: boolean }[];
-  readonly blocked?: { readonly label: string };
+  readonly blocked?: { readonly label: string; readonly code?: string; readonly machine?: string };
+}
+
+/** What a press on a blocked repository's lock can do, from why git can't run there. */
+function blockedOf(blocked: NonNullable<RepoIn["blocked"]>): Blocked {
+  const fix = blocked.code === "git.not-allowed" ? "allow" : blocked.code === "git.sign-in" ? "sign-in" : undefined;
+  return {
+    label: blocked.label,
+    ...(fix === undefined || blocked.machine === undefined ? {} : { machine: blocked.machine, fix }),
+  };
 }
 
 /** A branch's open pull request, as its `pull` gives it. */
@@ -227,7 +240,7 @@ function gitOf(place: Place | undefined, git: GitIn | null): { git?: GitState; t
   const repo = git.repos.find((one) => placeKey(one.place) === placeKey(place));
   if (repo === undefined) return { trees: [] };
   if (repo.blocked !== undefined) {
-    return { git: { branch: null, dirty: 0, up: 0, down: 0, blocked: { label: repo.blocked.label } }, trees: [] };
+    return { git: { branch: null, dirty: 0, up: 0, down: 0, blocked: blockedOf(repo.blocked) }, trees: [] };
   }
   const at = repoPlace(place, repo.root);
   const pulls = new Map(git.pulls.map((one) => [pullKey(one.place, one.branch), { number: one.number, url: one.url }]));
@@ -270,6 +283,8 @@ export function tileOf(agent: Pick<AgentIn, "agent" | "provider" | "label">): { 
   if (agent.provider === "ollama" || agent.agent === "qwen") return { tile: "local", kindLabel: "Local model" };
   if (agent.agent === "claude") return { tile: "claude", kindLabel: "Claude Code" };
   if (agent.agent === "codex") return { tile: "codex", kindLabel: "Codex" };
+  if (agent.agent === "opencode") return { tile: "opencode", kindLabel: "OpenCode" };
+  if (agent.agent === "pi") return { tile: "pi", kindLabel: "Pi" };
   // An agent on another machine is named with it: the mark is the agent's alone.
   return { tile: "other", kindLabel: agent.label.replace(/ on .*$/, "") };
 }
@@ -331,10 +346,28 @@ export function metaOf(host: HostIn): string {
     case "connecting":
       return "connecting…";
     case "waiting":
+      return "reconnecting…";
     case "failed":
       return "offline";
     case "idle":
       return "Rex";
+  }
+}
+
+/** How a machine is reached, as its row shows it. */
+export function stateOf(host: HostIn): HostState {
+  if (host.kind !== "rex") return "up";
+  switch (host.state) {
+    case "connected":
+      return "up";
+    case "connecting":
+      return "connecting";
+    case "waiting":
+      return "waiting";
+    case "failed":
+      return "offline";
+    case "idle":
+      return "idle";
   }
 }
 
@@ -440,7 +473,7 @@ export function build(told: Told): Host[] {
   });
   return told.hosts.map((host) => {
     if (host.kind === "local") {
-      return { id: host.id, kind: host.kind, label: host.label, meta: metaOf(host), adds: true, spaces: local };
+      return { id: host.id, kind: host.kind, label: host.label, meta: metaOf(host), state: "up", adds: true, spaces: local };
     }
     const spaces: Space[] = (host.sessions ?? []).map((session) => {
       const place = session.shown && host.kind === "rex" ? serverPlace(told.sessions) : undefined;
@@ -465,6 +498,8 @@ export function build(told: Told): Host[] {
       kind: host.kind,
       label: host.label,
       meta: metaOf(host),
+      state: stateOf(host),
+      ...(host.reason === undefined || host.reason === "" ? {} : { reason: host.reason }),
       // A server not reached yet is reached by showing a session of it.
       adds: host.kind === "rex" && (host.state === "connected" || host.state === "idle"),
       spaces,

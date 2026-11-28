@@ -2084,6 +2084,28 @@ lume.services.export("review.open", async (args) => {
   return null;
 });
 
+// Another plugin's row may show that git can't run on a machine. Its press lets it: the
+// window asks the user, as it does for this plugin's own buttons.
+lume.services.export("machine.unblock", async (args) => {
+  const told = (args ?? {}) as { machine?: unknown; how?: unknown };
+  if (typeof told.machine !== "string" || told.machine === "") {
+    fail("invalid_args", "`machine` is a machine's id.");
+  }
+  if (told.how !== "allow" && told.how !== "sign-in") {
+    fail("invalid_args", "`how` is `allow` or `sign-in`.");
+  }
+  const machine = told.machine;
+  if (told.how === "allow") {
+    if (!(await lume.machines.allow(machine, ALLOW_REASON))) {
+      fail(FAILURES.declined, `Git review was not allowed on ${machineLabel(machine)}.`);
+    }
+  } else if (!(await lume.machines.signIn(machine))) {
+    fail(FAILURES.declined, `You did not sign in to ${machineLabel(machine)}.`);
+  }
+  await lookAgain(machine);
+  return null;
+});
+
 lume.commands.register("cli-review", async (args) => (await reviewVerb(agents, args)) as never);
 
 void (async () => {

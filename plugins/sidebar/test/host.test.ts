@@ -107,6 +107,12 @@ describe("the sidebar's code", () => {
     expect(fake.posts.at(-1)).toEqual({ to: "i1", event: EVENTS.problem, payload: "the user said no" });
   });
 
+  it("asks for a server to be connected to again", async () => {
+    await fake.call(CALLS.connectHost, { host: "rex:box" });
+    expect(fake.connected).toEqual(["rex:box"]);
+    await expect(fake.call(CALLS.connectHost, {})).rejects.toMatchObject({ code: "invalid" });
+  });
+
   it("pins and unpins, keeping them", async () => {
     await fake.call(CALLS.pin, { key: "2", on: true });
     expect(fake.kv.get("pinned")).toEqual(["1", "2"]);

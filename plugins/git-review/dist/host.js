@@ -4210,6 +4210,17 @@
 		await openReview(typeof told.session === "string" && told.session !== "" ? told.session : null, typeof told.path === "string" && told.path !== "" ? told.path : null);
 		return null;
 	});
+	lume.services.export("machine.unblock", async (args) => {
+		const told = args ?? {};
+		if (typeof told.machine !== "string" || told.machine === "") fail("invalid_args", "`machine` is a machine's id.");
+		if (told.how !== "allow" && told.how !== "sign-in") fail("invalid_args", "`how` is `allow` or `sign-in`.");
+		const machine = told.machine;
+		if (told.how === "allow") {
+			if (!await lume.machines.allow(machine, ALLOW_REASON)) fail(FAILURES.declined, `Git review was not allowed on ${machineLabel(machine)}.`);
+		} else if (!await lume.machines.signIn(machine)) fail(FAILURES.declined, `You did not sign in to ${machineLabel(machine)}.`);
+		await lookAgain(machine);
+		return null;
+	});
 	lume.commands.register("cli-review", async (args) => await reviewVerb(agents, args));
 	(async () => {
 		const kept = await lume.kv.get("display").catch(() => null);

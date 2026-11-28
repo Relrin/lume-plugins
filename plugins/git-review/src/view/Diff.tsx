@@ -37,6 +37,7 @@ import {
   type Recipient,
 } from "../shared.ts";
 import { keyOf, labelOf } from "../host/recipients.ts";
+import { AgentAvatar } from "./avatar.tsx";
 import { Icon } from "./icons.tsx";
 import { count } from "./model.ts";
 import { RecipientButton, RecipientList, stillThere, useRecipients } from "./recipients.tsx";
@@ -256,12 +257,15 @@ function NoteCard({ note }: { note: Note }) {
   const option = optionOf(to);
   const label = to === null ? "" : labelOf(to, reach);
   const remove = () => run(CALLS.note, { op: "delete", id: note.id } satisfies Args["note"]);
+  const from = note.from;
   return (
     <div className="rv-note" data-resolved={note.resolved}>
       <div className="rv-note-head">
-        <span className="rv-av" data-from={note.from === undefined ? undefined : ""}>
-          {note.from === undefined ? "Y" : (note.from.label[0] ?? "?").toUpperCase()}
-        </span>
+        {from === undefined ? (
+          <span className="rv-av">Y</span>
+        ) : (
+          <AgentAvatar agent={snapshot.reviewers.find((one) => one.id === from.reviewer)?.agent} label={from.label} />
+        )}
         <span className="rv-who">{note.from === undefined ? "You" : note.from.label}</span>
         {note.from !== undefined && !note.sent && (
           <span className="rv-pill" data-kind="finding">

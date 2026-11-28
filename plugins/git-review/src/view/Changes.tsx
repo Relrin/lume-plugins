@@ -845,6 +845,7 @@ export function ChangesView() {
       </div>
       {tab === "changes" ? (
         <>
+          <SessionBar snapshot={snapshot} />
           <div className="rv-gtools">
             <button
               type="button"
@@ -915,8 +916,6 @@ export function ChangesView() {
               <span className="rv-sal">{allStaged ? "Unstage All" : "Stage All"}</span>
             </button>
           </div>
-          <SessionBar snapshot={snapshot} />
-          <SessionQueue snapshot={snapshot} />
           {filtering && (
             <div className="rv-chtools">
               <label className="rv-filter">
@@ -967,6 +966,7 @@ export function ChangesView() {
             />
             <Stashes stashes={snapshot.stashes} />
           </div>
+          <SessionQueue snapshot={snapshot} />
         </>
       ) : (
         <History />

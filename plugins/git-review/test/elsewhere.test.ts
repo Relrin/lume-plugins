@@ -167,6 +167,25 @@ describe("a repository on another machine", () => {
     expect(after.repository?.root).toBe("/home/me/proj");
   });
 
+  it("lets another plugin ask the same of the user, by its service", async () => {
+    fake.git = failing("machine_not_allowed");
+    await start();
+    await snapshot();
+    fake.git = cleanRepository("/home/me/proj");
+    await fake.serve("machine.unblock", { machine: "wsl:Ubuntu", how: "allow" });
+    expect(fake.asked.map((one) => one.machine)).toEqual(["wsl:Ubuntu"]);
+    expect((await snapshot()).blocked).toEqual([]);
+    await fake.serve("machine.unblock", { machine: "wsl:Ubuntu", how: "sign-in" });
+    expect(fake.signIns).toEqual(["wsl:Ubuntu"]);
+    fake.allow = false;
+    await expect(fake.serve("machine.unblock", { machine: "wsl:Ubuntu", how: "allow" })).rejects.toMatchObject({
+      code: FAILURES.declined,
+    });
+    await expect(fake.serve("machine.unblock", { machine: "wsl:Ubuntu", how: "open" })).rejects.toMatchObject({
+      code: "invalid_args",
+    });
+  });
+
   it("tells no git, a folder that is gone and a machine that is not connected apart", async () => {
     const cases: [string, string, RegExp][] = [
       ["program_missing", FAILURES.noGit, /no git on Ubuntu/],

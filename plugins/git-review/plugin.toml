@@ -14,7 +14,7 @@
 schema = 1
 id = "addons.git-review"
 name = "Git review"
-version = "1.4.0"
+version = "1.5.0"
 description = "Review, stage and commit changes: diffs with notes for your agents, history, stashes."
 icon = "icons/git.svg"
 license = "Apache-2.0"
@@ -32,6 +32,7 @@ activation = [
   "onService:review.state",
   "onService:review.open",
   "onService:reviewers",
+  "onService:machine.unblock",
 ]
 
 [permissions]
@@ -168,6 +169,12 @@ description = "Opens the review on one agent session's changed files, or on ever
 
 # The agents asked to review some files, each in a chat of its own, with how each stands.
 # Its changes ride on the "review" event.
+# For a plugin that shows where git can't run: the same question this plugin's own
+# Allow and Sign in buttons raise, asked of the user by the window.
+[[contributes.services]]
+name = "machine.unblock"
+description = "Asks the user to let git run on a machine, by allowing it there or by signing in, and looks at its folders again."
+
 [[contributes.services]]
 name = "reviewers"
 description = "The agents asked to review some files, each in a chat of its own: what they review, whether they are done, and how many findings they left."

@@ -182,7 +182,9 @@ export function heightOf(row: Row, density: Settings["density"]): number {
     case "host":
       return 40;
     case "option":
-      return 42;
+      // A row of the menu, with the box's edge and padding above the first and below the
+      // last, and the space under the box.
+      return 40 + (row.first ? 5 : 0) + (row.last ? 11 : 0);
     case "space":
       return h + 4;
     case "item":
@@ -289,6 +291,8 @@ function pushItem(
     time: made.flags.time,
     ...optional("review", item.type === "agent" ? reviewOf(made, item.key, item.state, how.decorate === true) : undefined),
   });
+  // Who reviews its changes comes right under it, before what it started.
+  pushReviewers(rows, item.reviewers, depth, key, how.decorate === true);
   for (const one of open ? item.subs : []) {
     rows.push({
       type: "sub",
@@ -300,7 +304,6 @@ function pushItem(
       ...optional("review", reviewOf(made, subKey(item.key, one.key), one.state, how.decorate === true)),
     });
   }
-  pushReviewers(rows, item.reviewers, depth + 1, key, how.decorate === true);
 }
 
 /** The reviewers of an item's or a workspace's changes, where rows are decorated. */

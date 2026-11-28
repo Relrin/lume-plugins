@@ -141,6 +141,19 @@ describe("a workspace's repository", () => {
     const [pc] = build(told({ git: { repos: [{ ...repo, blocked: { label: "box" } }], pulls: [] } }));
     expect(pc!.spaces[0]!.git?.blocked).toEqual({ label: "box" });
   });
+
+  it("says what a press on the lock can do: allow git there, sign in, or nothing", () => {
+    const blockedBy = (blocked: { label: string; code?: string; machine?: string }) =>
+      build(told({ git: { repos: [{ ...repo, blocked }], pulls: [] } }))[0]!.spaces[0]!.git?.blocked;
+    expect(blockedBy({ label: "Ubuntu", code: "git.not-allowed", machine: "wsl:Ubuntu" })).toEqual({
+      label: "Ubuntu",
+      machine: "wsl:Ubuntu",
+      fix: "allow",
+    });
+    expect(blockedBy({ label: "box", code: "git.sign-in", machine: "ssh:box" })).toMatchObject({ fix: "sign-in" });
+    // A machine that is not connected is not let in by a press.
+    expect(blockedBy({ label: "devbox", code: "git.not-connected", machine: "rex:devbox" })).toEqual({ label: "devbox" });
+  });
 });
 
 describe("the rows", () => {

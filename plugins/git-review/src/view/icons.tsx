@@ -5,6 +5,8 @@ import type { ReactNode } from "react";
 const SHAPES = {
   "chevron-up": <path d="m18 15-6-6-6 6" />,
   "chevron-down": <path d="m6 9 6 6 6-6" />,
+  "chevron-left": <path d="m15 18-6-6 6-6" />,
+  "chevron-right": <path d="m9 18 6-6-6-6" />,
   display: (
     <>
       <path d="M4 7h16" />

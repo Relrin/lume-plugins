@@ -15,6 +15,10 @@
 		openUrl: "open-url",
 		reviewSession: "review-session",
 		openFinding: "open-finding",
+		/** A server that is not reached, reached again. */
+		connectHost: "connect-host",
+		/** Git let run on a machine: by allowing it there, or by signing in. */
+		unblockGit: "unblock-git",
 		/** The settings page: the settings as they are, and one of them set. */
 		settings: "settings",
 		setSetting: "set-setting"
@@ -46,6 +50,7 @@
 		reviewState: "review.state",
 		reviewOpen: "review.open",
 		reviewers: "reviewers",
+		unblock: "machine.unblock",
 		/** The event that says how the review stands changed. */
 		review: "review"
 	};
@@ -97,6 +102,17 @@
 			findings: reviewer.findings,
 			...reviewer.first === void 0 ? {} : { first: reviewer.first },
 			pane: reviewer.pane
+		};
+	}
+	/** What a press on a blocked repository's lock can do, from why git can't run there. */
+	function blockedOf(blocked) {
+		const fix = blocked.code === "git.not-allowed" ? "allow" : blocked.code === "git.sign-in" ? "sign-in" : void 0;
+		return {
+			label: blocked.label,
+			...fix === void 0 || blocked.machine === void 0 ? {} : {
+				machine: blocked.machine,
+				fix
+			}
 		};
 	}
 	/** A path as it is compared: forward slashes, no slash at its end, and a drive's case let go. */
@@ -176,7 +192,7 @@
 				dirty: 0,
 				up: 0,
 				down: 0,
-				blocked: { label: repo.blocked.label }
+				blocked: blockedOf(repo.blocked)
 			},
 			trees: []
 		};
@@ -249,6 +265,14 @@
 			tile: "codex",
 			kindLabel: "Codex"
 		};
+		if (agent.agent === "opencode") return {
+			tile: "opencode",
+			kindLabel: "OpenCode"
+		};
+		if (agent.agent === "pi") return {
+			tile: "pi",
+			kindLabel: "Pi"
+		};
 		return {
 			tile: "other",
 			kindLabel: agent.label.replace(/ on .*$/, "")
@@ -307,9 +331,20 @@
 		switch (host.state) {
 			case "connected": return host.latencyMs === void 0 ? "Rex" : `Rex · ${host.latencyMs} ms`;
 			case "connecting": return "connecting…";
-			case "waiting":
+			case "waiting": return "reconnecting…";
 			case "failed": return "offline";
 			case "idle": return "Rex";
+		}
+	}
+	/** How a machine is reached, as its row shows it. */
+	function stateOf(host) {
+		if (host.kind !== "rex") return "up";
+		switch (host.state) {
+			case "connected": return "up";
+			case "connecting": return "connecting";
+			case "waiting": return "waiting";
+			case "failed": return "offline";
+			case "idle": return "idle";
 		}
 	}
 	/** A name for a new workspace that none has yet: `workspace-1`, `workspace-2`… */
@@ -412,6 +447,7 @@
 				kind: host.kind,
 				label: host.label,
 				meta: metaOf(host),
+				state: "up",
 				adds: true,
 				spaces: local
 			};
@@ -441,6 +477,8 @@
 				kind: host.kind,
 				label: host.label,
 				meta: metaOf(host),
+				state: stateOf(host),
+				...host.reason === void 0 || host.reason === "" ? {} : { reason: host.reason },
 				adds: host.kind === "rex" && (host.state === "connected" || host.state === "idle"),
 				spaces
 			};
@@ -862,6 +900,18 @@
 			lume.views.post(from.instance, EVENTS.problem, message).catch(() => void 0);
 		});
 		return null;
+	});
+	lume.views.handle(CALLS.connectHost, async (args) => {
+		await lume.hosts.connect(text(args, "host"));
+	});
+	lume.views.handle(CALLS.unblockGit, async (args) => {
+		const fix = args?.["fix"];
+		if (fix !== "allow" && fix !== "sign-in") throw new lume.LumeError("invalid", "the call needs `fix`");
+		await lume.services.call(GIT.plugin, GIT.unblock, {
+			machine: text(args, "machine"),
+			how: fix
+		});
+		await readGit();
 	});
 	lume.views.handle(CALLS.openFolder, async () => {
 		await lume.commands.execute("lume.workspace.open-folder");

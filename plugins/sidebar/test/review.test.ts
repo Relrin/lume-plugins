@@ -130,4 +130,12 @@ describe("the sidebar's code and the review", () => {
     expect(opened).toEqual([{ session: "c1" }, { session: null }]);
     await expect(fake.call(CALLS.reviewSession, { key: 4 })).rejects.toMatchObject({ code: "invalid" });
   });
+
+  it("asks Git review to let git run on a machine, as the lock's press says", async () => {
+    await fake.call(CALLS.unblockGit, { machine: "wsl:Ubuntu", fix: "allow" });
+    expect(fake.gitCalled.filter((call) => call.name === "machine.unblock").map((call) => call.args)).toEqual([
+      { machine: "wsl:Ubuntu", how: "allow" },
+    ]);
+    await expect(fake.call(CALLS.unblockGit, { machine: "wsl:Ubuntu", fix: "open" })).rejects.toMatchObject({ code: "invalid" });
+  });
 });

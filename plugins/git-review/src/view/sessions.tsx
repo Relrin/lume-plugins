@@ -8,6 +8,7 @@
 import { useEffect } from "react";
 
 import { type Args, CALLS, type Snapshot, type Source } from "../shared.ts";
+import { AgentAvatar } from "./avatar.tsx";
 import { Icon } from "./icons.tsx";
 import { count, openIn, sourceOf, stepSource, waiting } from "./model.ts";
 import { useReview } from "./store.tsx";
@@ -48,9 +49,11 @@ export function useSessionKeys(snapshot: Snapshot): void {
 /** Over the list, while it is filtered to one session's files: which, and the way to the others. */
 export function SessionBar({ snapshot }: { snapshot: Snapshot }) {
   const filter = useFilter();
+  const { say } = useReview();
   if (snapshot.filter === null) return null;
   const source = sourceOf(snapshot, snapshot.filter);
-  const list = snapshot.sources.filter((one) => one.key === snapshot.filter || openIn(snapshot, one) > 0);
+  // Where this session is among all that changed files, reviewed or not.
+  const list = snapshot.sources.filter((one) => one.key === snapshot.filter || one.files.length > 0);
   const at = list.findIndex((one) => one.key === snapshot.filter);
   const previous = stepSource(snapshot, -1);
   const next = stepSource(snapshot, 1);
@@ -66,31 +69,31 @@ export function SessionBar({ snapshot }: { snapshot: Snapshot }) {
           title="Show all sessions"
           onClick={() => filter(null)}
         >
-          <Icon name="x" size={11} weight={2.4} />
+          <Icon name="x" size={10} weight={2.4} />
         </button>
       </span>
       <span className="rv-space" />
-      <span className="rv-nav">
+      <span className="rv-step">
         <button
           type="button"
-          className="rv-ib"
+          className="rv-ib rv-ib-s"
           aria-label="Previous session to review"
           title="Previous session to review  ["
           data-off={previous === null}
-          onClick={() => previous !== null && filter(previous.key)}
+          onClick={() => (previous === null ? say("Nothing earlier to review") : filter(previous.key))}
         >
-          <Icon name="chevron-up" weight={2.2} />
+          <Icon name="chevron-left" size={13} weight={2.2} />
         </button>
-        <span className="rv-pos">{at === -1 ? "" : `${at + 1}/${list.length}`}</span>
+        <span className="rv-step-pos">{at === -1 ? "" : `${at + 1}/${list.length}`}</span>
         <button
           type="button"
-          className="rv-ib"
+          className="rv-ib rv-ib-s"
           aria-label="Next session to review"
           title="Next session to review  ]"
           data-off={next === null}
-          onClick={() => next !== null && filter(next.key)}
+          onClick={() => (next === null ? say("Every session is reviewed") : filter(next.key))}
         >
-          <Icon name="chevron-down" weight={2.2} />
+          <Icon name="chevron-right" size={13} weight={2.2} />
         </button>
       </span>
     </div>
@@ -112,7 +115,7 @@ export function ReviewedCard({ snapshot }: { snapshot: Snapshot }) {
         </span>
         {named(source)} is reviewed
       </div>
-      <div className="rv-dim">
+      <div className="rv-sesdone-s">
         {next === undefined
           ? "That was the last one. Nothing else is waiting for review."
           : `${count(left.length, "more session")} to review. Up next: ${named(next)}, ${count(openIn(snapshot, next), "file")}.`}
@@ -131,13 +134,19 @@ export function ReviewedCard({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
-/** Under the tools, while every file is listed: the sessions whose files wait for review. */
+/**
+ * Under the files: the sessions whose files wait for review. While the list is filtered
+ * to a session still being reviewed, those that wait after it.
+ */
 export function SessionQueue({ snapshot }: { snapshot: Snapshot }) {
   const filter = useFilter();
-  if (snapshot.filter !== null) return null;
-  const list = waiting(snapshot);
+  const current = sourceOf(snapshot, snapshot.filter);
+  // A session all reviewed has its card, which says what comes next.
+  if (current !== undefined && openIn(snapshot, current) === 0) return null;
+  const list = waiting(snapshot).filter((one) => one.key !== snapshot.filter);
   const next = list[0];
   if (next === undefined) return null;
+  const more = snapshot.filter === null ? "" : " more";
   return (
     <button
       type="button"
@@ -147,7 +156,7 @@ export function SessionQueue({ snapshot }: { snapshot: Snapshot }) {
     >
       <span className="rv-qdot" />
       <span className="rv-qtxt">
-        <span>{list.length === 1 ? "1 session waiting" : `${list.length} sessions waiting`}</span>
+        <span>{list.length === 1 ? `1${more} session waiting` : `${list.length}${more} sessions waiting`}</span>
         <span className="rv-dim">Next: {named(next)}</span>
       </span>
       <kbd className="rv-kbd">]</kbd>
@@ -168,7 +177,8 @@ export function SourceButton({ snapshot, path }: { snapshot: Snapshot; path: str
       aria-pressed={snapshot.filter === source.key}
       onClick={() => filter(snapshot.filter === source.key ? null : source.key)}
     >
-      <span className="rv-dim">from</span>
+      <span className="rv-src-from">from</span>
+      <AgentAvatar agent={source.agent} label={source.label} small />
       <span className="rv-src-agent">{source.label}</span>
       <span className="rv-src-title">{named(source)}</span>
     </button>

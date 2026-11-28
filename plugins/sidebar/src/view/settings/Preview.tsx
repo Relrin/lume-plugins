@@ -12,6 +12,9 @@ import { Sidebar } from "../Sidebar.tsx";
 import { type Side, SideFrom } from "../store.tsx";
 import { sampleHosts, sampleSnapshot, withSession, withWorkspace } from "./sample.ts";
 
+/** The waiting agent's subagents are on show from the start, as the design has them. */
+const OPENED = { a1: true };
+
 export function Preview({ settings }: { settings: Settings }) {
   const [hosts, setHosts] = useState(() => sampleHosts(Date.now()));
   // What the sample is now, for a press that reads it as it changes it.
@@ -72,7 +75,7 @@ export function Preview({ settings }: { settings: Settings }) {
       </div>
       <div className="st-frame-body">
         <SideFrom side={side}>
-          <Sidebar />
+          <Sidebar opened={OPENED} />
         </SideFrom>
       </div>
     </div>

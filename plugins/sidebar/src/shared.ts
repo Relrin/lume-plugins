@@ -14,6 +14,10 @@ export const CALLS = {
   openUrl: "open-url",
   reviewSession: "review-session",
   openFinding: "open-finding",
+  /** A server that is not reached, reached again. */
+  connectHost: "connect-host",
+  /** Git let run on a machine: by allowing it there, or by signing in. */
+  unblockGit: "unblock-git",
   /** The settings page: the settings as they are, and one of them set. */
   settings: "settings",
   setSetting: "set-setting",
@@ -63,6 +67,7 @@ export const GIT = {
   reviewState: "review.state",
   reviewOpen: "review.open",
   reviewers: "reviewers",
+  unblock: "machine.unblock",
   /** The event that says how the review stands changed. */
   review: "review",
 } as const;
@@ -152,7 +157,7 @@ export type ItemState = "wait" | "work" | "done" | "idle";
 export const STATES: readonly ItemState[] = ["wait", "work", "done", "idle"];
 
 /** How an agent's row is marked: by the agent, where the sidebar has a mark for it. */
-export type Tile = "claude" | "codex" | "local" | "other";
+export type Tile = "claude" | "codex" | "opencode" | "pi" | "local" | "other";
 
 /** A subagent an agent started. */
 export interface Sub {
@@ -223,9 +228,26 @@ export interface GitState {
   readonly up: number;
   readonly down: number;
   readonly pr?: Pull;
-  /** Where git can't run on the workspace's machine: what to call the machine. */
-  readonly blocked?: { readonly label: string };
+  /** Where git can't run on the workspace's machine. */
+  readonly blocked?: Blocked;
 }
+
+/** Why git can't run on a machine, and what a press can do about it. */
+export interface Blocked {
+  /** What to call the machine. */
+  readonly label: string;
+  /** The machine, where a press can let git run on it. */
+  readonly machine?: string;
+  /** What a press does: asks to allow git there, or to sign in. Neither where it can do nothing. */
+  readonly fix?: "allow" | "sign-in";
+}
+
+/**
+ * How a machine is reached now. Every machine but a Rex server is `up`. A server that was
+ * lost is `waiting` while the application reaches it again by itself, and `offline` once
+ * it gave up; `idle` is one nothing asked to reach yet.
+ */
+export type HostState = "up" | "connecting" | "waiting" | "offline" | "idle";
 
 /** A worktree of a workspace's repository, other than its own folder, with what runs in it. */
 export interface Tree {
@@ -269,6 +291,9 @@ export interface Host {
   readonly label: string;
   /** The text at the right of its row: "local", "Rex · 12 ms", "offline"… */
   readonly meta: string;
+  readonly state: HostState;
+  /** Why it is not reached, where the application says. */
+  readonly reason?: string;
   /** Whether workspaces can be added on it from the sidebar. */
   readonly adds: boolean;
   readonly spaces: readonly Space[];
