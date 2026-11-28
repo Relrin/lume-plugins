@@ -259,8 +259,15 @@ function NoteCard({ note }: { note: Note }) {
   return (
     <div className="rv-note" data-resolved={note.resolved}>
       <div className="rv-note-head">
-        <span className="rv-av">Y</span>
-        <span className="rv-who">You</span>
+        <span className="rv-av" data-from={note.from === undefined ? undefined : ""}>
+          {note.from === undefined ? "Y" : (note.from.label[0] ?? "?").toUpperCase()}
+        </span>
+        <span className="rv-who">{note.from === undefined ? "You" : note.from.label}</span>
+        {note.from !== undefined && !note.sent && (
+          <span className="rv-pill" data-kind="finding">
+            Finding
+          </span>
+        )}
         {note.sent && note.sentTo !== undefined && <span className="rv-to">to {note.sentTo}</span>}
         {!note.sent && snapshot.canSend && options.length > 0 && (
           <>

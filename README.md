@@ -5,9 +5,9 @@ Plugins for the [Lume](https://github.com/Relrin/lume) terminal, one folder each
 
 | Plugin | What it adds |
 |---|---|
-| [`plugins/git-review`](plugins/git-review) | Review, stage and commit changes: diffs with accept and reject, notes for your agents, history, stashes |
+| [`plugins/git-review`](plugins/git-review) | Review, stage and commit changes: diffs with accept and reject, notes for your agents, history, stashes, review by agent session, and other agents asked to review with their findings on the lines; also tells other plugins the state of any repository, a branch's pull request and how each session's review stands |
 | [`plugins/coding-agents`](plugins/coding-agents) | Your coding agents as terminals or as chats (Markdown, diffs, diagrams, approvals) with a switch between the two; also tells other plugins how each agent session stands, and lets them send an agent text, with your say each time |
-| [`plugins/sidebar`](plugins/sidebar) | Your machines, their workspaces and what runs in them, beside the panes: agents by what they are doing, with their subagents, Rex servers' sessions, pinned rows, a new workspace or session from a press |
+| [`plugins/sidebar`](plugins/sidebar) | Your machines, their workspaces and what runs in them, beside the panes: agents by what they are doing, with their subagents, each workspace's branch, changes, commits and pull request with a row per worktree, Rex servers' sessions, pinned rows, a new workspace or session from a press |
 
 ## Working on a plugin
 

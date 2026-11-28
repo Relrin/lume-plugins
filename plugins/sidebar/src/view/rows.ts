@@ -11,11 +11,14 @@ import {
   type HostKind,
   type Item,
   type ItemState,
+  type ReviewerItem,
   type Settings,
   type Snapshot,
   type Space,
   STATES,
   type Sub,
+  subKey,
+  type Tree,
 } from "../shared.ts";
 
 /** What this view keeps of its own: what is folded, opened and chosen. */
@@ -60,6 +63,17 @@ export const SECTION_LABELS: Readonly<Record<ItemState, string>> = {
   idle: "Idle",
 };
 
+/**
+ * How a session's row stands in the review: done with changes still to look at, or with
+ * all of them looked at; and whether the review is filtered to it.
+ */
+export interface Reviewed {
+  readonly mark: "ready" | "reviewed" | null;
+  readonly picked: boolean;
+  /** The key the review knows it by. */
+  readonly key: string;
+}
+
 export type ItemRow = {
   readonly type: "item";
   readonly key: string;
@@ -75,6 +89,8 @@ export type ItemRow = {
   /** Whether its subagents are shown; null where it has none to show. */
   readonly subsOpen: boolean | null;
   readonly time: boolean;
+  /** Where the review has the session's changes: a press then filters the review to it. */
+  readonly review?: Reviewed;
 };
 
 export type Row =
@@ -110,6 +126,10 @@ export type Row =
       /** In the split layout: a press picks it, and it has no fold. */
       readonly split: boolean;
       readonly picked: boolean;
+      /** What of git its row shows: the branch, the counts, the pull request. */
+      readonly branch: boolean;
+      readonly git: boolean;
+      readonly pr: boolean;
     }
   | ItemRow
   | {
@@ -119,6 +139,23 @@ export type Row =
       readonly parent: Item;
       readonly depth: number;
       readonly time: boolean;
+      readonly review?: Reviewed;
+    }
+  | {
+      /** An agent asked to review some files, under what it reviews. */
+      readonly type: "reviewer";
+      readonly key: string;
+      readonly reviewer: ReviewerItem;
+      readonly depth: number;
+    }
+  | {
+      /** A worktree of the workspace's repository, with its items below it. */
+      readonly type: "branch";
+      readonly key: string;
+      readonly space: Space;
+      readonly tree: Tree;
+      readonly depth: number;
+      readonly pr: boolean;
     }
   | {
       readonly type: "quiet";
@@ -150,7 +187,10 @@ export function heightOf(row: Row, density: Settings["density"]): number {
       return h + 4;
     case "item":
       return row.sub === undefined ? h : Math.max(h, 34);
+    case "reviewer":
+      return 30;
     case "sub":
+    case "branch":
     case "quiet":
       return h;
   }
@@ -161,17 +201,32 @@ function loud(item: Item, selected: boolean, pinned: boolean): boolean {
   return item.state === "wait" || item.state === "work" || selected || pinned;
 }
 
-/** The items a workspace lists, as the settings have them. */
+/** Every item of a workspace: its own, then those of each of its worktrees. */
+export function itemsOf(space: Space): readonly Item[] {
+  const trees = space.trees ?? [];
+  return trees.length === 0 ? space.items : [...space.items, ...trees.flatMap((tree) => tree.items)];
+}
+
+/** Which of some items a workspace lists, as the settings have them. */
+function shown(items: readonly Item[], terminals: boolean): readonly Item[] {
+  return terminals ? items : items.filter((item) => item.type !== "term");
+}
+
+/** The items a workspace lists, its worktrees' among them. */
 function listed(space: Space, terminals: boolean): readonly Item[] {
-  return terminals ? space.items : space.items.filter((item) => item.type !== "term");
+  return shown(itemsOf(space), terminals);
 }
 
 /** What every list of rows is made with. */
 interface Making {
   readonly flags: Flags;
+  /** Whether git status is there to show. */
+  readonly git: boolean;
   readonly terminals: boolean;
   readonly pinned: ReadonlySet<string>;
   readonly ui: Ui;
+  /** How the review by session stands, where rows are decorated with it. */
+  readonly review: Snapshot["review"];
   isSelected(item: Item): boolean;
 }
 
@@ -180,11 +235,30 @@ function making(snapshot: Snapshot, ui: Ui): Making {
   const chosen = ui.chosen !== null && ui.chosen.focus === focusPane ? ui.chosen.item : null;
   return {
     flags: flagsOf(snapshot.settings),
+    git: snapshot.git === "on",
     terminals: snapshot.settings.terminals,
     pinned: new Set(snapshot.pinned),
     ui,
+    review: snapshot.review ?? null,
     isSelected: (item) =>
       chosen !== null ? item.key === chosen : item.pane !== undefined && item.pane === focusPane,
+  };
+}
+
+/**
+ * How a row stands in the review, where it is one the review decorates: an agent's or a
+ * subagent's with changes the review knows of. `decorate` says the list decorates rows.
+ */
+function reviewOf(made: Making, key: string, state: ItemState, decorate: boolean): Reviewed | undefined {
+  const review = made.review;
+  if (!decorate || review === null || review === undefined) return undefined;
+  const found = review.sessions[key];
+  if (found === undefined || found.files === 0) return undefined;
+  const finished = state === "done" || state === "idle";
+  return {
+    key,
+    mark: !finished ? null : found.open > 0 ? "ready" : "reviewed",
+    picked: review.open && review.filter === key,
   };
 }
 
@@ -196,7 +270,7 @@ function pushItem(
   space: Space,
   depth: number,
   key: string,
-  how: { sub?: string; inPinned?: boolean } = {},
+  how: { sub?: string; inPinned?: boolean; decorate?: boolean } = {},
 ): void {
   const hasSubs = made.flags.subs && !how.inPinned && item.subs.length > 0;
   const open = hasSubs && made.ui.expanded[item.key] === true;
@@ -213,11 +287,39 @@ function pushItem(
     needsYou: how.inPinned === true && item.state === "wait",
     subsOpen: hasSubs ? open : null,
     time: made.flags.time,
+    ...optional("review", item.type === "agent" ? reviewOf(made, item.key, item.state, how.decorate === true) : undefined),
   });
-  if (!open) return;
-  for (const one of item.subs) {
-    rows.push({ type: "sub", key: `${key}/${one.key}`, sub: one, parent: item, depth: depth + 1, time: made.flags.time });
+  for (const one of open ? item.subs : []) {
+    rows.push({
+      type: "sub",
+      key: `${key}/${one.key}`,
+      sub: one,
+      parent: item,
+      depth: depth + 1,
+      time: made.flags.time,
+      ...optional("review", reviewOf(made, subKey(item.key, one.key), one.state, how.decorate === true)),
+    });
   }
+  pushReviewers(rows, item.reviewers, depth + 1, key, how.decorate === true);
+}
+
+/** The reviewers of an item's or a workspace's changes, where rows are decorated. */
+function pushReviewers(
+  rows: Row[],
+  reviewers: readonly ReviewerItem[] | undefined,
+  depth: number,
+  key: string,
+  decorate: boolean,
+): void {
+  if (!decorate) return;
+  for (const reviewer of reviewers ?? []) {
+    rows.push({ type: "reviewer", key: `${key}/review:${reviewer.key}`, reviewer, depth });
+  }
+}
+
+/** A field of a row only where it has a value. */
+function optional<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
+  return value === undefined ? {} : ({ [key]: value } as Record<K, V>);
 }
 
 /** Every item there is, with its workspace. */
@@ -232,7 +334,13 @@ function everyItem(snapshot: Snapshot, terminals: boolean): { item: Item; space:
 }
 
 /** The Pinned section, where anything is pinned. */
-function pushPinned(rows: Row[], made: Making, snapshot: Snapshot, only?: (item: Item) => boolean): void {
+function pushPinned(
+  rows: Row[],
+  made: Making,
+  snapshot: Snapshot,
+  only?: (item: Item) => boolean,
+  decorate = false,
+): void {
   const pinnedItems = everyItem(snapshot, made.terminals).filter(
     ({ item }) => made.pinned.has(item.key) && (only === undefined || only(item)),
   );
@@ -241,13 +349,13 @@ function pushPinned(rows: Row[], made: Making, snapshot: Snapshot, only?: (item:
   rows.push({ type: "section", key: "section:pinned", fold: "pinned", label: "Pinned", count: pinnedItems.length, collapsed });
   if (collapsed) return;
   for (const { item, space } of pinnedItems) {
-    pushItem(rows, made, item, space, 0, `pinned:${item.key}`, { sub: space.name, inPinned: true });
+    pushItem(rows, made, item, space, 0, `pinned:${item.key}`, { sub: space.name, inPinned: true, decorate });
   }
 }
 
 /** How many of a workspace's agents wait on the user. */
 export function waitingIn(space: Space): number {
-  return space.items.filter((item) => item.type === "agent" && item.state === "wait").length;
+  return itemsOf(space).filter((item) => item.type === "agent" && item.state === "wait").length;
 }
 
 /**
@@ -258,8 +366,10 @@ function chipShown(waiting: number, split: boolean, flags: Flags, gitDrawn: bool
   return waiting > 0 && (split || !gitDrawn || (!flags.git && !flags.pr));
 }
 
-function spaceRow(made: Making, host: Host, space: Space, split: boolean, picked: string | null, gitDrawn: boolean): Row {
+function spaceRow(made: Making, host: Host, space: Space, split: boolean, picked: string | null): Row {
   const waiting = waitingIn(space);
+  const git = space.git;
+  const gitDrawn = made.git && git !== undefined;
   return {
     type: "space",
     key: `space:${space.key}`,
@@ -270,6 +380,9 @@ function spaceRow(made: Making, host: Host, space: Space, split: boolean, picked
     chip: chipShown(waiting, split, made.flags, gitDrawn),
     split,
     picked: split && picked === space.key,
+    branch: gitDrawn && made.flags.branch && git.branch !== null,
+    git: gitDrawn && made.flags.git,
+    pr: gitDrawn && made.flags.pr && git.pr !== undefined,
   };
 }
 
@@ -283,19 +396,44 @@ function pushHost(rows: Row[], made: Making, host: Host): void {
   });
 }
 
-/** A workspace's items as the Workspaces tab lists them: with the quiet ones folded. */
-function pushSpaceBody(rows: Row[], made: Making, space: Space, depth: number): void {
-  const items = listed(space, made.terminals);
+/**
+ * A workspace's items as the Workspaces tab lists them: its own, then a row for each
+ * worktree with that worktree's below it, where branches are shown, and the quiet ones
+ * folded into one row at the end.
+ */
+function pushSpaceBody(rows: Row[], made: Making, space: Space, depth: number, decorate = false): void {
   const unfolded = made.ui.quiet[space.key] === true;
+  const isLoud = (item: Item) => loud(item, made.isSelected(item), made.pinned.has(item.key));
   let folded = 0;
-  for (const item of items) {
-    if (made.flags.quiet && !unfolded && !loud(item, made.isSelected(item), made.pinned.has(item.key))) {
-      folded += 1;
-      continue;
+  let quietCount = 0;
+  const pushAll = (items: readonly Item[], at: number) => {
+    for (const item of items) {
+      if (!isLoud(item)) quietCount += 1;
+      if (made.flags.quiet && !unfolded && !isLoud(item)) {
+        folded += 1;
+        continue;
+      }
+      pushItem(rows, made, item, space, at, `item:${space.key}:${item.key}`, { decorate: decorate && at > 0 });
     }
-    pushItem(rows, made, item, space, depth, `item:${space.key}:${item.key}`);
+  };
+  const trees = made.git && made.flags.branch ? (space.trees ?? []) : [];
+  if (trees.length === 0) {
+    pushAll(listed(space, made.terminals), depth);
+  } else {
+    pushAll(shown(space.items, made.terminals), depth);
+    for (const tree of trees) {
+      rows.push({
+        type: "branch",
+        key: `branch:${space.key}:${tree.key}`,
+        space,
+        tree,
+        depth,
+        pr: made.flags.pr && tree.pr !== undefined,
+      });
+      pushAll(shown(tree.items, made.terminals), depth + 1);
+    }
   }
-  const quietCount = items.filter((item) => !loud(item, made.isSelected(item), made.pinned.has(item.key))).length;
+  pushReviewers(rows, space.reviewers, depth, `space:${space.key}`, decorate);
   if (made.flags.quiet && quietCount > 0 && (folded > 0 || unfolded)) {
     rows.push({
       type: "quiet",
@@ -308,25 +446,25 @@ function pushSpaceBody(rows: Row[], made: Making, space: Space, depth: number): 
   }
 }
 
-/** The rows of the Workspaces tab. `gitDrawn` says whether git status is there to show. */
-export function workspaceRows(snapshot: Snapshot, ui: Ui, gitDrawn = false): Row[] {
+/** The rows of the Workspaces tab. */
+export function workspaceRows(snapshot: Snapshot, ui: Ui): Row[] {
   const made = making(snapshot, ui);
   const rows: Row[] = [];
   pushPinned(rows, made, snapshot);
   for (const host of snapshot.hosts) {
     pushHost(rows, made, host);
     for (const space of host.spaces) {
-      const row = spaceRow(made, host, space, false, null, gitDrawn);
+      const row = spaceRow(made, host, space, false, null);
       rows.push(row);
       if (row.type === "space" && row.collapsed) continue;
-      pushSpaceBody(rows, made, space, 1);
+      pushSpaceBody(rows, made, space, 1, true);
     }
   }
   return rows;
 }
 
 /** The status sections: every agent by how it stands, each with its workspace below its title. */
-function pushSections(rows: Row[], made: Making, snapshot: Snapshot): void {
+function pushSections(rows: Row[], made: Making, snapshot: Snapshot, decorate = false): void {
   const agents = everyItem(snapshot, false).filter(({ item }) => item.type === "agent");
   for (const state of STATES) {
     const these = agents
@@ -337,7 +475,9 @@ function pushSections(rows: Row[], made: Making, snapshot: Snapshot): void {
     const collapsed = made.ui.collapsed[fold] === true;
     rows.push({ type: "section", key: `section:${fold}`, fold, label: SECTION_LABELS[state], count: these.length, collapsed, tone: state });
     if (collapsed) continue;
-    for (const { item, space } of these) pushItem(rows, made, item, space, 0, `${fold}:${item.key}`, { sub: space.name });
+    for (const { item, space } of these) {
+      pushItem(rows, made, item, space, 0, `${fold}:${item.key}`, { sub: space.name, decorate });
+    }
   }
 }
 
@@ -345,8 +485,8 @@ function pushSections(rows: Row[], made: Making, snapshot: Snapshot): void {
 export function agentRows(snapshot: Snapshot, ui: Ui): Row[] {
   const made = making(snapshot, ui);
   const rows: Row[] = [];
-  pushPinned(rows, made, snapshot, (item) => item.type === "agent");
-  pushSections(rows, made, snapshot);
+  pushPinned(rows, made, snapshot, (item) => item.type === "agent", true);
+  pushSections(rows, made, snapshot, true);
   return rows;
 }
 
@@ -359,7 +499,7 @@ export function pickedSpace(snapshot: Snapshot, ui: Ui): Space | null {
 /** The item of a workspace that most needs looking at: waiting, then working, done, idle. */
 export function mostUrgent(space: Space): Item | null {
   let best: Item | null = null;
-  for (const item of space.items) {
+  for (const item of itemsOf(space)) {
     if (best === null || STATES.indexOf(item.state) < STATES.indexOf(best.state)) best = item;
   }
   return best;
@@ -372,7 +512,7 @@ export function splitTopRows(snapshot: Snapshot, ui: Ui): Row[] {
   const rows: Row[] = [];
   for (const host of snapshot.hosts) {
     pushHost(rows, made, host);
-    for (const space of host.spaces) rows.push(spaceRow(made, host, space, true, picked, false));
+    for (const space of host.spaces) rows.push(spaceRow(made, host, space, true, picked));
   }
   return rows;
 }
@@ -402,7 +542,7 @@ export function agentCounts(snapshot: Snapshot): { agents: number; waiting: numb
   let waiting = 0;
   for (const host of snapshot.hosts) {
     for (const space of host.spaces) {
-      for (const item of space.items) {
+      for (const item of itemsOf(space)) {
         if (item.type !== "agent") continue;
         agents += 1;
         if (item.state === "wait") waiting += 1;

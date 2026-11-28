@@ -353,3 +353,46 @@ export function baseName(path: string): string {
   const tidy = tidyPath(path);
   return tidy.slice(tidy.lastIndexOf("/") + 1) || tidy;
 }
+
+/** A worktree of a repository, as `git worktree list --porcelain -z` gives it. */
+export interface Worktree {
+  /** Its folder, with forward slashes. */
+  readonly path: string;
+  readonly branch: string | null;
+  readonly head: string | null;
+  /** Whether it is the repository's own, first, folder. */
+  readonly main: boolean;
+}
+
+/** Reads `git worktree list --porcelain -z`. A bare repository's own entry is left out. */
+export function parseWorktrees(text: string): Worktree[] {
+  const found: Worktree[] = [];
+  let path: string | null = null;
+  let branch: string | null = null;
+  let head: string | null = null;
+  let bare = false;
+  const end = () => {
+    if (path !== null && !bare) found.push({ path: tidyPath(path), branch, head, main: found.length === 0 });
+    path = null;
+    branch = null;
+    head = null;
+    bare = false;
+  };
+  for (const field of text.split("\0")) {
+    if (field === "") {
+      end();
+      continue;
+    }
+    const space = field.indexOf(" ");
+    const key = space === -1 ? field : field.slice(0, space);
+    const value = space === -1 ? "" : field.slice(space + 1);
+    if (key === "worktree") {
+      end();
+      path = value;
+    } else if (key === "HEAD") head = value.slice(0, 8);
+    else if (key === "branch") branch = value.replace(/^refs\/heads\//, "");
+    else if (key === "bare") bare = true;
+  }
+  end();
+  return found;
+}

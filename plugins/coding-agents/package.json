@@ -1,6 +1,6 @@
 {
   "name": "@lume-addons/coding-agents",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Your coding agents in Lume, as terminals or as chats with Markdown, diffs, diagrams and approvals",
   "license": "Apache-2.0",

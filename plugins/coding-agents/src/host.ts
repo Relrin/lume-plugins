@@ -27,7 +27,17 @@ import { Chats, type Offer } from "./host/chats.ts";
 import { folderOf, type ListRow, listLines, runVerb } from "./host/cli.ts";
 import { OFFER_MODELS_MAX, type Offers, onWindows, profileLists, skippedNote, terminalLaunch } from "./host/launch.ts";
 import { type RunArgs, Runs } from "./host/runs.ts";
-import { chatState, type ProgramStatus, type SessionState, Since, type SubSession, subsOf, terminalState, touchedOf } from "./host/status.ts";
+import {
+  chatState,
+  LastWork,
+  type ProgramStatus,
+  type SessionState,
+  Since,
+  type SubSession,
+  subsOf,
+  terminalState,
+  touchedOf,
+} from "./host/status.ts";
 import {
   askedElsewhere,
   cannotRunThere,
@@ -352,6 +362,8 @@ interface PaneRecord {
   readonly session?: string;
   /** The terminal's session, for a terminal: its end is the agent's. */
   readonly term?: string;
+  /** The kind of work it was started for by another plugin, such as `review`. */
+  readonly job?: string;
 }
 
 const PANES_KEY = "panes";
@@ -723,6 +735,8 @@ interface AgentSession {
   readonly subs: readonly SubSession[];
   /** The files its tools changed, its subagents' included. */
   readonly touched: readonly string[];
+  /** The kind of work another plugin started it for, such as `review`. */
+  readonly job?: string;
 }
 
 /** Session reports after which the sessions may stand otherwise. */
@@ -737,6 +751,12 @@ const seen = new Map<string, number>();
 /** The pane with the keyboard, as last told. */
 let focused: string | null = null;
 const since = new Since();
+
+/** What each chat's tools last changed, and its subagents, told while its conversation is let go. */
+const lastWork = new LastWork();
+
+/** The kind of work each chat another plugin started is for, by its pane, until the chat is shown. */
+const startedFor = new Map<string, string>();
 let toldRevision = 0;
 let toldText = "";
 let telling: number | null = null;
@@ -784,11 +804,12 @@ async function agentSessions(): Promise<AgentSession[]> {
       state,
       since: since.of(known.chat, state, now, state === "done" ? status?.turnEndedAt : undefined),
       ...(cwd ? { cwd } : {}),
-      subs: status ? subsOf(status.blocks) : [],
-      touched: status ? touchedOf(status.blocks) : [],
+      ...lastWork.of(known.chat, status?.blocks ?? null),
+      ...(known.job ? { job: known.job } : {}),
     });
   }
   since.keep(found.map((one) => one.key));
+  lastWork.keep(found.map((one) => one.key));
   return found;
 }
 
@@ -889,7 +910,30 @@ lume.services.export("start", async (args) => {
     throw error;
   }
   showPicture(opened.pane, picked.agent.id).catch(() => {});
+  if (typeof job === "string" && job !== "sessions") startedFor.set(opened.pane, job);
   return { ticket, pane: opened.pane };
+});
+
+/**
+ * What the agent of a chat said last, by the chat's key: the text of its latest turn, how
+ * the chat stands, and when that turn ended (milliseconds since 1970), if it has.
+ */
+lume.services.export("reply", async (args) => {
+  const key = record(args)["key"];
+  if (typeof key !== "string" || key === "") throw new lume.LumeError("invalid", "`key` names a chat.");
+  const listed = (await agentSessions()).find((one) => one.key === key && one.kind === "chat");
+  if (!listed) throw new lume.LumeError("not_found", "There is no such chat open.");
+  const status = chats.status(key);
+  return {
+    state: listed.state,
+    text: lastWork.reply(key, status?.blocks ?? null),
+    // A chat that let go of its conversation says when it came to its state instead.
+    ...(status?.turnEndedAt !== undefined
+      ? { at: status.turnEndedAt }
+      : status === null && (listed.state === "done" || listed.state === "idle")
+        ? { at: listed.since }
+        : {}),
+  } as unknown as never;
 });
 
 // A run has no pane: its text is asked for by its ticket, a piece at a time, each ask
@@ -1322,9 +1366,12 @@ async function chatShown(instance: string, pane: string | undefined): Promise<vo
   if (pane === undefined) return;
   const chat = chats.of(instance);
   const before = (await paneRecords()).get(pane);
+  const job = before?.job ?? startedFor.get(pane);
+  startedFor.delete(pane);
   await setRecord(pane, {
     form: "ui",
     chat: chat.id,
+    ...(job ? { job } : {}),
     ...(chat.agent ? { agent: chat.agent.id } : {}),
     ...(chat.profile ? { profile: chat.profile.id } : {}),
     ...(chat.cwd ? { cwd: chat.cwd } : {}),

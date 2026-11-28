@@ -20,7 +20,7 @@ import {
   useState,
 } from "react";
 
-import { CALLS, type Item, type ItemState, type Settings, type Snapshot, type Sub } from "../shared.ts";
+import { CALLS, type Item, type ItemState, type Pull, type Settings, type Snapshot, type Sub } from "../shared.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import {
   agentCounts,
@@ -30,6 +30,7 @@ import {
   heightOf,
   type ItemRow as ItemRowData,
   mostUrgent,
+  type Reviewed,
   type Row,
   sessionsTitle,
   splitBottomRows,
@@ -111,6 +112,57 @@ function Waiting({ count, title }: { count: number; title: string }) {
       <span className="sb-dot" />
       {count}
     </span>
+  );
+}
+
+/** A pull request's number, which opens it. It sits in a row's own button, so it is no button itself. */
+function PullMark({ pull }: { pull: Pull }) {
+  const { run } = useSide();
+  return (
+    <span
+      className="sb-mono sb-git-pr"
+      title={`Pull request #${pull.number}: open it`}
+      onClick={(event) => {
+        event.stopPropagation();
+        run(CALLS.openUrl, { url: pull.url });
+      }}
+    >
+      #{pull.number}
+    </span>
+  );
+}
+
+/** What git says on a workspace's row: the branch, the changes, the commits, the pull request. */
+function GitMarks({ row }: { row: Extract<Row, { type: "space" }> }) {
+  const git = row.space.git;
+  if (git === undefined) return null;
+  if (git.blocked !== undefined) {
+    return (
+      <span className="sb-git-lock" title={`Git can't run on ${git.blocked.label}`}>
+        <Icon name="lock" size={12} />
+      </span>
+    );
+  }
+  return (
+    <>
+      {row.branch ? <span className="sb-mono sb-git-branch sb-ellipsis">{git.branch}</span> : null}
+      {row.git && git.dirty > 0 ? (
+        <span className="sb-mono sb-git-dirty" title="Uncommitted changes">
+          ●{git.dirty}
+        </span>
+      ) : null}
+      {row.git && git.up > 0 ? (
+        <span className="sb-mono sb-git-up" title="Commits to push">
+          ↑{git.up}
+        </span>
+      ) : null}
+      {row.git && git.down > 0 ? (
+        <span className="sb-mono sb-git-down" title="Commits to pull">
+          ↓{git.down}
+        </span>
+      ) : null}
+      {row.pr && git.pr !== undefined ? <PullMark pull={git.pr} /> : null}
+    </>
   );
 }
 
@@ -469,6 +521,7 @@ function RowView({ row }: { row: Row }): ReactNode {
             <Icon name="plus" size={13} />
           </button>
           <button type="button" className="sb-btn sb-space-fill" tabIndex={-1} aria-hidden="true" onClick={choose}>
+            <GitMarks row={row} />
             {row.chip ? <Waiting count={row.waiting} title="Waiting on you" /> : null}
             {expandable ? <Chevron collapsed={row.collapsed} /> : null}
           </button>
@@ -479,6 +532,19 @@ function RowView({ row }: { row: Row }): ReactNode {
       return <ItemRow row={row} />;
     case "sub":
       return <SubRow row={row} />;
+    case "reviewer":
+      return <ReviewerRow row={row} />;
+    case "branch":
+      return (
+        <div className="sb-line sb-branch">
+          <Guide depth={row.depth} />
+          <span className="sb-branch-body" title={row.tree.path}>
+            <Icon name="git-branch" size={13} />
+            <span className="sb-mono sb-branch-name sb-ellipsis">{row.tree.branch ?? "detached"}</span>
+            {row.pr && row.tree.pr !== undefined ? <PullMark pull={row.tree.pr} /> : null}
+          </span>
+        </div>
+      );
     case "quiet":
       return (
         <div className="sb-line">
@@ -501,21 +567,54 @@ function RowView({ row }: { row: Row }): ReactNode {
   }
 }
 
+/** What a row says of its review: ready for it, or reviewed. */
+function ReviewMark({ review }: { review: Reviewed | undefined }) {
+  if (review?.mark === "ready") {
+    return (
+      <span className="sb-ready" title="Finished, with changes to review">
+        Ready for review
+      </span>
+    );
+  }
+  if (review?.mark === "reviewed") {
+    return (
+      <span className="sb-reviewed" title="Reviewed">
+        <Icon name="check" size={10} />
+      </span>
+    );
+  }
+  return null;
+}
+
+/**
+ * What a press on a session's row does: while the review is open and has the session's
+ * changes, it filters the review to them, or back to every file when it already is.
+ */
+function useReviewPress(review: Reviewed | undefined): (() => void) | null {
+  const { run } = useSide();
+  const { snapshot } = useRows();
+  if (review === undefined || snapshot.review?.open !== true) return null;
+  return () => run(CALLS.reviewSession, { key: review.picked ? null : review.key });
+}
+
 function ItemRow({ row }: { row: ItemRowData }) {
   const { run } = useSide();
   const { setUi, now } = useRows();
   const [menu, setMenu] = useState(false);
   const { item } = row;
   const agent = item.type === "agent";
+  const reviewing = useReviewPress(row.review);
   const pick = () => {
     setUi(() => ({ chosen: null }));
-    if (item.pane !== undefined) run(CALLS.activate, { pane: item.pane });
+    if (reviewing !== null) reviewing();
+    else if (item.pane !== undefined) run(CALLS.activate, { pane: item.pane });
   };
   const context = (event: MouseEvent) => {
     event.preventDefault();
     setMenu(true);
   };
-  const time = agent && row.time ? ago(item.since, now) : null;
+  // A row ready for review says so in place of its time.
+  const time = agent && row.time && row.review?.mark !== "ready" ? ago(item.since, now) : null;
   return (
     <Popover
       open={menu}
@@ -529,7 +628,9 @@ function ItemRow({ row }: { row: ItemRowData }) {
             type="button"
             className="sb-btn sb-item-main"
             aria-current={row.selected ? "true" : undefined}
-            disabled={item.pane === undefined}
+            aria-pressed={row.review?.picked === true ? true : undefined}
+            data-picked={row.review?.picked === true ? "" : undefined}
+            disabled={item.pane === undefined && reviewing === null}
             title={item.pane === undefined ? `${item.title} is shown in no pane` : item.title}
             onClick={pick}
           >
@@ -544,6 +645,7 @@ function ItemRow({ row }: { row: ItemRowData }) {
               </span>
             ) : null}
             {row.needsYou ? <span className="sb-needs">Needs you</span> : null}
+            <ReviewMark review={row.review} />
             {time === null ? null : <span className="sb-mono sb-time">{time}</span>}
             {agent ? <Glyph state={item.state} size={item.state === "done" ? 8 : 10} /> : null}
           </button>
@@ -578,25 +680,71 @@ function SubRow({ row }: { row: Extract<Row, { type: "sub" }> }) {
   const { run } = useSide();
   const { now } = useRows();
   const sub: Sub = row.sub;
-  const time = row.time ? ago(sub.since, now) : null;
+  const time = row.time && row.review?.mark !== "ready" ? ago(sub.since, now) : null;
   const pane = row.parent.pane;
+  const reviewing = useReviewPress(row.review);
   return (
     <div className="sb-line sb-subrow">
       <Guide depth={row.depth} />
       <button
         type="button"
         className="sb-btn sb-item-main"
-        disabled={pane === undefined}
+        disabled={pane === undefined && reviewing === null}
+        aria-pressed={row.review?.picked === true ? true : undefined}
+        data-picked={row.review?.picked === true ? "" : undefined}
         title={`${sub.title}, a subagent of ${row.parent.title}`}
         onClick={() => {
-          if (pane !== undefined) run(CALLS.activate, { pane });
+          if (reviewing !== null) reviewing();
+          else if (pane !== undefined) run(CALLS.activate, { pane });
         }}
       >
         <span className="sb-title">
           <span className="sb-ellipsis">{sub.title}</span>
         </span>
+        <ReviewMark review={row.review} />
         {time === null ? null : <span className="sb-mono sb-time">{time}</span>}
         <Glyph state={sub.state} size={sub.state === "done" ? 8 : 10} />
+      </button>
+    </div>
+  );
+}
+
+/** An agent asked to review, under what it reviews: working, or done with its findings. */
+function ReviewerRow({ row }: { row: Extract<Row, { type: "reviewer" }> }) {
+  const { run } = useSide();
+  const { reviewer } = row;
+  const icon = TILE_ICONS[reviewer.tile];
+  const press = () => {
+    if (reviewer.state === "done" && reviewer.first !== undefined) run(CALLS.openFinding, { path: reviewer.first });
+    else run(CALLS.activate, { pane: reviewer.pane });
+  };
+  return (
+    <div className="sb-line sb-reviewer">
+      <Guide depth={row.depth} />
+      <span className="sb-reviewer-gap" />
+      <button
+        type="button"
+        className="sb-btn sb-item-main"
+        title={reviewer.state === "work" ? `${reviewer.kindLabel} is reviewing: show its chat` : reviewer.title}
+        onClick={press}
+      >
+        <span className={`sb-avatar sb-tile-${reviewer.tile}`} title={reviewer.kindLabel}>
+          {icon === undefined ? [...reviewer.kindLabel][0]?.toUpperCase() : <Icon name={icon} size={9} weight={2.4} />}
+        </span>
+        <span className="sb-title">
+          <span className="sb-ellipsis">{reviewer.title}</span>
+        </span>
+        {reviewer.state === "work" ? (
+          <span className="sb-reviewing" title="Reviewing" />
+        ) : reviewer.state === "done" ? (
+          <span className="sb-findings" title="Findings">
+            {reviewer.findings}
+          </span>
+        ) : (
+          <span className="sb-findings" data-failed="" title="No findings could be read">
+            ?
+          </span>
+        )}
       </button>
     </div>
   );

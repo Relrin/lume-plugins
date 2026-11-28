@@ -23,6 +23,8 @@ export interface Answer {
 
 /** One run of git: its arguments after the fixed ones, its folder and its machine. */
 export interface Run {
+  /** The program, where it is not git. */
+  readonly program?: string;
   readonly args: readonly string[];
   readonly cwd?: string;
   readonly machine?: string;
@@ -63,6 +65,19 @@ export interface FakeLume {
   report(kind: string, session: string, details: unknown): void;
   /** Runs one of the code's commands. */
   command(name: string, args?: unknown): Promise<unknown>;
+  /** What the agents plugin's `sessions` gives; null while it is not there to ask. */
+  agentSessions: unknown[] | null;
+  /** Answers the agents plugin's other services, where a test gives it. */
+  agentCall: ((name: string, args: unknown) => unknown) | null;
+  /** The notices the code showed. */
+  readonly toasts: string[];
+  /** The views opened, and the commands run, by the code. */
+  readonly opened: string[];
+  readonly executed: { id: string; args: unknown }[];
+  /** Calls one of the services the code offers, as another plugin would. */
+  serve<T = unknown>(name: string, args?: unknown): Promise<T>;
+  /** The events the code sent other plugins, in order. */
+  readonly notified: { event: string; data: unknown }[];
   /** Opens a view, as the window would, and closes it again. */
   openView(): void;
   closeView(): void;
@@ -85,6 +100,8 @@ export function installLume(git: Git, sessions: Session[] = []): FakeLume {
   const runs: Run[] = [];
   const kv = new Map<string, unknown>();
   const timers: number[] = [];
+  const services = new Map<string, (args: unknown) => unknown>();
+  const notified: { event: string; data: unknown }[] = [];
   let ticket = 1;
 
   const fake: FakeLume = {
@@ -97,6 +114,17 @@ export function installLume(git: Git, sessions: Session[] = []): FakeLume {
     allow: true,
     signIn: true,
     timers,
+    notified,
+    agentSessions: null,
+    agentCall: null,
+    toasts: [],
+    opened: [],
+    executed: [],
+    async serve<T>(name: string, args: unknown = null): Promise<T> {
+      const handler = services.get(name);
+      if (!handler) throw new Error(`no service ${name}`);
+      return (await handler(args)) as T;
+    },
     async call<T>(name: string, args: unknown = null): Promise<T> {
       const handler = handlers.get(name);
       if (!handler) throw new Error(`no handler for ${name}`);
@@ -172,8 +200,21 @@ export function installLume(git: Git, sessions: Session[] = []): FakeLume {
       },
     },
     services: {
-      call: async () => {
+      call: async (plugin: string, name: string, args: unknown = null) => {
+        if (plugin === "addons.coding-agents" && name === "sessions" && fake.agentSessions !== null) {
+          return structuredClone(fake.agentSessions);
+        }
+        if (plugin === "addons.coding-agents" && name !== "sessions" && fake.agentCall !== null) {
+          return structuredClone(await fake.agentCall(name, args));
+        }
         throw new LumeError("not_found", "no such plugin");
+      },
+      onEvent: () => ({ dispose: () => undefined }),
+      export: (name: string, handler: (args: unknown) => unknown) => {
+        services.set(name, handler);
+      },
+      notify: async (event: string, data: unknown = null) => {
+        notified.push({ event, data });
       },
     },
     views: {
@@ -194,7 +235,10 @@ export function installLume(git: Git, sessions: Session[] = []): FakeLume {
       register: (name: string, run: (args: unknown) => unknown) => {
         commands.set(name, run);
       },
-      execute: async () => null,
+      execute: async (id: string, args: unknown = null) => {
+        fake.executed.push({ id, args });
+        return null;
+      },
     },
     machines: {
       list: async () => [],
@@ -209,12 +253,13 @@ export function installLume(git: Git, sessions: Session[] = []): FakeLume {
     },
     process: {
       run: async (
-        _program: string,
+        program: string,
         args: string[] = [],
         options: { cwd?: string; machine?: string } = {},
       ) => {
         const run: Run = {
-          args: args.slice(FIXED),
+          ...(program === "git" ? {} : { program }),
+          args: program === "git" ? args.slice(FIXED) : args,
           ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
           ...(options.machine === undefined ? {} : { machine: options.machine }),
         };
@@ -229,7 +274,16 @@ export function installLume(git: Git, sessions: Session[] = []): FakeLume {
         };
       },
     },
-    ui: { confirm: async () => true, openView: async () => ({ pane: "p1" }) },
+    ui: {
+      toast: async (message: string) => {
+        fake.toasts.push(message);
+      },
+      confirm: async () => true,
+      openView: async (view: string) => {
+        fake.opened.push(view);
+        return { pane: "p1" };
+      },
+    },
     clipboard: { write: async () => {} },
   };
   (globalThis as { lume?: unknown }).lume = lume;

@@ -21,7 +21,8 @@ import { placeOfRepository } from "../host/recipients.ts";
 import { History } from "./History.tsx";
 import { Icon } from "./icons.tsx";
 import { BlockedLines, NoRepository } from "./Problem.tsx";
-import { ago, count, keyFor, matches, rowsOf, splitPath, stateOf, toReview } from "./model.ts";
+import { ago, count, keyFor, matches, rowsOf, sourceOf, splitPath, stateOf, toReview } from "./model.ts";
+import { ReviewedCard, SessionBar, SessionQueue, useSessionKeys } from "./sessions.tsx";
 import { PullRequest } from "./PullRequest.tsx";
 import { StatusLetter } from "./StatusLetter.tsx";
 import { useReview, type Writing } from "./store.tsx";
@@ -758,14 +759,26 @@ export function ChangesView() {
   const [pulling, setPulling] = useState(false);
   const repository = snapshot.repository;
 
+  // Filtered to a session's files, only those still to review are listed at first.
+  const filtered = snapshot.filter;
+  useEffect(() => {
+    if (filtered !== null) {
+      setOnlyOpen(true);
+      setTab("changes");
+    }
+  }, [filtered]);
+  useSessionKeys(snapshot);
+  const source = sourceOf(snapshot, filtered);
+
   const visible = useMemo(
     () =>
       snapshot.files.filter(
         (file) =>
           matches(file.path, query) &&
+          (filtered === null || (source?.files.includes(file.path) ?? false)) &&
           (!onlyOpen || (!file.untracked && toReview(stateOf(snapshot, file)))),
       ),
-    [snapshot, query, onlyOpen],
+    [snapshot, query, onlyOpen, filtered, source],
   );
   const staged = visible.filter((file) => file.staged);
   const unstaged = visible.filter((file) => !file.staged);
@@ -902,6 +915,8 @@ export function ChangesView() {
               <span className="rv-sal">{allStaged ? "Unstage All" : "Stage All"}</span>
             </button>
           </div>
+          <SessionBar snapshot={snapshot} />
+          <SessionQueue snapshot={snapshot} />
           {filtering && (
             <div className="rv-chtools">
               <label className="rv-filter">
@@ -920,6 +935,7 @@ export function ChangesView() {
             </div>
           )}
           <div className="rv-tree">
+            <ReviewedCard snapshot={snapshot} />
             {repository.operation !== null && (
               <div className="rv-dim rv-emptyrow">
                 {repository.operation}: resolve the conflicts, then commit.

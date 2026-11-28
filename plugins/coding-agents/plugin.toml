@@ -12,7 +12,7 @@
 schema = 1
 id = "addons.coding-agents"
 name = "Coding agents"
-version = "1.5.0"
+version = "1.6.0"
 description = "Your coding agents as terminals or as chats: Markdown, diffs, diagrams and approvals, with a switch between the two."
 icon = "icons/agents.svg"
 license = "Apache-2.0"
@@ -39,6 +39,7 @@ activation = [
   "onService:run",
   "onService:result",
   "onService:sessions",
+  "onService:reply",
   "onCommand:cli-run",
   "onCommand:cli-list",
   "onSessionEvent:foreground",
@@ -157,6 +158,10 @@ description = "Opens a new chat with a profile or an agent and says some text in
 [[contributes.services]]
 name = "run"
 description = "Runs a profile once without a pane, on one prompt, and gives a ticket for its text."
+
+[[contributes.services]]
+name = "reply"
+description = "What the agent of a chat said in its latest turn, by the chat's key, with how the chat stands."
 
 [[contributes.services]]
 name = "result"

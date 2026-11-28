@@ -21,10 +21,12 @@ import {
 import { labelOf } from "../host/recipients.ts";
 import { FileHunks } from "./Diff.tsx";
 import { Icon } from "./icons.tsx";
-import { count, keyFor, progress, splitPath, stateOf } from "./model.ts";
+import { count, keyFor, progress, sourceOf, splitPath, stateOf } from "./model.ts";
 import { NoRepository } from "./Problem.tsx";
 import { useRecipients } from "./recipients.tsx";
 import { StatusLetter } from "./StatusLetter.tsx";
+import { AskReviewer } from "./reviewers.tsx";
+import { SourceButton, useSessionKeys } from "./sessions.tsx";
 import { useReview } from "./store.tsx";
 
 /** The small tile that says what kind of file it is, for the kinds that have one. */
@@ -346,12 +348,15 @@ export function ReviewView() {
   const { snapshot, run } = useReview();
   const view = useView();
   const { shown, repository } = snapshot;
+  useSessionKeys(snapshot);
+  // Filtered to a session's files, the arrows go through those alone.
+  const source = sourceOf(snapshot, snapshot.filter);
   const files = useMemo(
     () =>
-      [...snapshot.files].sort(
-        (a, b) => Number(b.staged) - Number(a.staged) || a.path.localeCompare(b.path),
-      ),
-    [snapshot.files],
+      snapshot.files
+        .filter((file) => source === undefined || source.files.includes(file.path))
+        .sort((a, b) => Number(b.staged) - Number(a.staged) || a.path.localeCompare(b.path)),
+    [snapshot.files, source],
   );
   const at = shown.kind === "file" ? files.findIndex((file) => keyFor(file) === keyFor(shown)) : -1;
   const file = at === -1 ? null : (files[at] ?? null);
@@ -451,6 +456,7 @@ export function ReviewView() {
         <span className="rv-minus">−{file.removed}</span>
         <StatusLetter file={file} />
         <span className="rv-dim">{file.staged ? "staged" : ""}</span>
+        <SourceButton snapshot={snapshot} path={file.path} />
         <span className="rv-space" />
         <span className="rv-nav">
           <button
@@ -475,6 +481,7 @@ export function ReviewView() {
             <Icon name="chevron-down" weight={2.2} />
           </button>
         </span>
+        <AskReviewer snapshot={snapshot} path={file.path} />
         <DisplayOptions display={snapshot.display} />
       </header>
       {diff !== null && !file.untracked && (

@@ -11,7 +11,10 @@
 		emptyWorkspace: "empty-workspace",
 		newTerminal: "new-terminal",
 		newSession: "new-session",
-		pin: "pin"
+		pin: "pin",
+		openUrl: "open-url",
+		reviewSession: "review-session",
+		openFinding: "open-finding"
 	};
 	/** The events the plugin's code sends its view. */
 	var EVENTS = {
@@ -28,6 +31,20 @@
 		"subs",
 		"quiet"
 	];
+	/** The add-on git is asked of, and its services and event. */
+	var GIT = {
+		plugin: "addons.git-review",
+		status: "status",
+		pull: "pull",
+		reviewState: "review.state",
+		reviewOpen: "review.open",
+		reviewers: "reviewers",
+		/** The event that says how the review stands changed. */
+		review: "review"
+	};
+	/** How often git is asked while the sidebar is open, and while it is not. */
+	var GIT_OPEN_MS = 2e3;
+	var GIT_HIDDEN_MS = 1e4;
 	/** The add-on the agents are asked of, and its service and event. */
 	var AGENTS = {
 		plugin: "addons.coding-agents",
@@ -48,6 +65,159 @@
 		"done",
 		"idle"
 	];
+	/** A reviewer as a row says it. */
+	function reviewerItem(reviewer) {
+		const { tile, kindLabel } = tileOf({
+			agent: reviewer.agent,
+			label: reviewer.label
+		});
+		return {
+			key: reviewer.id,
+			title: reviewer.title,
+			tile,
+			kindLabel,
+			state: reviewer.state,
+			findings: reviewer.findings,
+			...reviewer.first === void 0 ? {} : { first: reviewer.first },
+			pane: reviewer.pane
+		};
+	}
+	/** A path as it is compared: forward slashes, no slash at its end, and a drive's case let go. */
+	function samePath(path) {
+		const slashed = path.replace(/\\/g, "/");
+		const tidy = slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed;
+		return /^[a-z]:/i.test(tidy) ? tidy.toLowerCase() : tidy;
+	}
+	/** Whether a folder is a folder, or one inside it. */
+	function inside(folder, parent) {
+		const a = samePath(folder);
+		const b = samePath(parent);
+		return a === b || a.startsWith(b.endsWith("/") ? b : `${b}/`);
+	}
+	/** What tells a folder of one machine from the same path on another. */
+	function placeKey(place) {
+		return `${place.machine ?? ""}\n${samePath(place.root)}`;
+	}
+	/** A pull request's key: the repository's and the branch's. */
+	function pullKey(place, branch) {
+		return `${placeKey(place)}\n${branch}`;
+	}
+	/** The folder of a server's shown session: where the first of its terminals that says one is. */
+	function serverPlace(sessions) {
+		for (const session of sessions) {
+			if (session.exited || session.workspace !== void 0) continue;
+			const machine = session.place?.machine;
+			const folder = session.place?.folder;
+			if (machine !== void 0 && machine !== "" && folder !== void 0 && folder !== "") return {
+				machine,
+				root: folder
+			};
+		}
+	}
+	/** The folders git is to be asked about: each open workspace's, and a server's shown session's, once. */
+	function placesOf(told) {
+		const found = /* @__PURE__ */ new Map();
+		for (const workspace of told.workspaces) if (typeof workspace.root === "string" && workspace.root !== "" && (workspace.open || workspace.holds)) {
+			const place = { root: workspace.root };
+			found.set(placeKey(place), place);
+		}
+		const there = told.hosts.some((host) => host.kind === "rex" && host.sessions?.some((one) => one.shown)) ? serverPlace(told.sessions) : void 0;
+		if (there !== void 0) found.set(placeKey(there), there);
+		return [...found.values()];
+	}
+	/** The branches whose pull requests are to be asked for: each repository's own and its worktrees'. */
+	function pullsOf(repos) {
+		const found = /* @__PURE__ */ new Map();
+		for (const repo of repos) {
+			if (repo.blocked !== void 0) continue;
+			const at = repoPlace(repo.place, repo.root);
+			for (const branch of [repo.branch, ...repo.worktrees.map((tree) => tree.branch)]) {
+				if (branch === null || branch === "") continue;
+				found.set(pullKey(at, branch), {
+					...at,
+					branch
+				});
+			}
+		}
+		return [...found.values()];
+	}
+	/** A repository's top folder, on the machine of the place it was found from. */
+	function repoPlace(place, root) {
+		return place.machine === void 0 ? { root } : {
+			machine: place.machine,
+			root
+		};
+	}
+	/** What git says of the repository a place is in, and its worktrees, with their pull requests. */
+	function gitOf(place, git) {
+		if (place === void 0 || git === null) return { trees: [] };
+		const repo = git.repos.find((one) => placeKey(one.place) === placeKey(place));
+		if (repo === void 0) return { trees: [] };
+		if (repo.blocked !== void 0) return {
+			git: {
+				branch: null,
+				dirty: 0,
+				up: 0,
+				down: 0,
+				blocked: { label: repo.blocked.label }
+			},
+			trees: []
+		};
+		const at = repoPlace(place, repo.root);
+		const pulls = new Map(git.pulls.map((one) => [pullKey(one.place, one.branch), {
+			number: one.number,
+			url: one.url
+		}]));
+		const pullOf = (branch) => branch === null ? void 0 : pulls.get(pullKey(at, branch));
+		const pr = pullOf(repo.branch);
+		return {
+			git: {
+				branch: repo.branch,
+				dirty: repo.dirty,
+				up: repo.ahead,
+				down: repo.behind,
+				...pr === void 0 ? {} : { pr }
+			},
+			trees: repo.worktrees.filter((tree) => !tree.main).map((tree) => {
+				const treePr = pullOf(tree.branch);
+				return {
+					key: tree.path,
+					path: tree.path,
+					branch: tree.branch,
+					...treePr === void 0 ? {} : { pr: treePr },
+					items: []
+				};
+			})
+		};
+	}
+	/** Puts each item whose folder is in a worktree under it, the deepest worktree first. */
+	function intoTrees(items, trees) {
+		if (trees.length === 0) return {
+			items,
+			trees
+		};
+		const deepest = [...trees].sort((a, b) => samePath(b.path).length - samePath(a.path).length);
+		const under = new Map(trees.map((tree) => [tree.key, []]));
+		const left = [];
+		for (const item of items) {
+			const cwd = item.cwd;
+			const tree = cwd === void 0 ? void 0 : deepest.find((one) => inside(cwd, one.path));
+			if (tree === void 0) left.push(item);
+			else under.get(tree.key)?.push(item);
+		}
+		return {
+			items: left,
+			trees: trees.map((tree) => ({
+				...tree,
+				items: under.get(tree.key) ?? []
+			}))
+		};
+	}
+	/** The folder a session or an agent is in, as an item keeps it. */
+	function folderOf(of) {
+		const folder = of.place?.folder ?? of.cwd;
+		return folder === void 0 || folder === "" ? {} : { cwd: folder };
+	}
 	/** How an agent is marked, and what the mark is called. */
 	function tileOf(agent) {
 		if (agent.provider === "ollama" || agent.agent === "qwen") return {
@@ -82,6 +252,7 @@
 			state: agent.state,
 			since: agent.since,
 			pane: agent.pane,
+			...folderOf(agent),
 			...tileOf(agent),
 			...agent.place?.label === void 0 ? {} : { sub: agent.place.label },
 			subs: (agent.subs ?? []).map((sub) => ({
@@ -145,6 +316,7 @@
 			title,
 			state: "idle",
 			...session.pane === void 0 ? {} : { pane: session.pane },
+			...folderOf(session),
 			...session.place?.label === void 0 ? {} : { sub: session.place.label },
 			subs: []
 		};
@@ -168,14 +340,41 @@
 		}
 		/** Agents in a server's layout, which is no workspace's: they go under its session on show. */
 		const onServer = [];
+		const reviewers = told.reviewers ?? [];
+		const reviewing = new Set(reviewers.map((one) => one.pane));
 		for (const agent of agents) {
+			if (reviewing.has(agent.pane)) continue;
 			const workspace = paneWorkspace.get(agent.pane);
 			if (workspace !== void 0) put(workspace, agentItem(agent));
 			else onServer.push(agentItem(agent));
 		}
+		/** Reviewers of no one session's changes, by the workspace their chat is in. */
+		const spaceReviewers = /* @__PURE__ */ new Map();
+		for (const reviewer of reviewers) {
+			const owner = reviewer.source?.split("#")[0];
+			let placed = false;
+			for (const items of [...byWorkspace.values(), onServer]) {
+				const at = owner === void 0 ? -1 : items.findIndex((item) => item.key === owner);
+				const item = items[at];
+				if (item === void 0) continue;
+				items[at] = {
+					...item,
+					reviewers: [...item.reviewers ?? [], reviewerItem(reviewer)]
+				};
+				placed = true;
+				break;
+			}
+			if (placed) continue;
+			const workspace = paneWorkspace.get(reviewer.pane);
+			if (workspace === void 0) continue;
+			spaceReviewers.set(workspace, [...spaceReviewers.get(workspace) ?? [], reviewerItem(reviewer)]);
+		}
 		const inUse = told.focus?.workspace ?? told.workspaces.find((one) => one.current)?.name;
 		const local = told.workspaces.map((workspace) => {
 			const open = workspace.open || workspace.holds;
+			const place = typeof workspace.root === "string" && workspace.root !== "" ? { root: workspace.root } : void 0;
+			const found = gitOf(open ? place : void 0, told.git);
+			const placed = intoTrees(open ? inOrder(byWorkspace.get(workspace.name) ?? []) : [], found.trees);
 			return {
 				key: `local:${workspace.name}`,
 				name: workspace.name,
@@ -183,7 +382,11 @@
 				tint: tintOf(workspace.name),
 				open,
 				current: open && workspace.name === inUse,
-				items: open ? inOrder(byWorkspace.get(workspace.name) ?? []) : []
+				...place === void 0 ? {} : { place },
+				...found.git === void 0 ? {} : { git: found.git },
+				items: placed.items,
+				trees: placed.trees,
+				...open && spaceReviewers.has(workspace.name) ? { reviewers: spaceReviewers.get(workspace.name) ?? [] } : {}
 			};
 		});
 		return told.hosts.map((host) => {
@@ -195,19 +398,27 @@
 				adds: true,
 				spaces: local
 			};
-			const spaces = (host.sessions ?? []).map((session) => ({
-				key: `${host.id}:${session.id}`,
-				name: session.name,
-				letter: letterOf(session.name),
-				tint: tintOf(session.name),
-				open: session.shown,
-				current: session.shown,
-				rex: {
-					host: host.id,
-					session: session.id
-				},
-				items: session.shown ? inOrder(onServer.splice(0)) : []
-			}));
+			const spaces = (host.sessions ?? []).map((session) => {
+				const place = session.shown && host.kind === "rex" ? serverPlace(told.sessions) : void 0;
+				const found = gitOf(place, told.git);
+				const placed = intoTrees(session.shown ? inOrder(onServer.splice(0)) : [], found.trees);
+				return {
+					key: `${host.id}:${session.id}`,
+					name: session.name,
+					letter: letterOf(session.name),
+					tint: tintOf(session.name),
+					open: session.shown,
+					current: session.shown,
+					rex: {
+						host: host.id,
+						session: session.id
+					},
+					...place === void 0 ? {} : { place },
+					...found.git === void 0 ? {} : { git: found.git },
+					items: placed.items,
+					trees: placed.trees
+				};
+			});
 			return {
 				id: host.id,
 				kind: host.kind,
@@ -268,7 +479,8 @@
 		sessions: [],
 		focus: null,
 		panes: [],
-		agents: null
+		agents: null,
+		git: null
 	};
 	var settings = settingsOf(null);
 	var pinned = [];
@@ -283,7 +495,9 @@
 			focus: told.focus,
 			pinned,
 			settings,
-			agents: told.agents === null ? "missing" : "on"
+			review,
+			agents: told.agents === null ? "missing" : "on",
+			git: told.git === null ? "missing" : "on"
 		};
 	}
 	/** Tells the open sidebar what it shows, once for changes that come together. */
@@ -349,15 +563,164 @@
 			sessions,
 			focus: focus ?? null,
 			panes,
-			agents
+			agents,
+			git: told.git
 		};
 		publish();
+		readGit().catch(note("git"));
 	}
+	/** How the review by session stands, as Git review last said; null where it can't say. */
+	var review = null;
+	var hearingReview = false;
+	/** Reads how the review by session stands: the sessions' changed files, summed by key. */
+	async function reviewNow() {
+		try {
+			const told = await lume.services.call(GIT.plugin, GIT.reviewState);
+			if (!hearingReview) {
+				hearingReview = true;
+				try {
+					lume.services.onEvent(GIT.plugin, GIT.review, () => {
+						readGit().catch(note("git"));
+					});
+				} catch (error) {
+					hearingReview = false;
+					note("the review's changes")(error);
+				}
+			}
+			const sessions = {};
+			for (const one of Array.isArray(told?.sessions) ? told.sessions : []) {
+				const entry = one;
+				if (typeof entry.key !== "string" || typeof entry.files !== "number" || typeof entry.open !== "number") continue;
+				const before = sessions[entry.key] ?? {
+					files: 0,
+					open: 0
+				};
+				sessions[entry.key] = {
+					files: before.files + entry.files,
+					open: before.open + entry.open
+				};
+			}
+			return {
+				open: told?.open === true,
+				filter: typeof told?.filter === "string" ? told.filter : null,
+				sessions
+			};
+		} catch {
+			return null;
+		}
+	}
+	/** The agents Git review asked to review; none where it can't say. */
+	async function reviewersNow() {
+		try {
+			const listed = await lume.services.call(GIT.plugin, GIT.reviewers);
+			return (Array.isArray(listed) ? listed : []).filter((one) => typeof one === "object" && one !== null && typeof one.pane === "string");
+		} catch {
+			return [];
+		}
+	}
+	var gitReading = null;
+	var gitAgain = false;
+	var pullsAsked = "";
+	var pullsAt = 0;
+	var hearingGit = false;
+	/** Listens for Git review saying a repository changed, once it was there to be asked. */
+	function hearGit() {
+		if (hearingGit) return;
+		hearingGit = true;
+		try {
+			lume.services.onEvent(GIT.plugin, GIT.status, () => {
+				readGit().catch(note("git"));
+			});
+		} catch (error) {
+			hearingGit = false;
+			note("git's changes")(error);
+		}
+	}
+	function present(value) {
+		return value !== null && value !== void 0 && typeof value === "object";
+	}
+	/** The pull requests of the branches there are: asked again when a branch changes, or after a while. */
+	async function pullsNow(repos) {
+		const asks = pullsOf(repos);
+		const asked = JSON.stringify(asks);
+		if (asked === pullsAsked && Date.now() - pullsAt < 6e4) return told.git?.pulls ?? [];
+		pullsAsked = asked;
+		pullsAt = Date.now();
+		if (asks.length === 0) return [];
+		try {
+			const listed = await lume.services.call(GIT.plugin, GIT.pull, { places: asks });
+			return (Array.isArray(listed) ? listed : []).filter(present);
+		} catch {
+			return [];
+		}
+	}
+	/** Asks Git review about the workspaces' repositories; one reading at a time. */
+	function readGit() {
+		if (gitReading) {
+			gitAgain = true;
+			return gitReading;
+		}
+		gitReading = readGitNow().finally(() => {
+			gitReading = null;
+			if (gitAgain) {
+				gitAgain = false;
+				readGit().catch(note("git"));
+			}
+		});
+		return gitReading;
+	}
+	async function readGitNow() {
+		let repos;
+		try {
+			const listed = await lume.services.call(GIT.plugin, GIT.status, { places: placesOf(told) });
+			hearGit();
+			repos = (Array.isArray(listed) ? listed : []).filter(present);
+		} catch {
+			pullsAsked = "";
+			if (told.git !== null || review !== null) {
+				told = {
+					...told,
+					git: null
+				};
+				review = null;
+				publish();
+			}
+			return;
+		}
+		const [pulls, reviewed, asked] = await Promise.all([
+			pullsNow(repos),
+			reviewNow(),
+			reviewersNow()
+		]);
+		const next = {
+			repos,
+			pulls
+		};
+		if (JSON.stringify(next) === JSON.stringify(told.git) && JSON.stringify(reviewed) === JSON.stringify(review) && JSON.stringify(asked) === JSON.stringify(told.reviewers ?? [])) return;
+		told = {
+			...told,
+			git: next,
+			reviewers: asked
+		};
+		review = reviewed;
+		publish();
+	}
+	var gitTimer = null;
+	/** Asks git again every little while: more often while the sidebar is on show. */
+	function pollGit() {
+		if (gitTimer !== null) lume.timers.clearTimeout(gitTimer);
+		gitTimer = lume.timers.setTimeout(() => {
+			gitTimer = null;
+			readGit().catch(note("git")).finally(pollGit);
+		}, open.size > 0 ? GIT_OPEN_MS : GIT_HIDDEN_MS);
+	}
+	pollGit();
 	lume.workspace.onListChange((workspaces) => {
 		told = {
 			...told,
 			workspaces
 		};
+		readGit().catch(note("git"));
 		readSessions().catch(note("the sessions"));
 		publish();
 	});
@@ -410,6 +773,7 @@
 	}).catch(note("the pinned rows"));
 	lume.views.onOpen((view) => {
 		open.add(view.instance);
+		pollGit();
 		readAll().catch(note("what the sidebar shows"));
 	});
 	lume.views.onClose((view) => {
@@ -481,6 +845,24 @@
 			job: "sessions",
 			...typeof workspace?.root === "string" && workspace.root !== "" ? { cwd: workspace.root } : {}
 		});
+	});
+	lume.views.handle(CALLS.openUrl, async (args) => {
+		const url = text(args, "url");
+		if (!/^https:\/\//i.test(url)) throw new lume.LumeError("invalid", "only https addresses are opened");
+		await lume.commands.execute("lume.app.open", { uri: url });
+	});
+	lume.views.handle(CALLS.reviewSession, async (args) => {
+		const key = args?.["key"];
+		if (key !== null && typeof key !== "string") throw new lume.LumeError("invalid", "the call needs `key`, or null");
+		await lume.services.call(GIT.plugin, GIT.reviewOpen, { session: key });
+		await readGit();
+	});
+	lume.views.handle(CALLS.openFinding, async (args) => {
+		await lume.services.call(GIT.plugin, GIT.reviewOpen, {
+			session: null,
+			path: text(args, "path")
+		});
+		await readGit();
 	});
 	lume.views.handle(CALLS.pin, async (args) => {
 		const key = text(args, "key");

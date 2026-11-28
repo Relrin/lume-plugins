@@ -11,6 +11,9 @@ export const CALLS = {
   newTerminal: "new-terminal",
   newSession: "new-session",
   pin: "pin",
+  openUrl: "open-url",
+  reviewSession: "review-session",
+  openFinding: "open-finding",
 } as const;
 
 /** The events the plugin's code sends its view. */
@@ -48,6 +51,39 @@ export const PRESETS: Readonly<Record<Detail, Flags>> = {
   balanced: { branch: false, git: true, pr: true, time: true, subs: true, quiet: true },
   minimal: { branch: false, git: false, pr: false, time: false, subs: false, quiet: true },
 };
+
+/** The add-on git is asked of, and its services and event. */
+export const GIT = {
+  plugin: "addons.git-review",
+  status: "status",
+  pull: "pull",
+  reviewState: "review.state",
+  reviewOpen: "review.open",
+  reviewers: "reviewers",
+  /** The event that says how the review stands changed. */
+  review: "review",
+} as const;
+
+/** How the review of each agent session stands, as the Git review add-on says. */
+export interface Review {
+  /** Whether the review is open: a press on a session with changes filters it. */
+  readonly open: boolean;
+  /** The session the review is filtered to, by its key. */
+  readonly filter: string | null;
+  /** Each session's and subagent's changed files and how many are still to review, by key. */
+  readonly sessions: Readonly<Record<string, { readonly files: number; readonly open: number }>>;
+}
+
+/** A subagent's key among every session's, as the Git review add-on names it. */
+export function subKey(session: string, sub: string): string {
+  return `${session}#${sub}`;
+}
+
+/** How often git is asked while the sidebar is open, and while it is not. */
+export const GIT_OPEN_MS = 2000;
+export const GIT_HIDDEN_MS = 10_000;
+/** How often pull requests are asked for, where no branch changed. */
+export const PULL_MS = 60_000;
 
 /** The add-on the agents are asked of, and its service and event. */
 export const AGENTS = { plugin: "addons.coding-agents", sessions: "sessions", start: "start" } as const;
@@ -104,6 +140,8 @@ export interface Item {
   readonly sub?: string;
   /** The pane that shows it, if one does. */
   readonly pane?: string;
+  /** The folder it is in, where that is known: which worktree it is listed under. */
+  readonly cwd?: string;
   readonly state: ItemState;
   /** When it came to its state, in milliseconds since 1970, where that is known. */
   readonly since?: number;
@@ -111,6 +149,59 @@ export interface Item {
   readonly tile?: Tile;
   readonly kindLabel?: string;
   readonly subs: readonly Sub[];
+  /** The agents asked to review this one's changes. */
+  readonly reviewers?: readonly ReviewerItem[];
+}
+
+/** An agent asked to review some files, in a chat of its own, as a row says it. */
+export interface ReviewerItem {
+  /** The review's own id. */
+  readonly key: string;
+  /** "Review: …". */
+  readonly title: string;
+  readonly tile: Tile;
+  readonly kindLabel: string;
+  readonly state: "work" | "done" | "failed";
+  readonly findings: number;
+  /** The file of its first finding, which a press shows. */
+  readonly first?: string;
+  /** The pane of its chat. */
+  readonly pane: string;
+}
+
+/** A folder of a machine: this one where `machine` is left out. */
+export interface Place {
+  readonly machine?: string;
+  readonly root: string;
+}
+
+/** A branch's open pull request. */
+export interface Pull {
+  readonly number: number;
+  readonly url: string;
+}
+
+/** What git says of a workspace's repository. */
+export interface GitState {
+  readonly branch: string | null;
+  /** How many files have changes. */
+  readonly dirty: number;
+  /** Commits to push, and to pull. */
+  readonly up: number;
+  readonly down: number;
+  readonly pr?: Pull;
+  /** Where git can't run on the workspace's machine: what to call the machine. */
+  readonly blocked?: { readonly label: string };
+}
+
+/** A worktree of a workspace's repository, other than its own folder, with what runs in it. */
+export interface Tree {
+  /** Its folder, which is unique. */
+  readonly key: string;
+  readonly path: string;
+  readonly branch: string | null;
+  readonly pr?: Pull;
+  readonly items: readonly Item[];
 }
 
 /** A workspace of a machine: a local one, or a Rex server's session. */
@@ -127,7 +218,15 @@ export interface Space {
   readonly current: boolean;
   /** For a Rex server's session: which server, and which session. */
   readonly rex?: { readonly host: string; readonly session: string };
+  /** The folder git is asked about, where one is known. */
+  readonly place?: Place;
+  /** What git says of it, once the Git review add-on said. */
+  readonly git?: GitState;
   readonly items: readonly Item[];
+  /** Its repository's other worktrees, each with the items whose folder is in it. */
+  readonly trees?: readonly Tree[];
+  /** Reviewers of the workspace's changes that review no one session's. */
+  readonly reviewers?: readonly ReviewerItem[];
 }
 
 /** A machine, with its workspaces. */
@@ -160,4 +259,8 @@ export interface Snapshot {
   readonly settings: Settings;
   /** Whether agents are listed: `missing` while the Coding agents add-on is not there to ask. */
   readonly agents: "on" | "missing";
+  /** Whether git is shown: `missing` while the Git review add-on is not there to ask. */
+  readonly git: "on" | "missing";
+  /** How the review by session stands, where the Git review add-on says. */
+  readonly review?: Review | null;
 }

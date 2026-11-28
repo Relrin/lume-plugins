@@ -4,7 +4,7 @@
  * here touches the page, so all of it is tested with plain objects.
  */
 
-import { type FileEntry, type Mark, markKey, type Snapshot } from "../shared.ts";
+import { type FileEntry, type Mark, markKey, type Snapshot, type Source } from "../shared.ts";
 
 /** How far the review of a file has got. */
 export type FileState = "open" | "partial" | "accepted" | "rejected" | "mixed";
@@ -140,4 +140,36 @@ export function refOf(ref: string): {
 /** `1 file`, `3 files`. */
 export function count(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
+}
+
+/** A source of the snapshot, by its key. */
+export function sourceOf(snapshot: Snapshot, key: string | null): Source | undefined {
+  return key === null ? undefined : snapshot.sources.find((one) => one.key === key);
+}
+
+/** How many of a source's files still have something to look at; untracked ones never do. */
+export function openIn(snapshot: Snapshot, source: Source): number {
+  const open = new Set<string>();
+  for (const file of snapshot.files) {
+    if (file.untracked || !source.files.includes(file.path)) continue;
+    if (toReview(stateOf(snapshot, file))) open.add(file.path);
+  }
+  return open.size;
+}
+
+/** The sources with files still to review, in the order they are listed. */
+export function waiting(snapshot: Snapshot): Source[] {
+  return snapshot.sources.filter((one) => openIn(snapshot, one) > 0);
+}
+
+/**
+ * The source `by` steps from the one the files are filtered to, among those with files
+ * still to review: round, and never the same one again. Null when there is none other.
+ */
+export function stepSource(snapshot: Snapshot, by: 1 | -1): Source | null {
+  const list = snapshot.sources.filter((one) => one.key === snapshot.filter || openIn(snapshot, one) > 0);
+  const at = list.findIndex((one) => one.key === snapshot.filter);
+  if (at === -1) return (by === 1 ? list[0] : list[list.length - 1]) ?? null;
+  if (list.length < 2) return null;
+  return list[(at + by + list.length) % list.length] ?? null;
 }

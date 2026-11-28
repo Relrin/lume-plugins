@@ -152,3 +152,31 @@ export function splitAnswer(answer: string): { title: string; body: string } {
     .replace(/^(description|body)\s*:\s*\n+/i, "");
   return { title: bare(lines[first] as string), body };
 }
+
+/**
+ * Asks an agent, in a chat of its own, to review some of the working tree's files and to
+ * end with what it found as a list the review can put on the lines.
+ */
+export function reviewerPrompt(
+  files: readonly string[],
+  changes: Changes,
+  focus: string,
+  notes: string,
+): string {
+  return [
+    `Review the uncommitted changes to ${files.length === 1 ? "this file" : `these ${files.length} files`} in this repository:`,
+    ...files.map((path) => `- ${path}`),
+    "",
+    "- Look for bugs, mistakes in the logic, cases that are not handled, and anything that would break what calls the changed code. Matters of taste come last, if at all.",
+    "- You may read other files here, and run `git diff` on these files, to understand the change.",
+    `- ${HANDS_OFF}`,
+    ...(focus.trim() === "" ? [] : ["", `Pay most attention to: ${focus.trim()}`]),
+    ...(notes.trim() === "" ? [] : ["", "The reviewer's own notes so far:", notes.trim()]),
+    "",
+    ...changesText(changes),
+    "",
+    "Say what you found in plain words. Then end with your findings as one fenced code block marked json: a list of objects",
+    '`{"path": "<one of the files above>", "line": <its line number in the new version>, "endLine": <optional last line>, "kind": "change" | "question" | "nit", "text": "<what is wrong, and what to do>"}`,',
+    "the most serious first. Give an empty list, `[]`, if you found nothing.",
+  ].join("\n");
+}

@@ -11,12 +11,30 @@ import {
   freeName,
   type HostIn,
   type PaneIn,
+  placesOf,
+  type ReviewerIn,
+  type PullIn,
+  pullsOf,
+  type RepoIn,
   type SessionIn,
   settingsOf,
   type Told,
   type WorkspaceIn,
 } from "./model.ts";
-import { AGENTS, CALLS, EVENTS, type Focus, type Settings, type Snapshot, VIEWS } from "./shared.ts";
+import {
+  AGENTS,
+  CALLS,
+  EVENTS,
+  type Focus,
+  GIT,
+  GIT_HIDDEN_MS,
+  GIT_OPEN_MS,
+  PULL_MS,
+  type Review,
+  type Settings,
+  type Snapshot,
+  VIEWS,
+} from "./shared.ts";
 
 /** Any value that can be written as JSON, as the application passes them. */
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -33,7 +51,7 @@ const RELIST = new Set(["exit", "title", "place", "foreground", "program_status"
 /** The panel's full id, as `lume.panel.*` names it. */
 const PANEL = `${lume.self.id}.${VIEWS.sidebar}`;
 
-let told: Told = { hosts: [], workspaces: [], sessions: [], focus: null, panes: [], agents: null };
+let told: Told = { hosts: [], workspaces: [], sessions: [], focus: null, panes: [], agents: null, git: null };
 let settings: Settings = settingsOf(null);
 let pinned: string[] = [];
 let revision = 0;
@@ -42,7 +60,16 @@ const open = new Set<string>();
 let gathering: number | null = null;
 
 function snapshot(): Snapshot {
-  return { revision, hosts: build(told), focus: told.focus, pinned, settings, agents: told.agents === null ? "missing" : "on" };
+  return {
+    revision,
+    hosts: build(told),
+    focus: told.focus,
+    pinned,
+    settings,
+    review,
+    agents: told.agents === null ? "missing" : "on",
+    git: told.git === null ? "missing" : "on",
+  };
 }
 
 /** Tells the open sidebar what it shows, once for changes that come together. */
@@ -107,12 +134,171 @@ async function readAll(): Promise<void> {
     focus: (focus ?? null) as Focus | null,
     panes: panes as unknown as PaneIn[],
     agents,
+    git: told.git,
   };
+  publish();
+  readGit().catch(note("git"));
+}
+
+// Git.
+
+/** How the review by session stands, as Git review last said; null where it can't say. */
+let review: Review | null = null;
+let hearingReview = false;
+
+/** Reads how the review by session stands: the sessions' changed files, summed by key. */
+async function reviewNow(): Promise<Review | null> {
+  try {
+    const told = (await lume.services.call(GIT.plugin, GIT.reviewState)) as unknown as {
+      open?: unknown;
+      filter?: unknown;
+      sessions?: unknown;
+    } | null;
+    if (!hearingReview) {
+      hearingReview = true;
+      try {
+        lume.services.onEvent(GIT.plugin, GIT.review, () => {
+          readGit().catch(note("git"));
+        });
+      } catch (error) {
+        hearingReview = false;
+        note("the review's changes")(error);
+      }
+    }
+    const sessions: Record<string, { files: number; open: number }> = {};
+    for (const one of Array.isArray(told?.sessions) ? told.sessions : []) {
+      const entry = one as { key?: unknown; files?: unknown; open?: unknown };
+      if (typeof entry.key !== "string" || typeof entry.files !== "number" || typeof entry.open !== "number") continue;
+      const before = sessions[entry.key] ?? { files: 0, open: 0 };
+      sessions[entry.key] = { files: before.files + entry.files, open: before.open + entry.open };
+    }
+    return { open: told?.open === true, filter: typeof told?.filter === "string" ? told.filter : null, sessions };
+  } catch {
+    // A Git review without the review by session says nothing of it.
+    return null;
+  }
+}
+
+/** The agents Git review asked to review; none where it can't say. */
+async function reviewersNow(): Promise<ReviewerIn[]> {
+  try {
+    const listed = await lume.services.call(GIT.plugin, GIT.reviewers);
+    return (Array.isArray(listed) ? listed : []).filter(
+      (one): one is ReviewerIn & Json =>
+        typeof one === "object" && one !== null && typeof (one as { pane?: unknown }).pane === "string",
+    ) as unknown as ReviewerIn[];
+  } catch {
+    return [];
+  }
+}
+
+let gitReading: Promise<void> | null = null;
+let gitAgain = false;
+let pullsAsked = "";
+let pullsAt = 0;
+let hearingGit = false;
+
+/** Listens for Git review saying a repository changed, once it was there to be asked. */
+function hearGit(): void {
+  if (hearingGit) return;
+  hearingGit = true;
+  try {
+    lume.services.onEvent(GIT.plugin, GIT.status, () => {
+      readGit().catch(note("git"));
+    });
+  } catch (error) {
+    hearingGit = false;
+    note("git's changes")(error);
+  }
+}
+
+function present<T>(value: T | null | undefined): value is T {
+  return value !== null && value !== undefined && typeof value === "object";
+}
+
+/** The pull requests of the branches there are: asked again when a branch changes, or after a while. */
+async function pullsNow(repos: readonly RepoIn[]): Promise<readonly PullIn[]> {
+  const asks = pullsOf(repos);
+  const asked = JSON.stringify(asks);
+  if (asked === pullsAsked && Date.now() - pullsAt < PULL_MS) return told.git?.pulls ?? [];
+  pullsAsked = asked;
+  pullsAt = Date.now();
+  if (asks.length === 0) return [];
+  try {
+    const listed = await lume.services.call(GIT.plugin, GIT.pull, { places: asks as unknown as Json });
+    return (Array.isArray(listed) ? listed : []).filter(present) as unknown as PullIn[];
+  } catch {
+    return [];
+  }
+}
+
+/** Asks Git review about the workspaces' repositories; one reading at a time. */
+function readGit(): Promise<void> {
+  if (gitReading) {
+    gitAgain = true;
+    return gitReading;
+  }
+  gitReading = readGitNow().finally(() => {
+    gitReading = null;
+    if (gitAgain) {
+      gitAgain = false;
+      readGit().catch(note("git"));
+    }
+  });
+  return gitReading;
+}
+
+async function readGitNow(): Promise<void> {
+  let repos: RepoIn[];
+  try {
+    const listed = await lume.services.call(GIT.plugin, GIT.status, { places: placesOf(told) as unknown as Json });
+    hearGit();
+    repos = (Array.isArray(listed) ? listed : []).filter(present) as unknown as RepoIn[];
+  } catch {
+    // Not installed, turned off or not allowed: git is not shown, and asked for again later.
+    pullsAsked = "";
+    if (told.git !== null || review !== null) {
+      told = { ...told, git: null };
+      review = null;
+      publish();
+    }
+    return;
+  }
+  const [pulls, reviewed, asked] = await Promise.all([pullsNow(repos), reviewNow(), reviewersNow()]);
+  const next = { repos, pulls };
+  if (
+    JSON.stringify(next) === JSON.stringify(told.git) &&
+    JSON.stringify(reviewed) === JSON.stringify(review) &&
+    JSON.stringify(asked) === JSON.stringify(told.reviewers ?? [])
+  ) {
+    return;
+  }
+  told = { ...told, git: next, reviewers: asked };
+  review = reviewed;
   publish();
 }
 
+let gitTimer: number | null = null;
+
+/** Asks git again every little while: more often while the sidebar is on show. */
+function pollGit(): void {
+  if (gitTimer !== null) lume.timers.clearTimeout(gitTimer);
+  gitTimer = lume.timers.setTimeout(
+    () => {
+      gitTimer = null;
+      readGit()
+        .catch(note("git"))
+        .finally(pollGit);
+    },
+    open.size > 0 ? GIT_OPEN_MS : GIT_HIDDEN_MS,
+  );
+}
+
+pollGit();
+
 lume.workspace.onListChange((workspaces) => {
   told = { ...told, workspaces: workspaces as unknown as WorkspaceIn[] };
+  readGit().catch(note("git"));
   // Opening or closing a workspace brings or takes its sessions.
   readSessions().catch(note("the sessions"));
   publish();
@@ -176,6 +362,7 @@ lume.kv
 
 lume.views.onOpen((view) => {
   open.add(view.instance);
+  pollGit();
   readAll().catch(note("what the sidebar shows"));
 });
 
@@ -269,6 +456,24 @@ lume.views.handle(CALLS.newSession, async (args) => {
     job: "sessions",
     ...(typeof workspace?.root === "string" && workspace.root !== "" ? { cwd: workspace.root } : {}),
   });
+});
+
+lume.views.handle(CALLS.openUrl, async (args) => {
+  const url = text(args, "url");
+  if (!/^https:\/\//i.test(url)) throw new lume.LumeError("invalid", "only https addresses are opened");
+  await lume.commands.execute("lume.app.open", { uri: url });
+});
+
+lume.views.handle(CALLS.reviewSession, async (args) => {
+  const key = (args as Record<string, Json> | null)?.["key"];
+  if (key !== null && typeof key !== "string") throw new lume.LumeError("invalid", "the call needs `key`, or null");
+  await lume.services.call(GIT.plugin, GIT.reviewOpen, { session: key });
+  await readGit();
+});
+
+lume.views.handle(CALLS.openFinding, async (args) => {
+  await lume.services.call(GIT.plugin, GIT.reviewOpen, { session: null, path: text(args, "path") });
+  await readGit();
 });
 
 lume.views.handle(CALLS.pin, async (args) => {

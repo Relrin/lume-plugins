@@ -1,6 +1,6 @@
 {
   "name": "@lume-addons/sidebar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Workspaces and what runs in them, by machine, beside the panes",
   "license": "Apache-2.0",

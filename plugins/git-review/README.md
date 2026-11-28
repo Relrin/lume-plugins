@@ -62,6 +62,43 @@ A rejected change in a new file that git does not know yet deletes the file; the
 | Write message           | Has an agent write the commit message from what is staged. See below.                             |
 | Create pull request…    | In the Push menu: pushes the branch and has an agent write a title and a description for it.      |
 
+## By agent session
+
+With the Coding agents add-on, the review knows which agent session changed which file:
+a file is a session's when one of its tools changed it, and a subagent's (Claude Code's
+tasks, for one) when the tool ran under that subagent. A file several sessions changed is
+each of theirs.
+
+- **The line under the tools** says how many sessions have changes still to review, and
+  which is next. Pressing it, or `]`, lists that session's files alone.
+- **The session bar** names the session the list is filtered to. **×** shows every file
+  again, and the arrows, or `[` and `]`, go to the previous and next session with files to
+  review.
+- **Once a session's files are all decided**, the panel says so, and offers the next
+  session, or every file.
+- **Over a diff**, "from {agent} {session}" names the session that made the change.
+  Pressing it filters the list to that session.
+
+A file git does not know yet has no changes to decide, so it never holds a session back.
+In the Sidebar add-on, a finished session shows **Ready for review** while its files wait,
+and a check once they are reviewed. While the review is open, pressing it there filters the
+review to it.
+
+## Another agent's review
+
+**Ask another agent to review**, in the Review's header, has an agent review the file on show,
+the session the list is filtered to, or every change. It runs as a new chat of its own in the
+repository's folder, and is given the files, the patch, a focus if you write one, and your
+pending notes on those files if you say so. It is told to change nothing.
+
+When its turn ends, what it found is put on the lines as notes of its own, marked
+**Finding**, pending like yours: nothing goes anywhere until you send the review. A finding
+on a line the diff does not show sits on the diff's first line and says which line it is
+about. An answer with no findings Lume can read says so. In the Sidebar add-on the reviewer
+shows under the session it reviews, with a spinner while it works and the number of its
+findings once it is done. Pressing it then shows the first one. Agents run on this machine
+only, so there is no reviewer for a repository on another machine.
+
 ## Which repository
 
 The one the workspace's root folder is in, or the one a terminal is in. When you `cd` into another
@@ -113,8 +150,7 @@ and a description from the commits and changes the branch has over the main bran
 **Copy description** put them on the clipboard. For a repository on github.com, **Open on GitHub**
 opens the page that compares the two branches, with the title and description filled in where the
 page's address can carry them (about 2000 characters); what does not fit is left on the clipboard
-to paste. The plugin does not make the pull request, has no token and does not use `gh` or
-GitHub's API: you make it on that page.
+to paste. The plugin does not make the pull request and has no token: you make it on that page.
 
 **`lume review`** reviews commits from any terminal and prints what the agent finds:
 
@@ -132,18 +168,55 @@ with 0 when the review is printed, 1 when the agent could not be run (with no pr
 "No profile is set for Git review. Choose one in Coding agents settings."), 2 when the folder is
 no repository or the range is none git knows, and 130 when interrupted.
 
+## For other plugins
+
+These services are for a plugin that lists `addons.git-review` under `services.use` (the
+Sidebar add-on does):
+
+- **`status`** takes `{places: [{machine?, root}]}`, at most 200 folders, and gives for each
+  the state of the repository it is in, or null for a folder in none: its top folder, the
+  branch and its commit, the branch it follows, the commits to push (`ahead`) and to pull
+  (`behind`), how many files have changes (`dirty`), and its worktrees. Where git can't run on
+  the folder's machine it says why (`blocked`), and that machine is not asked again for 30
+  seconds. What is read is given again for a second and a half without running git, and the
+  worktrees are read again only when the branch moves, or after 30 seconds.
+- **`pull`** takes `{places: [{machine?, root, branch}]}` and gives each branch's open pull
+  request, `{number, url, state}`, or null. It asks `gh pr view` on the folder's machine, where
+  `gh` is installed and signed in, and keeps the answer a minute. A machine without `gh`, or
+  signed in to nothing, is not asked again for ten minutes. The **Pull requests** setting
+  turns this off.
+
+- **`review.state`** says whether the review is open (its pane or its panel shown), the
+  session it is filtered to, and, for each agent session and subagent with changed files, by
+  its key (`session#sub` for a subagent), its repository, how many changed files it changed,
+  and how many of them are still to review. It covers the repository the review follows, and
+  the others the sessions are in.
+- **`reviewers`** lists the agents asked to review: what each reviews (`title`, `files`, and
+  `source`, the session whose files it reviews, if any), its chat's `pane` and `key`,
+  `state` (`work`, `done`, or `failed` for an answer with no findings that could be read),
+  how many `findings` it left, and the file of the `first`.
+- **`review.open`** takes `{session?, path?}`. It follows the repository of the session,
+  filters the list to the session's files (`session: null` shows every file), shows its first
+  file still to review (or `path`), and opens the Review and the Changes panel.
+
+The event **`status`** says that the repository the review follows changed, and **`review`**
+that how the review stands may have: a mark, the filter, the views, the files, a reviewer. Each carries
+only a revision: ask again when you hear it.
+
 ## What it may do
 
 | Permission                  | Why                                                                                                         |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Run `git`                   | Everything it does to the repository is done by the git on your machine.                                    |
 | Run `git` on other machines | The same, for a terminal in WSL, over SSH or on a Rex server, on each machine you allow.                    |
+| Run `gh`, here and there    | Only `gh pr view`, to say which pull request a branch has, for the plugins that ask. Off with the setting.  |
 | See the workspace           | To find the repository from the folders the terminals are in, and to read it again when a command finishes. |
 | Use Coding agents' services | To send a review, and to have an agent write, where that plugin is installed.                               |
 | Change the layout           | To open the page on GitHub where a pull request is made. Nothing else is opened or moved.                   |
 | Write the clipboard         | The copy buttons of a pull request, and what its page's address could not carry.                            |
 
-It reads no files itself and connects to nothing: the page on GitHub is opened by your browser. A program such as git can do anything you can,
+It reads no files itself and connects to nothing: the page on GitHub is opened by your browser, and
+`gh` asks GitHub as you are signed in to it. A program such as git can do anything you can,
 which the install prompt says too.
 
 Reviews (marks and notes) are kept in the plugin's own data, by repository.

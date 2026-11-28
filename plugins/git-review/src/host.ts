@@ -41,10 +41,13 @@ import {
   type PullDraft,
   type Recipient,
   samePlace,
+  type Reviewer,
+  type ReviewState,
   type SendAnswer,
   type Shown,
   SLOW,
   type Snapshot,
+  type Source,
   type Stash,
   VIEWS,
 } from "./shared.ts";
@@ -74,8 +77,12 @@ import { folderOf, knownOf, placeKey, reportedFolder, reportedPlace } from "./ho
 import { reviewText, noteText } from "./host/review.ts";
 import { reviewVerb } from "./host/cli.ts";
 import { type Call, JobFailure, runJob } from "./host/jobs.ts";
-import { commitPrompt, pullPrompt, splitAnswer, tidyMessage } from "./host/prompts.ts";
+import { capPatch, commitPrompt, pullPrompt, reviewerPrompt, splitAnswer, tidyMessage } from "./host/prompts.ts";
 import { canOpen, compareUrl, parseRemote } from "./host/remote.ts";
+import { Repos } from "./host/repos.ts";
+import { type AgentSession, sourcesOf } from "./host/sources.ts";
+import { anchorOf, parseFindings } from "./host/findings.ts";
+import { fileState, toReview } from "./view/model.ts";
 
 /** The plugin that reaches agents, by the id its manifest gives it. */
 const AGENTS_PLUGIN = "addons.coding-agents";
@@ -234,13 +241,440 @@ function snapshot(): Snapshot {
     canSend,
     display,
     shown,
+    sources: sourcesNow(),
+    filter,
+    reviewers: root === null ? [] : reviewers.filter((one) => samePlace(placeOfReviewer(one), root)),
   };
+}
+
+// Which agent session changed which file.
+
+/** The agents plugin's sessions, as it last said them; none while it can't be asked. */
+let agentSessions: AgentSession[] = [];
+/** The source the files are filtered to, by its key; null for every file. */
+let filter: string | null = null;
+let hearingSessions = false;
+
+/** The changed paths of a tree, each once. */
+function pathsOf(files: readonly FileEntry[]): string[] {
+  return [...new Set(files.map((file) => file.path))];
+}
+
+/** The sessions and subagents that changed files of the followed repository. */
+function sourcesNow(): Source[] {
+  if (root === null || tree === null || agentSessions.length === 0) return [];
+  return sourcesOf(root, pathsOf(tree.files), agentSessions);
+}
+
+/** Asks the agents plugin for its sessions again; the views and listeners hear of a change. */
+async function readSessions(): Promise<void> {
+  let listed: unknown;
+  try {
+    listed = await lume.services.call(AGENTS_PLUGIN, "sessions");
+    sessionsKnown = Array.isArray(listed);
+  } catch {
+    listed = [];
+    sessionsKnown = false;
+  }
+  if (!hearingSessions && sessionsKnown) {
+    hearingSessions = true;
+    try {
+      lume.services.onEvent(AGENTS_PLUGIN, "sessions", () => {
+        void readSessions();
+      });
+    } catch {
+      hearingSessions = false;
+    }
+  }
+  const next = (Array.isArray(listed) ? listed : []) as AgentSession[];
+  if (JSON.stringify(next) === JSON.stringify(agentSessions)) return;
+  agentSessions = next;
+  publish();
+  void watchReviewers();
+}
+
+// Reviewers: other agents asked to review some files, each in a chat of its own.
+
+/** Whether the agents plugin's sessions were read the last time they were asked for. */
+let sessionsKnown = false;
+let reviewers: Reviewer[] = [];
+const REVIEWERS_KEY = "reviewers";
+/** How many are kept, the newest; and how long one whose chat is not listed is waited for. */
+const REVIEWERS_MAX = 50;
+const LISTED_WAIT_MS = 60_000;
+/** The most of the changes a reviewer is given in its first message. */
+const REVIEW_PATCH_MAX = 48 * 1024;
+
+function placeOfReviewer(one: Reviewer): Place {
+  return one.machine === undefined ? { root: one.root } : { machine: one.machine, root: one.root };
+}
+
+function saveReviewers(): void {
+  lume.kv.set(REVIEWERS_KEY, reviewers as unknown as Json).catch(() => undefined);
+}
+
+async function loadReviewers(): Promise<void> {
+  const kept = await lume.kv.get(REVIEWERS_KEY).catch(() => null);
+  reviewers = Array.isArray(kept) ? (kept as unknown as Reviewer[]) : [];
+}
+
+function setReviewer(id: string, change: Partial<Reviewer>): void {
+  reviewers = reviewers.map((one) => (one.id === id ? { ...one, ...change } : one));
+  saveReviewers();
+  publish();
+}
+
+const watching = new Set<string>();
+
+/** Follows the reviewers that work: once one's chat has ended its turn, its findings are read. */
+async function watchReviewers(): Promise<void> {
+  if (!sessionsKnown) return;
+  const now = Date.now();
+  // A reviewer whose chat was closed is let go of.
+  const panes = new Set(agentSessions.map((one) => one.pane));
+  const kept = reviewers.filter((one) => panes.has(one.pane) || now - one.at < LISTED_WAIT_MS);
+  if (kept.length !== reviewers.length) {
+    reviewers = kept;
+    saveReviewers();
+    publish();
+  }
+  for (const one of reviewers) {
+    if (one.state !== "work" || watching.has(one.id)) continue;
+    const chat = agentSessions.find((session) => session.pane === one.pane && session.kind === "chat");
+    if (chat === undefined) continue;
+    if (one.key !== chat.key) setReviewer(one.id, { key: chat.key });
+    if (chat.state !== "done" && chat.state !== "idle") continue;
+    watching.add(one.id);
+    try {
+      const reply = (await lume.services.call(AGENTS_PLUGIN, "reply", { key: chat.key })) as {
+        text?: unknown;
+        at?: unknown;
+      } | null;
+      // Ended before it was asked: its turn on the review has not begun yet.
+      if (typeof reply?.at !== "number" || reply.at < one.at) continue;
+      await finishReviewer(one, typeof reply.text === "string" ? reply.text : "");
+    } catch (error) {
+      lume.log.warn("a reviewer's answer could not be read", error);
+    } finally {
+      watching.delete(one.id);
+    }
+  }
+}
+
+/** Puts a reviewer's findings on the lines, as pending notes of its own. */
+async function finishReviewer(one: Reviewer, answer: string): Promise<void> {
+  const found = parseFindings(answer, one.files);
+  if (found === null) {
+    setReviewer(one.id, { state: "failed", findings: 0 });
+    lume.ui.toast(`${one.label} finished without findings Lume could read`, "warning").catch(() => undefined);
+    return;
+  }
+  const place = placeOfReviewer(one);
+  const here = root !== null && samePlace(place, root);
+  const target = here ? review : await loadReview(place);
+  const files = here && tree !== null ? tree.files : (await gitio.readTree(place, null).catch(() => null))?.files ?? [];
+  const hunksOf = new Map<string, Awaited<ReturnType<typeof readFile>>["split"]["hunks"]>();
+  let added = 0;
+  for (const finding of found) {
+    const entry =
+      files.find((file) => file.path === finding.path && !file.staged && !file.untracked) ??
+      files.find((file) => file.path === finding.path);
+    if (entry === undefined) continue;
+    const key = markKey(entry.path, entry.staged);
+    let hunks = hunksOf.get(key);
+    if (hunks === undefined) {
+      const ran = await gitio.diffOf(place, entry).catch(() => null);
+      hunks = ran === null ? [] : splitPatch(ran.stdout).hunks;
+      hunksOf.set(key, hunks);
+    }
+    const anchor = anchorOf(hunks, finding.line);
+    if (anchor === null) continue;
+    added += 1;
+    target.notes.push({
+      id: `n${Date.now().toString(36)}${nextNote++}`,
+      path: entry.path,
+      staged: entry.staged,
+      side: "additions",
+      line: anchor.line,
+      ...(anchor.inDiff && finding.endLine !== undefined ? { endLine: finding.endLine } : {}),
+      kind: finding.kind,
+      text: anchor.inDiff ? finding.text : `(Line ${finding.line}) ${finding.text}`,
+      quote: anchor.quote,
+      sent: false,
+      resolved: false,
+      time: now(),
+      from: { reviewer: one.id, label: one.label },
+    });
+  }
+  if (here) saveReview();
+  else await lume.kv.set(reviewKey(place), target as unknown as Json).catch(() => undefined);
+  const first = found.find((finding) => files.some((file) => file.path === finding.path))?.path;
+  setReviewer(one.id, { state: "done", findings: added, ...(first === undefined ? {} : { first }) });
+  lume.ui
+    .toast(`${one.label} finished: ${added === 1 ? "1 finding" : `${added} findings`} on the lines`)
+    .catch(() => undefined);
+}
+
+/** Starts another agent reviewing some files, in a chat of its own, and follows it. */
+async function startReviewer(args: Args["startReview"]): Promise<Reviewer> {
+  const folder = folderHere("a reviewer reviews changes on this machine only.");
+  const place = need();
+  const agent = args?.start?.agent;
+  if (typeof agent !== "string" || agent === "") fail("invalid_args", "Say which agent reviews.");
+  const present = pathsOf(tree?.files ?? []);
+  const source = filter === null ? undefined : sourcesNow().find((one) => one.key === filter);
+  const files =
+    args.what === "file"
+      ? present.filter((path) => path === args.path)
+      : args.what === "session"
+        ? [...(source?.files ?? [])]
+        : present;
+  if (files.length === 0) fail(FAILURES.noRepository, "There is nothing to review there.");
+  const entries = (tree?.files ?? []).filter((file) => files.includes(file.path));
+  const patches: string[] = [];
+  let length = 0;
+  for (const entry of entries) {
+    if (length > REVIEW_PATCH_MAX) break;
+    const ran = await gitio.diffOf(place, entry).catch(() => null);
+    if (ran === null) continue;
+    patches.push(ran.stdout);
+    length += ran.stdout.length;
+  }
+  const patch = capPatch(patches.join(""), REVIEW_PATCH_MAX);
+  const stat = entries
+    .map((file) => `${file.status} ${file.path}${file.staged ? " (staged)" : ""}  +${file.added} -${file.removed}`)
+    .join("\n");
+  const notes = args.notes
+    ? review.notes
+        .filter((note) => !note.sent && !note.resolved && note.from === undefined && files.includes(note.path))
+        .map((note) => `- ${note.path}:${note.line} [${note.kind}] ${note.text}`)
+        .join("\n")
+    : "";
+  const text = reviewerPrompt(files, { stat, patch: patch.text, cut: patch.cut }, args.focus ?? "", notes);
+  const started = (await lume.services.call(AGENTS_PLUGIN, "start", {
+    agent,
+    ...(typeof args.start.profile === "string" ? { profile: args.start.profile } : {}),
+    job: "review",
+    cwd: folder,
+    text,
+  })) as { pane?: unknown } | null;
+  if (typeof started?.pane !== "string") fail(FAILURES.failed, "The agent's chat did not open.");
+  const label = reach.starts.find((one) => one.agent === agent && one.profile === args.start.profile)?.label ?? agent;
+  const title =
+    args.what === "file"
+      ? `Review: ${files[0]?.slice((files[0]?.lastIndexOf("/") ?? -1) + 1)}`
+      : args.what === "session" && source !== undefined
+        ? `Review: ${source.title}`
+        : "Review: all changes";
+  const owner =
+    args.what === "session"
+      ? (source?.key ?? null)
+      : args.what === "file"
+        ? (sourcesNow().find((one) => one.files.includes(files[0] ?? ""))?.key ?? null)
+        : null;
+  const made: Reviewer = {
+    id: `r${Date.now().toString(36)}${nextNote++}`,
+    pane: started.pane,
+    agent,
+    label,
+    title,
+    source: owner,
+    files,
+    state: "work",
+    findings: 0,
+    at: Date.now(),
+    root: place.root,
+    ...(place.machine === undefined ? {} : { machine: place.machine }),
+  };
+  reviewers = [...reviewers, made].slice(-REVIEWERS_MAX);
+  saveReviewers();
+  publish();
+  lume.ui
+    .toast(`${label} is reviewing ${files.length === 1 ? "1 file" : `${files.length} files`}${notes === "" ? "" : " with your notes"}`)
+    .catch(() => undefined);
+  return made;
+}
+
+/** How many of some changed files still have something to look at; untracked ones never do. */
+function openOf(
+  paths: readonly string[],
+  files: readonly FileEntry[],
+  marksOf: (key: string) => Readonly<Record<string, Mark>> | undefined,
+  hunksOf: (key: string) => number,
+): number {
+  const wanted = new Set(paths);
+  const open = new Set<string>();
+  for (const file of files) {
+    if (file.untracked || !wanted.has(file.path)) continue;
+    const key = markKey(file.path, file.staged);
+    if (toReview(fileState(marksOf(key), hunksOf(key)))) open.add(file.path);
+  }
+  return open.size;
+}
+
+/** What is known of a repository other than the followed one, for its sessions' review. */
+interface Apart {
+  readonly at: number;
+  readonly place: Known;
+  readonly print: string;
+  readonly files: readonly FileEntry[];
+  readonly marks: Review["marks"];
+  /** The hunks' keys of each file's entry that was read, by `markKey`. */
+  readonly hunks: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+/** How long what was read of another repository is used again. */
+const APART_MS = 1500;
+const apart = new Map<string, Apart>();
+
+/** Reads another repository's changed files, and the hunks of those that sessions changed. */
+async function readApart(place: Known): Promise<Apart> {
+  const key = placeKey(place);
+  const kept = apart.get(key);
+  if (kept && Date.now() - kept.at < APART_MS) return kept;
+  const read = await gitio.readTree(place, null);
+  const marks = (await loadReview(place)).marks;
+  const hunks = new Map(kept && kept.print === read.print ? kept.hunks : []);
+  const wanted = new Set(sourcesOf(place, pathsOf(read.files), agentSessions).flatMap((one) => one.files));
+  let counted = 0;
+  for (const entry of read.files) {
+    if (entry.untracked || !wanted.has(entry.path)) continue;
+    const mark = markKey(entry.path, entry.staged);
+    if (hunks.has(mark)) continue;
+    if (counted >= READ_AHEAD) break;
+    counted += 1;
+    const ran = await gitio.diffOf(place, entry).catch(() => null);
+    if (ran !== null) hunks.set(mark, new Set(splitPatch(ran.stdout).hunks.map((hunk) => hunk.key)));
+  }
+  const made: Apart = { at: Date.now(), place, print: read.print, files: read.files, marks, hunks };
+  apart.set(key, made);
+  return made;
+}
+
+/** The repositories the sessions are in, other than the followed one. */
+async function otherRepositories(): Promise<Known[]> {
+  const found = new Map<string, Known>();
+  for (const session of agentSessions) {
+    const folder = session.place?.folder ?? session.cwd;
+    if (folder === undefined || folder === "") continue;
+    const machine = session.place?.machine;
+    const at = machine === undefined ? { root: folder } : { machine, label: machine, root: folder };
+    const top = await repos.rootOf(at).catch(() => null);
+    if (top === null) continue;
+    const place: Known = { ...at, root: top };
+    if (!samePlace(place, root)) found.set(placeKey(place), place);
+  }
+  return [...found.values()];
+}
+
+/** How the review of each session stands, in the followed repository and the others its sessions are in. */
+async function reviewState(): Promise<ReviewState> {
+  const sessions: ReviewState["sessions"][number][] = [];
+  const machineOf = (place: Place) => (place.machine === undefined ? {} : { machine: place.machine });
+  if (root !== null && tree !== null) {
+    const files = tree.files;
+    for (const source of sourcesNow()) {
+      sessions.push({
+        key: source.key,
+        ...machineOf(root),
+        root: root.root,
+        files: source.files.length,
+        open: openOf(source.files, files, (key) => review.marks[key], (key) => reads.get(key)?.split.hunks.length ?? 0),
+      });
+    }
+  }
+  for (const place of await otherRepositories()) {
+    let read: Apart;
+    try {
+      read = await readApart(place);
+    } catch {
+      continue;
+    }
+    // Marks of hunks that are gone count for nothing.
+    const marksOf = (key: string) => {
+      const keys = read.hunks.get(key);
+      const kept = read.marks[key];
+      if (keys === undefined || kept === undefined) return kept;
+      return Object.fromEntries(Object.entries(kept).filter(([hunk]) => keys.has(hunk)));
+    };
+    for (const source of sourcesOf(place, pathsOf(read.files), agentSessions)) {
+      sessions.push({
+        key: source.key,
+        ...machineOf(place),
+        root: place.root,
+        files: source.files.length,
+        open: openOf(source.files, read.files, marksOf, (key) => read.hunks.get(key)?.size ?? 0),
+      });
+    }
+  }
+  return { open: open > 0, filter, sessions };
+}
+
+let reviewRevision = 0;
+let reviewTold: number | null = null;
+
+/** Tells the plugins that listen that how the review stands may have changed. */
+function reviewChanged(): void {
+  reviewRevision += 1;
+  if (reviewTold !== null) return;
+  reviewTold = lume.timers.setTimeout(() => {
+    reviewTold = null;
+    lume.services.notify("review", { revision: reviewRevision }).catch(() => undefined);
+  }, 100);
+}
+
+/** The first of a source's files that still has something to look at, else its first. */
+function firstOf(source: Source): FileEntry | undefined {
+  const files = (tree?.files ?? []).filter((file) => source.files.includes(file.path));
+  const sorted = [...files].sort(
+    (a, b) => Number(b.staged) - Number(a.staged) || a.path.localeCompare(b.path),
+  );
+  const state = (file: FileEntry) =>
+    fileState(review.marks[keyOf(file)], reads.get(keyOf(file))?.split.hunks.length ?? 0);
+  return sorted.find((file) => !file.untracked && toReview(state(file))) ?? sorted[0];
+}
+
+/** Filters the files to one source's, following the repository it is in, and shows its first file. */
+async function openReview(session: string | null, path: string | null): Promise<void> {
+  if (session !== null && !sourcesNow().some((one) => one.key === session)) {
+    for (const place of await otherRepositories()) {
+      const read = await readApart(place).catch(() => null);
+      if (read === null) continue;
+      if (sourcesOf(place, pathsOf(read.files), agentSessions).some((one) => one.key === session)) {
+        pinned = true;
+        await use(place);
+        if (!known.some((one) => samePlace(one, place))) known = [place, ...known];
+        await refresh(true);
+        break;
+      }
+    }
+  }
+  filter = session;
+  const source = session === null ? undefined : sourcesNow().find((one) => one.key === session);
+  const chosen =
+    path !== null
+      ? tree?.files.find((file) => file.path === path && !file.untracked) ?? tree?.files.find((file) => file.path === path)
+      : source === undefined
+        ? undefined
+        : firstOf(source);
+  if (chosen !== undefined) shown = { kind: "file", path: chosen.path, staged: chosen.staged };
+  saveReview();
+  publish();
+  await lume.ui.openView(VIEWS.review, { reuse: true });
+  await lume.commands
+    .execute("lume.panel.show", { panel: `${lume.self.id}.${VIEWS.changes}` })
+    .catch(() => undefined);
 }
 
 /** Whether the button in the top bar counts the changed files: the "notify" setting. */
 let notify = true;
 
+/** Whether `gh` is asked for the pull request of a branch: the "pull-requests" setting. */
+let askPulls = true;
+
 function readNotify(settings: Json): void {
+  const pulls = (settings as Record<string, Json> | null)?.["pull-requests"];
+  askPulls = typeof pulls === "boolean" ? pulls : true;
   const value = (settings as Record<string, Json> | null)?.["notify"];
   const next = typeof value === "boolean" ? value : true;
   if (next === notify) return;
@@ -257,6 +691,7 @@ lume.settings
 /** Tells the open views, and the status item, what there is now. */
 function publish(): void {
   revision += 1;
+  reviewChanged();
   const files = tree?.files ?? [];
   const paths = new Set(files.map((file) => file.path));
   const where = tree?.repository;
@@ -546,6 +981,7 @@ async function readNow(force: boolean): Promise<void> {
     if (root.machine !== undefined) blocked.delete(root.machine);
     if (changed || force) {
       treeRevision += 1;
+      if (changed) statusChanged(root);
       reads.clear();
       stashList = await gitio.stashes(root).catch(() => stashList);
       void readAhead(treeRevision);
@@ -846,6 +1282,7 @@ function machineLabel(machine: string): string {
 /** After the user allowed a machine or signed in there: its folders are looked at again. */
 async function lookAgain(machine: string): Promise<Snapshot> {
   blocked.delete(machine);
+  repos.clear();
   if (problem?.machine === machine) problem = null;
   known = await findRepositories();
   return changed();
@@ -893,6 +1330,27 @@ const handlers: Record<string, Handler> = {
       fail(FAILURES.declined, `Git review was not allowed on ${machineLabel(machine)}.`);
     }
     return lookAgain(machine);
+  },
+
+  [CALLS.setFilter]: async (args: Args["filter"]) => {
+    const key = (args as { key?: unknown } | null)?.key;
+    if (key !== null && typeof key !== "string") fail("invalid_args", "`key` is a source's key, or null.");
+    filter = key === "" ? null : key;
+    // The session's first file still to review is shown.
+    const source = filter === null ? undefined : sourcesNow().find((one) => one.key === filter);
+    const first = source === undefined ? undefined : firstOf(source);
+    if (first !== undefined) shown = { kind: "file", path: first.path, staged: first.staged };
+    saveReview();
+    publish();
+    return snapshot();
+  },
+
+  [CALLS.startReview]: async (args: Args["startReview"]) => {
+    if (args?.what !== "file" && args?.what !== "session" && args?.what !== "all") {
+      fail("invalid_args", "`what` is file, session or all.");
+    }
+    await startReviewer(args);
+    return snapshot();
   },
 
   [CALLS.signIn]: async (args: Args["machine"]) => {
@@ -1424,6 +1882,7 @@ let ticks = 0;
 function tick(): void {
   ticks += 1;
   if (ticks % AGENTS_EVERY === 0) {
+    void readSessions();
     const before = JSON.stringify([canSend, reach]);
     void findAgents().then(() => {
       if (JSON.stringify([canSend, reach]) !== before) publish();
@@ -1453,12 +1912,15 @@ function following(): void {
 lume.views.onOpen(() => {
   open += 1;
   following();
+  reviewChanged();
+  void readSessions();
   void findAgents().then(() => refresh());
 });
 
 lume.views.onClose(() => {
   open = Math.max(0, open - 1);
   following();
+  reviewChanged();
 });
 
 /** A terminal did something: what it did may have changed the tree. */
@@ -1532,10 +1994,115 @@ lume.commands.register("refresh", async () => {
   await refresh(true);
 });
 
+// What other plugins are told: the state of any repository, and a branch's pull request.
+
+/** How long `gh` may take on this machine, and on another. */
+const GH_MS = 15_000;
+const GH_ELSEWHERE_MS = 30_000;
+
+const repos = new Repos({
+  git: (at, args, accept) => git(at, args, accept === undefined ? {} : { accept }),
+  gh: async (at, args) => {
+    const ran = await lume.process.run("gh", [...args], {
+      cwd: at.root,
+      ...(at.machine === undefined ? {} : { machine: at.machine }),
+      env: { GH_PROMPT_DISABLED: "1", NO_COLOR: "1", GH_NO_UPDATE_NOTIFIER: "1" },
+      maxOutput: 64 * 1024,
+      timeoutMs: at.machine === undefined ? GH_MS : GH_ELSEWHERE_MS,
+    });
+    return { stdout: ran.stdout, stderr: ran.stderr, code: ran.timedOut ? null : (ran.code ?? null) };
+  },
+  now: () => Date.now(),
+});
+
+let statusRevision = 0;
+let statusTold: number | null = null;
+
+/** The followed repository changed: what was read of it is let go, and listeners are told. */
+function statusChanged(at: Place): void {
+  repos.forget(at);
+  statusRevision += 1;
+  if (statusTold !== null) return;
+  statusTold = lume.timers.setTimeout(() => {
+    statusTold = null;
+    lume.services.notify("status", { revision: statusRevision }).catch(() => undefined);
+  }, 100);
+}
+
+/** The places a call names, each a folder with the machine it is on where that is another. */
+function placesOf(args: Json, withBranch: boolean): (Known & { branch: string })[] {
+  const list = (args as { places?: unknown } | null)?.places;
+  if (!Array.isArray(list)) fail("invalid_args", "`places` is a list of `{machine?, root}`.");
+  if (list.length > 200) fail("invalid_args", "At most 200 places are asked of at once.");
+  return list.map((one: unknown) => {
+    const told = (one ?? {}) as Record<string, unknown>;
+    const folder = told["root"];
+    const machine = told["machine"];
+    const branch = told["branch"];
+    if (typeof folder !== "string" || folder === "") fail("invalid_args", "Each place needs a `root`.");
+    if (machine !== undefined && (typeof machine !== "string" || machine === "")) {
+      fail("invalid_args", "A place's `machine` is a machine's id.");
+    }
+    if (withBranch && (typeof branch !== "string" || branch === "")) {
+      fail("invalid_args", "Each place needs the `branch` whose pull request is wanted.");
+    }
+    const label = typeof told["label"] === "string" ? told["label"] : undefined;
+    return {
+      root: folder,
+      ...(machine === undefined ? {} : { machine, label: label ?? machine }),
+      branch: typeof branch === "string" ? branch : "",
+    };
+  });
+}
+
+lume.services.export("status", async (args) =>
+  (await repos.status(placesOf(args, false).map(({ branch: _branch, ...place }) => place))) as unknown as never,
+);
+
+lume.services.export("pull", async (args) => {
+  const asks = placesOf(args, true);
+  if (!askPulls) return asks.map(() => null) as unknown as never;
+  return (await repos.pull(asks)) as unknown as never;
+});
+
+lume.services.export("reviewers", () => reviewers as unknown as never);
+
+lume.services.export("review.state", async () => (await reviewState()) as unknown as never);
+
+lume.services.export("review.open", async (args) => {
+  const told = (args ?? {}) as { session?: unknown; path?: unknown };
+  if (told.session !== undefined && told.session !== null && typeof told.session !== "string") {
+    fail("invalid_args", "`session` is a source's key, or null for every file.");
+  }
+  if (told.path !== undefined && told.path !== null && typeof told.path !== "string") {
+    fail("invalid_args", "`path` is a path of the repository.");
+  }
+  await openReview(
+    typeof told.session === "string" && told.session !== "" ? told.session : null,
+    typeof told.path === "string" && told.path !== "" ? told.path : null,
+  );
+  return null;
+});
+
 lume.commands.register("cli-review", async (args) => (await reviewVerb(agents, args)) as never);
 
 void (async () => {
   const kept = (await lume.kv.get("display").catch(() => null)) as Partial<Display> | null;
   if (kept && typeof kept === "object") display = { ...DISPLAY_DEFAULT, ...kept };
+  // A view whose opening started this code was not heard opening.
+  const instances = await Promise.all(
+    Object.values(VIEWS).map((view) =>
+      Promise.resolve()
+        .then(() => lume.views.instances(view))
+        .catch(() => []),
+    ),
+  );
+  const already = instances.reduce((sum, list) => sum + list.length, 0);
+  if (already > open) {
+    open = already;
+    following();
+  }
+  await loadReviewers();
+  await readSessions();
   await refresh();
 })();

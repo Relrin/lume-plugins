@@ -61,6 +61,10 @@ export const CALLS = {
   allowMachine: "allow-machine",
   /** Has the user sign in to another machine that wants them to: `{ machine }`. */
   signIn: "sign-in",
+  /** Filters the files to one source's, by its key, or shows every file again: `{ key }`. */
+  setFilter: "set-filter",
+  /** Has another agent review some files, in a chat of its own: `Args["startReview"]`. */
+  startReview: "start-review",
 } as const;
 
 /** The events the plugin's code sends its views. */
@@ -307,6 +311,34 @@ export interface Note {
   readonly resolved: boolean;
   /** Seconds since 1970. */
   readonly time: number;
+  /** For a reviewer's finding: which reviewer, and what to call it. Left out for the user's own. */
+  readonly from?: { readonly reviewer: string; readonly label: string };
+}
+
+/** An agent asked to review some files, in a chat of its own. */
+export interface Reviewer {
+  readonly id: string;
+  /** The pane of its chat, and the chat's key once the agents plugin lists it. */
+  readonly pane: string;
+  readonly key?: string;
+  /** The agent, by the name the agents plugin knows it by, and what to call it. */
+  readonly agent: string;
+  readonly label: string;
+  /** "Review: …", what it was asked to review. */
+  readonly title: string;
+  /** The source whose files it reviews, by key, where it reviews one session's; else null. */
+  readonly source: string | null;
+  readonly files: readonly string[];
+  /** Reviewing, done with its findings on the lines, or done with none that could be read. */
+  readonly state: "work" | "done" | "failed";
+  readonly findings: number;
+  /** The file of its first finding. */
+  readonly first?: string;
+  /** When it was asked, in milliseconds since 1970. */
+  readonly at: number;
+  /** The repository: its top folder, and its machine where that is another. */
+  readonly root: string;
+  readonly machine?: string;
 }
 
 /** What a view gives of a note it adds. */
@@ -434,6 +466,45 @@ export interface Snapshot {
   readonly canSend: boolean;
   readonly display: Display;
   readonly shown: Shown;
+  /** The agent sessions and subagents that changed files that are changed now. */
+  readonly sources: readonly Source[];
+  /** The source the files are filtered to, by its key; null for every file. */
+  readonly filter: string | null;
+  /** The reviewers asked about this repository's files. */
+  readonly reviewers: readonly Reviewer[];
+}
+
+/** An agent session, or a subagent, that changed files of the repository. */
+export interface Source {
+  /** The session's key, or for a subagent its session's and its own (`session#sub`). */
+  readonly key: string;
+  /** The session it is, or that started it. */
+  readonly session: string;
+  /** For a subagent, its own key. */
+  readonly sub?: string;
+  readonly title: string;
+  /** The agent, by the name the agents plugin knows it by, and what to call it. */
+  readonly agent?: string;
+  readonly label: string;
+  /** How it stands: `wait`, `work`, `done` or `idle`. */
+  readonly state: string;
+  /** The changed files it changed, as paths of the repository. */
+  readonly files: readonly string[];
+}
+
+/** How the review of each source stands, for other plugins. */
+export interface ReviewState {
+  /** Whether the review is open: its pane or its panel is shown somewhere. */
+  readonly open: boolean;
+  readonly filter: string | null;
+  readonly sessions: readonly {
+    readonly key: string;
+    readonly machine?: string;
+    readonly root: string;
+    /** How many changed files it changed, and how many of them are still to review. */
+    readonly files: number;
+    readonly open: number;
+  }[];
 }
 
 /** The name the marks of a file's entry are kept under. */
@@ -553,4 +624,16 @@ export interface Args {
   readonly openPull: { readonly title: string; readonly body: string };
   readonly useRepository: Place;
   readonly machine: { readonly machine: string };
+  readonly filter: { readonly key: string | null };
+  readonly startReview: {
+    /** The agent, and the profile it is run with, as a `Start` gives them. */
+    readonly start: { readonly agent: string; readonly profile?: string };
+    /** The file on show, the session the files are filtered to, or every changed file. */
+    readonly what: "file" | "session" | "all";
+    /** For `file`: which. */
+    readonly path?: string;
+    readonly focus?: string;
+    /** Whether the user's pending notes on those files go with it. */
+    readonly notes: boolean;
+  };
 }

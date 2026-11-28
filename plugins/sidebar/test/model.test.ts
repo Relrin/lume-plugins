@@ -46,6 +46,7 @@ function told(change: Partial<Told> = {}): Told {
     focus: null,
     panes: [],
     agents: null,
+    git: null,
     ...change,
   };
 }

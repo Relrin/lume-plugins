@@ -122,3 +122,50 @@ export class Since {
     for (const key of [...this.known.keys()]) if (!kept.has(key)) this.known.delete(key);
   }
 }
+
+/**
+ * What each chat's tools changed, and its subagents, by the chat's key. A chat whose pane
+ * is out of sight lets go of its conversation after a while; what it had changed is still
+ * told from here, for as long as the chat is listed.
+ */
+export class LastWork {
+  private readonly known = new Map<string, { subs: SubSession[]; touched: string[]; reply: string }>();
+
+  /** From the conversation's blocks while it is there, else as it last had them. */
+  of(key: string, blocks: readonly Block[] | null): { subs: SubSession[]; touched: string[] } {
+    const { reply: _reply, ...work } = this.read(key, blocks);
+    return work;
+  }
+
+  /** What the agent last said, from the blocks while they are there, else as it last was. */
+  reply(key: string, blocks: readonly Block[] | null): string {
+    return this.read(key, blocks).reply;
+  }
+
+  private read(key: string, blocks: readonly Block[] | null): { subs: SubSession[]; touched: string[]; reply: string } {
+    if (blocks === null) return this.known.get(key) ?? { subs: [], touched: [], reply: "" };
+    const work = { subs: subsOf(blocks), touched: touchedOf(blocks), reply: replyOf(blocks) };
+    this.known.set(key, work);
+    return work;
+  }
+
+  /** Lets go of the chats no longer listed. */
+  keep(keys: Iterable<string>): void {
+    const kept = new Set(keys);
+    for (const key of [...this.known.keys()]) if (!kept.has(key)) this.known.delete(key);
+  }
+}
+
+/** What the agent said in the last turn: its text after the user's last message, as it wrote it. */
+export function replyOf(blocks: readonly Block[]): string {
+  let start = 0;
+  for (let at = blocks.length - 1; at >= 0; at -= 1) {
+    if (blocks[at]?.t === "user") {
+      start = at + 1;
+      break;
+    }
+  }
+  const said: string[] = [];
+  for (const block of blocks.slice(start)) if (block.t === "text") said.push(block.md);
+  return said.join("\n\n");
+}

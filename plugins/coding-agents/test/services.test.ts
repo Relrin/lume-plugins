@@ -117,6 +117,8 @@ describe("what a new session is started with", () => {
 
   it("is the agent that was named, as it is", () => {
     expect(pick({ agent: "standin" })).toEqual({ agent: "standin", profile: undefined });
+    // A kind of work named with an agent only says what it is for.
+    expect(pick({ agent: "standin", job: "review" })).toEqual({ agent: "standin", profile: undefined });
   });
 
   it("is what new sessions use where nothing is named", () => {

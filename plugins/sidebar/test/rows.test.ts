@@ -54,6 +54,7 @@ function snapshot(settings: Partial<Settings> = {}, change: Partial<Snapshot> = 
     pinned: [],
     settings: { ...DEFAULT_SETTINGS, terminals: true, ...settings },
     agents: "on",
+    git: "missing",
     ...change,
   };
 }

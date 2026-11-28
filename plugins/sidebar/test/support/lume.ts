@@ -24,6 +24,18 @@ export interface FakeLume {
   panes: { pane: string; workspace: string }[];
   /** What Coding agents says of its sessions; null while it is not there to ask. */
   agents: unknown[] | null;
+  /**
+   * How Git review answers its `status` and `pull`, given the places asked about; null
+   * while it is not there to ask.
+   */
+  git: {
+    status: (places: unknown[]) => unknown[];
+    pull: (places: unknown[]) => unknown[];
+    /** How the review by session stands; left out for a Git review without it. */
+    review?: () => unknown;
+  } | null;
+  /** Git review's services that were called, with their arguments. */
+  readonly gitCalled: { name: string; args: unknown }[];
   /** The services of other plugins that were called, with their arguments. */
   readonly called: { plugin: string; name: string; args: unknown }[];
   /** The views open when the code starts. */
@@ -39,7 +51,7 @@ export interface FakeLume {
   readonly posts: { to: string; event: string; payload: unknown }[];
   call<T = unknown>(name: string, args?: unknown): Promise<T>;
   /** Tells the code something changed, as the application would. */
-  tell(topic: "workspaces" | "hosts" | "focus" | "settings" | "session" | "agents", value: unknown): void;
+  tell(topic: "workspaces" | "hosts" | "focus" | "settings" | "session" | "agents" | "git", value: unknown): void;
   runCommand(name: string): Promise<unknown>;
   openView(): void;
   closeView(): void;
@@ -69,6 +81,8 @@ export function installLume(): FakeLume {
     settings: {},
     panes: [],
     agents: null,
+    git: null,
+    gitCalled: [],
     called: [],
     instances: [],
     kv: new Map(),
@@ -82,7 +96,12 @@ export function installLume(): FakeLume {
       return (await handler(args, { instance: "i1", view: "sidebar", place: "panel" })) as T;
     },
     tell(topic, value) {
-      const named = topic === "agents" ? "event:addons.coding-agents:sessions" : topic;
+      const named =
+        topic === "agents"
+          ? "event:addons.coding-agents:sessions"
+          : topic === "git"
+            ? "event:addons.git-review:status"
+            : topic;
       for (const listener of listeners.get(named) ?? []) listener(value);
     },
     async runCommand(name) {
@@ -118,6 +137,17 @@ export function installLume(): FakeLume {
     },
     services: {
       call: async (plugin: string, name: string, args: unknown = null) => {
+        if (plugin === "addons.git-review") {
+          fake.gitCalled.push({ name, args });
+          if (fake.git === null) throw new LumeError("not_found", `${plugin} is not installed`);
+          const places = ((args as { places?: unknown[] } | null)?.places ?? []) as unknown[];
+          if (name === "review.state") {
+            if (fake.git.review === undefined) throw new LumeError("not_found", "no such service");
+            return structuredClone(fake.git.review());
+          }
+          if (name === "review.open") return null;
+          return structuredClone(name === "status" ? fake.git.status(places) : fake.git.pull(places));
+        }
         fake.called.push({ plugin, name, args });
         if (fake.agents === null) throw new LumeError("not_found", `${plugin} is not installed`);
         return name === "sessions" ? structuredClone(fake.agents) : { ticket: "s1", pane: "p9" };

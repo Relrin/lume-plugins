@@ -7,7 +7,8 @@
 //
 // What a message holds chooses the turn: "short" answers in one line, "slow" takes its
 // time (to try stopping it), "fail" ends the program mid-turn; anything else plays the
-// whole script. "brave" has the agent turn its Brave mode on by itself.
+// whole script. "brave" has the agent turn its Brave mode on by itself. A message that
+// asks for a review, as Git review words it, gets a finding on each file it names.
 //
 // With `--auth` it opens no session until the user is signed in, and names two ways to:
 // one it does itself, and one done in a terminal by running it with `--login`.
@@ -287,6 +288,27 @@ function serve() {
   const turn = async (session, text) => {
     session.cancelled = false;
     const id = session.id;
+    if (text.startsWith("Review the uncommitted changes")) {
+      // Asked to review, as Git review asks: a finding on the second line of each file named.
+      const files = [];
+      for (const line of text.split("\n").slice(1)) {
+        if (!line.startsWith("- ")) break;
+        files.push(line.slice(2));
+      }
+      await sleep(1500);
+      const findings = files.map((path, at) => ({
+        path,
+        line: 2,
+        kind: at === 0 ? "change" : "nit",
+        text: `The stand-in looked at ${path} and has a word about this line.`,
+      }));
+      await say(session, "agent_message_chunk", `I read ${files.length} file(s).\n\n`);
+      update(id, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: ["```json", JSON.stringify(findings, null, 2), "```"].join("\n") },
+      });
+      return "end_turn";
+    }
     if (/\bfail\b/i.test(text)) {
       await say(session, "agent_message_chunk", "Starting, and then");
       process.stderr.write("stand-in agent: asked to fail\n");

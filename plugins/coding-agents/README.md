@@ -241,6 +241,7 @@ the agent that made the changes.
 | `outcome` | `{ ticket }`                              | `{ state, message? }`: `waiting`, `sent`, `declined`, `failed`.     |
 | `run`     | `{ profile?, job?, prompt, cwd?, allow? }`| `{ ticket, agent, profile? }`, at once: the run has begun.          |
 | `result`  | `{ ticket, after?, cancel? }`             | `{ state, text, at, stop?, code?, kind?, message? }`.               |
+| `reply`   | `{ key }`                                 | `{ state, text, at? }`: what a chat's agent said in its latest turn. |
 
 `targets` is everything a caller can address:
 
@@ -268,7 +269,15 @@ the agent that made the changes.
 - `subs` are the subagents a chat's agent started (Claude Code's Task, for one):
   `{ key, title, state, since, touched }`, `state` being `work` or `done`.
 - `touched` lists the files the session's tools changed, its subagents' included, at most 500.
-  A subagent's own `touched` holds those the agent said ran under it.
+  A subagent's own `touched` holds those the agent said ran under it. A chat whose pane is out
+  of sight lets go of its conversation after a while; its `subs` and `touched` stay as they
+  were until it is shown again.
+- `job` is the kind of work another plugin started a chat for with `start`, such as `review`.
+
+`start` takes the profile named, else the agent named, else the profile the `job` uses, else
+what new sessions use. A `job` given with an agent or a profile only says what the chat is
+for. `reply` gives the text of a chat's latest turn by its `key`, how the chat stands, and
+`at`, when the turn ended.
 
 The `sessions` service has an event of the same name: `lume.services.onEvent("addons.coding-agents",
 "sessions", …)` is told `{ revision }` whenever any of that changes, gathered over a tenth of a

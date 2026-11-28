@@ -14,7 +14,7 @@
 schema = 1
 id = "addons.git-review"
 name = "Git review"
-version = "1.3.0"
+version = "1.4.0"
 description = "Review, stage and commit changes: diffs with notes for your agents, history, stashes."
 icon = "icons/git.svg"
 license = "Apache-2.0"
@@ -27,14 +27,21 @@ activation = [
   "onCommand:open",
   "onCommand:refresh",
   "onCommand:cli-review",
+  "onService:status",
+  "onService:pull",
+  "onService:review.state",
+  "onService:review.open",
+  "onService:reviewers",
 ]
 
 [permissions]
-# Git does the work: status, diffs, staging, commits, pushes. Nothing else is run.
-"process.run" = ["git"]
+# Git does the work: status, diffs, staging, commits, pushes. GitHub's `gh`, where it is
+# installed and signed in, only says which pull request a branch has; the "Pull
+# requests" setting turns that off.
+"process.run" = ["git", "gh"]
 # The same, on the other machines your terminals are on, each once you allow it there
 # with the button the review shows.
-"process.run-elsewhere" = ["git"]
+"process.run-elsewhere" = ["git", "gh"]
 # Which folders the terminals are in, to find the repository, and when a command in
 # one of them has finished, to read it again.
 "workspace.read" = true
@@ -76,6 +83,14 @@ label = "Notifications"
 help = "Count the changed files on the GitHub button in the top bar."
 control = "switch"
 shown-when = "show-button"
+
+[[contributes.settings]]
+key = "pull-requests"
+type = "boolean"
+default = true
+label = "Pull requests"
+help = "Ask gh, where it is installed and signed in, which pull request a branch has, for the plugins that show it."
+control = "switch"
 
 [[contributes.commands]]
 id = "open"
@@ -128,3 +143,31 @@ kind = "frame"
 area = "right"
 icon = "git"
 entry = "ui/changes.html"
+
+# For other plugins, such as a sidebar: the state of the repositories their folders are
+# in, and the pull request of a branch.
+[[contributes.services]]
+name = "status"
+description = "The branch, changed files, commits to push and pull, and worktrees of the repositories some folders are in."
+events = ["status"]
+
+[[contributes.services]]
+name = "pull"
+description = "The open pull request of each branch, where gh is installed and signed in."
+
+# How the review of each agent session stands, and opening the review on one session's
+# files. Which files a session changed comes from the Coding agents plugin.
+[[contributes.services]]
+name = "review.state"
+description = "Whether the review is open, which session it is filtered to, and each agent session's changed files still to review."
+events = ["review"]
+
+[[contributes.services]]
+name = "review.open"
+description = "Opens the review on one agent session's changed files, or on every file."
+
+# The agents asked to review some files, each in a chat of its own, with how each stands.
+# Its changes ride on the "review" event.
+[[contributes.services]]
+name = "reviewers"
+description = "The agents asked to review some files, each in a chat of its own: what they review, whether they are done, and how many findings they left."

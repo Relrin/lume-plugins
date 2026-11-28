@@ -320,6 +320,64 @@ body {
   border-radius: 0 7px 7px 0;
 }
 
+/* What git says on a workspace's row, and a worktree's row. */
+.sb-git-branch,
+.sb-git-dirty,
+.sb-git-up,
+.sb-git-down,
+.sb-git-pr {
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.sb-git-branch {
+  max-width: 84px;
+  flex-shrink: 1;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-git-dirty {
+  color: var(--lume-color-tab-yellow);
+}
+
+.sb-git-up,
+.sb-git-pr {
+  color: var(--lume-color-tab-green);
+}
+
+.sb-git-down {
+  color: var(--lume-color-tab-red);
+}
+
+.sb-git-pr {
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.sb-git-pr:hover {
+  text-decoration: underline;
+}
+
+.sb-git-lock {
+  display: inline-flex;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-branch-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0 8px;
+  color: var(--lume-color-text-muted);
+}
+
+.sb-branch-name {
+  font-size: 12.5px;
+  color: var(--lume-color-text);
+}
+
 /* The inline "new workspace" menu: one bordered box of rows. */
 .sb-option {
   display: flex;
@@ -736,4 +794,97 @@ body {
   .sb-glyph-work > span:first-child {
     animation: none;
   }
+}
+
+/* A session's row in the review: ready for it, reviewed, or the one it is filtered to. */
+.sb-ready {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background-color: color-mix(in srgb, var(--lume-color-accent) 12%, transparent);
+  color: color-mix(in srgb, var(--lume-color-accent) 75%, var(--lume-color-text));
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sb-reviewed {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background-color: color-mix(in srgb, var(--lume-color-accent) 16%, transparent);
+  color: var(--lume-color-accent);
+}
+
+.sb-item-main[data-picked] {
+  background-color: color-mix(in srgb, var(--lume-color-accent) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lume-color-accent) 42%, transparent);
+}
+
+/* An agent asked to review: a row under what it reviews. */
+.sb-reviewer .sb-item-main {
+  color: var(--lume-color-text-muted);
+  font-size: 12.5px;
+}
+
+.sb-reviewer-gap {
+  flex-shrink: 0;
+  width: 18px;
+}
+
+.sb-avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.sb-reviewing {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 2px solid color-mix(in srgb, var(--lume-color-accent) 22%, transparent);
+  border-top-color: var(--lume-color-accent);
+  border-radius: 50%;
+  animation: sb-spin 900ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-reviewing {
+    animation: none;
+  }
+}
+
+.sb-findings {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background-color: color-mix(in srgb, var(--lume-color-tab-purple) 14%, transparent);
+  color: color-mix(in srgb, var(--lume-color-tab-purple) 80%, var(--lume-color-text));
+  font-family: var(--sb-mono);
+  font-size: 11px;
+  box-sizing: border-box;
+}
+
+.sb-findings[data-failed] {
+  background-color: color-mix(in srgb, var(--lume-color-text-muted) 14%, transparent);
+  color: var(--lume-color-text-muted);
 }

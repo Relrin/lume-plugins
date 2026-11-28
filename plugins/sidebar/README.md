@@ -30,6 +30,27 @@ the panes.
 - A workspace's **+** starts a new agent session in it, with the profile new sessions use,
   or a terminal where there is no Coding agents add-on.
 - Right-click a row to pin it. Pinned rows are listed first.
+- **Git** (with the Git review add-on): a workspace's row says what its repository's
+  branch has, in that order:
+  - the branch's name;
+  - `●3`, files with changes;
+  - `↑1`, commits to push;
+  - `↓2`, commits to pull;
+  - `#57`, its open pull request, where `gh` is installed and signed in. Pressing the number
+    opens it in the browser.
+
+  Each other worktree of the repository gets a row of its own, with the terminals and
+  agents whose folder is in it listed below it. A lock says git can't run on the
+  workspace's machine.
+- **Review** (with the Git review add-on): an agent or subagent that is done and changed
+  files says **Ready for review** while some of them still have changes to decide, and
+  shows a check once all are decided. This shows on the rows under a workspace, and in the
+  Agents tab. While the review is open, pressing such a row lists that session's files
+  alone in the review, and pressing it again lists every file.
+
+  An agent the review asked to review a session's changes is listed under that session,
+  not as an agent of its own: "Review: …", with a spinner while it works and the number of
+  its findings once done. Pressing it shows its first finding, or its chat while it works.
 
 With `layout = "split"` the workspaces' names are listed above and the sessions below,
 with a divider between that can be dragged, or moved with the arrow keys. Below, **This
@@ -54,17 +75,19 @@ Under `[plugins."addons.sidebar"]` in the configuration:
 With `quiet` on (the `balanced` and `minimal` presets), done and idle rows fold into one
 "n quiet" row. What needs you, what works, the row with the keyboard and pinned ones stay
 in sight. `time` shows how long each agent has been in its state, and `subs` its
-subagents.
+subagents. `git` shows the changes and the commits to push and pull, `pr` the pull
+request, and `branch` the branch's name with a row per worktree (only `detailed` has it):
+without it, what runs in a worktree is listed with the workspace's own.
 
 ## Permissions
 
 | Permission | For |
 |---|---|
 | `workspace.read` | the machines, the workspaces, the sessions and panes, and the pane with the keyboard |
-| `layout.write` | showing a pane, opening a workspace or a folder, and folding the panel |
+| `layout.write` | showing a pane, opening a workspace or a folder, folding the panel, and opening a pull request in the browser |
 | `hosts.show` | showing a Rex server's session when you choose it |
 | `sessions.spawn` | a new terminal from a workspace's **+** |
-| `services.use` | the agent sessions of `addons.coding-agents` and a new one, and what `addons.git-review` offers, when they are installed |
+| `services.use` | the agent sessions of `addons.coding-agents` and a new one, and the repositories' state and pull requests from `addons.git-review`, when they are installed |
 
 ## Building
 

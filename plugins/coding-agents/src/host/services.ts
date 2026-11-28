@@ -125,9 +125,10 @@ function fail(code: string, message: string, data?: unknown): never {
 }
 
 /**
- * What a new session is started with: the profile that was named, or else the one the
- * named kind of work uses, or else the named agent, or else what new sessions use. It
- * must be an agent that can be shown as a chat.
+ * What a new session is started with: the profile that was named, or else the named
+ * agent, or else the one the named kind of work uses, or else what new sessions use. A
+ * kind of work named with an agent only says what the session is for. It must be an
+ * agent that can be shown as a chat.
  */
 export function pickStart(
   config: Config,
@@ -144,6 +145,9 @@ export function pickStart(
     if (!profile) fail(ERRORS.noProfile, `There is no profile called ${args.profile}.`);
     agent = agents.find((one) => one.id === profile?.agent) ?? null;
     if (!agent) fail(ERRORS.noProfile, `The agent of the profile ${profile.name} is turned off or is not there.`);
+  } else if (args.agent !== undefined) {
+    agent = agents.find((one) => one.id === args.agent) ?? null;
+    if (!agent) fail(ERRORS.unknown, `There is no agent called ${args.agent}, or it is turned off.`);
   } else if (args.job !== undefined && args.job !== "sessions") {
     const resolved = resolve(config, workspace, "ui", args.job, usable);
     if (!resolved.profile || !resolved.agent) {
@@ -151,9 +155,6 @@ export function pickStart(
     }
     agent = resolved.agent;
     profile = resolved.profile;
-  } else if (args.agent !== undefined) {
-    agent = agents.find((one) => one.id === args.agent) ?? null;
-    if (!agent) fail(ERRORS.unknown, `There is no agent called ${args.agent}, or it is turned off.`);
   } else {
     const resolved = resolve(config, workspace, "ui", "sessions", usable);
     agent = resolved.agent;

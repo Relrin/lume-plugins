@@ -1,7 +1,7 @@
 // How an agent session stands, from what its conversation or its terminal said.
 import { describe, expect, it } from "vitest";
 
-import { chatState, Since, subsOf, terminalState, touchedOf } from "../src/host/status.ts";
+import { chatState, LastWork, replyOf, Since, subsOf, terminalState, touchedOf } from "../src/host/status.ts";
 import type { Block } from "../src/shared.ts";
 
 type Tool = Extract<Block, { t: "tool" }>;
@@ -78,5 +78,39 @@ describe("since when", () => {
     expect(since.of("a", "done", 40, 35)).toBe(35);
     since.keep([]);
     expect(since.of("a", "done", 50)).toBe(50);
+  });
+});
+
+describe("what a chat changed", () => {
+  it("is still told once its conversation is let go, until the chat is no longer listed", () => {
+    const work = new LastWork();
+    const blocks: Block[] = [
+      tool("t1", { kind: "think", rawInput: { subagent_type: "general-purpose" }, sub: { at: 5 } } as Partial<Tool>),
+      tool("e1", { kind: "edit", locations: [{ path: "tests/a.rs" }], parent: "t1" } as Partial<Tool>),
+    ];
+    const live = work.of("c1", blocks);
+    expect(live.touched).toEqual(["tests/a.rs"]);
+    expect(live.subs.map((one) => one.touched)).toEqual([["tests/a.rs"]]);
+    expect(work.of("c1", null)).toEqual(live);
+    work.keep(["c2"]);
+    expect(work.of("c1", null)).toEqual({ subs: [], touched: [] });
+  });
+});
+
+describe("what the agent said last", () => {
+  it("is the text of the latest turn, kept once the conversation is let go", () => {
+    const blocks: Block[] = [
+      { id: "u1", t: "user", text: "first" },
+      { id: "x1", t: "text", md: "old answer" },
+      { id: "u2", t: "user", text: "review" },
+      { id: "x2", t: "text", md: "Looking." },
+      tool("r1", { kind: "read" }),
+      { id: "x3", t: "text", md: "Findings follow." },
+    ];
+    const said = ["Looking.", "Findings follow."].join("\n\n");
+    expect(replyOf(blocks)).toBe(said);
+    const work = new LastWork();
+    expect(work.reply("c1", blocks)).toBe(said);
+    expect(work.reply("c1", null)).toBe(said);
   });
 });
