@@ -3,13 +3,13 @@
 schema = 1
 id = "addons.sidebar"
 name = "Sidebar"
-version = "0.3.0"
+version = "0.4.0"
 description = "Workspaces and what runs in them, by machine, beside the panes."
 license = "Apache-2.0"
 api = "1"
 main = "dist/host.js"
 icon = "icons/sidebar.svg"
-activation = ["onView:sidebar", "onCommand:toggle"]
+activation = ["onView:sidebar", "onView:settings", "onCommand:toggle"]
 
 [permissions]
 "workspace.read" = true
@@ -45,18 +45,45 @@ width = 346
 icon = "sidebar"
 entry = "ui/sidebar.html"
 
-# How the sidebar looks. The Sidebar page of the settings shows these; until then
-# they are set in the configuration, under [plugins."addons.sidebar"].
+# The Sidebar page of the settings: every setting below, with a live preview of the
+# sidebar. The same settings are listed under its Details.
+[[contributes.pane-views]]
+id = "settings"
+title = "Sidebar"
+icon = "sidebar"
+entry = "ui/settings.html"
+settings = true
+
+# How the sidebar looks. Kept in the configuration, under [plugins."addons.sidebar"].
+[[contributes.settings]]
+key = "position"
+type = "string"
+default = "left"
+label = "Position"
+help = "Where the sidebar is, in every window."
+control = "segmented"
+choices = [
+  { value = "left", label = "Left" },
+  { value = "right", label = "Right" },
+  { value = "hidden", label = "Hidden" },
+]
+
 [[contributes.settings]]
 key = "layout"
 type = "string"
 default = "tabs"
+label = "Agents layout"
+help = "Workspaces | Agents tabs, or sessions listed below the workspaces."
+control = "segmented"
 choices = [{ value = "tabs", label = "In a tab" }, { value = "split", label = "Split below workspaces" }]
 
 [[contributes.settings]]
 key = "detail"
 type = "string"
 default = "balanced"
+label = "Detail"
+help = "How much detail the Workspaces and Agents tabs show."
+control = "segmented"
 choices = [
   { value = "detailed", label = "Detailed" },
   { value = "balanced", label = "Balanced" },
@@ -67,9 +94,13 @@ choices = [
 key = "density"
 type = "string"
 default = "comfortable"
+label = "Density"
+help = "Compact or comfortable rows."
+control = "segmented"
 choices = [{ value = "compact", label = "Compact" }, { value = "comfortable", label = "Comfortable" }]
 
-# Each of these, set, overrides what the detail preset says.
+# Each of these, set, overrides what the detail preset says: branch, git, pr, time, subs
+# and quiet. The Sidebar page sets them with its switches.
 [[contributes.settings]]
 key = "overrides"
 type = "table"
@@ -79,3 +110,6 @@ default = {}
 key = "terminals"
 type = "boolean"
 default = false
+label = "Plain terminals"
+help = "List terminals under their workspace, beside the agents."
+

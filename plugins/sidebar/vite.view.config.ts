@@ -6,7 +6,9 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-export default defineConfig({
+// `--mode settings` builds the settings page, `dist/settings.js` and `dist/settings.css`,
+// which `ui/settings.html` names; any other mode the sidebar.
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
   build: {
@@ -17,11 +19,11 @@ export default defineConfig({
     minify: true,
     sourcemap: false,
     lib: {
-      entry: "src/view/main.tsx",
+      entry: mode === "settings" ? "src/view/settings/main.tsx" : "src/view/main.tsx",
       formats: ["iife"],
-      name: "view",
-      fileName: () => "view.js",
-      cssFileName: "view",
+      name: mode === "settings" ? "settings" : "view",
+      fileName: () => (mode === "settings" ? "settings.js" : "view.js"),
+      cssFileName: mode === "settings" ? "settings" : "view",
     },
   },
-});
+}));

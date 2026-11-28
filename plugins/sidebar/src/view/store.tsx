@@ -31,6 +31,11 @@ function words(error: unknown): string {
   return String(error);
 }
 
+/** Gives the sidebar a store of someone else's: the settings page's preview, with its sample. */
+export function SideFrom({ side, children }: { side: Side; children: ReactNode }) {
+  return <SideContext.Provider value={side}>{children}</SideContext.Provider>;
+}
+
 export function SideProvider({ children }: { children: ReactNode }) {
   const view = useView();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);

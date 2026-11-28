@@ -62,10 +62,25 @@ key until you give it one.
 
 ## Settings
 
-Under `[plugins."addons.sidebar"]` in the configuration:
+**Settings › Plugins › Sidebar** sets all of them, beside a live preview: the sidebar at
+its real width with a sample of machines, workspaces and agents in every state. The
+preview is live: open subagents, unfold quiet rows, switch tabs, or press a "+"; nothing
+of it reaches your workspaces. Each change is written to the configuration at once, and
+the sidebar follows.
+
+- **Position**: left, right or hidden, in every window, and in windows opened later.
+  Dragging the panel elsewhere moves it in that window only.
+- **Agents layout**: in a tab, or split below the workspaces.
+- **Detail**: a preset, then the six switches it sets. Flipping a switch away from the
+  preset shows "custom"; picking a preset again clears the switches.
+- **Density**: compact or comfortable rows.
+- **Plain terminals**: terminals listed under their workspace too.
+
+They live under `[plugins."addons.sidebar"]` in the configuration:
 
 | Key | Values | Default |
 |---|---|---|
+| `position` | `left`, `right`, `hidden` | `left` |
 | `detail` | `detailed`, `balanced`, `minimal` | `balanced` |
 | `density` | `compact`, `comfortable` | `comfortable` |
 | `layout` | `tabs`, `split` | `tabs` |
@@ -84,7 +99,7 @@ without it, what runs in a worktree is listed with the workspace's own.
 | Permission | For |
 |---|---|
 | `workspace.read` | the machines, the workspaces, the sessions and panes, and the pane with the keyboard |
-| `layout.write` | showing a pane, opening a workspace or a folder, folding the panel, and opening a pull request in the browser |
+| `layout.write` | showing a pane, opening a workspace or a folder, folding and placing the panel, and opening a pull request in the browser |
 | `hosts.show` | showing a Rex server's session when you choose it |
 | `sessions.spawn` | a new terminal from a workspace's **+** |
 | `services.use` | the agent sessions of `addons.coding-agents` and a new one, and the repositories' state and pull requests from `addons.git-review`, when they are installed |

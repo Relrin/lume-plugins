@@ -14,13 +14,16 @@ export const CALLS = {
   openUrl: "open-url",
   reviewSession: "review-session",
   openFinding: "open-finding",
+  /** The settings page: the settings as they are, and one of them set. */
+  settings: "settings",
+  setSetting: "set-setting",
 } as const;
 
 /** The events the plugin's code sends its view. */
-export const EVENTS = { snapshot: "snapshot", problem: "problem" } as const;
+export const EVENTS = { snapshot: "snapshot", problem: "problem", settings: "settings" } as const;
 
 /** The plugin's views, by the names the manifest gives them. */
-export const VIEWS = { sidebar: "sidebar" } as const;
+export const VIEWS = { sidebar: "sidebar", settings: "settings" } as const;
 
 /** How a machine is reached. */
 export type HostKind = "local" | "rex" | "ssh" | "wsl";
@@ -88,8 +91,12 @@ export const PULL_MS = 60_000;
 /** The add-on the agents are asked of, and its service and event. */
 export const AGENTS = { plugin: "addons.coding-agents", sessions: "sessions", start: "start" } as const;
 
+/** Where the sidebar is, in every window. */
+export type Position = "left" | "right" | "hidden";
+
 /** The sidebar's settings, as the configuration has them. */
 export interface Settings {
+  readonly position: Position;
   readonly layout: "tabs" | "split";
   readonly detail: Detail;
   readonly density: "compact" | "comfortable";
@@ -100,6 +107,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  position: "left",
   layout: "tabs",
   detail: "balanced",
   density: "comfortable",
@@ -110,6 +118,31 @@ export const DEFAULT_SETTINGS: Settings = {
 /** What the switches are, with the preset's word and the overrides put together. */
 export function flagsOf(settings: Settings): Flags {
   return { ...PRESETS[settings.detail], ...settings.overrides };
+}
+
+/** The settings the configuration holds, by their keys there. */
+export const SETTING_KEYS = ["position", "layout", "detail", "density", "overrides", "terminals"] as const;
+export type SettingKey = (typeof SETTING_KEYS)[number];
+
+/** The preset whose switches are those given; null when they match none (the page's "custom"). */
+export function presetOf(flags: Flags): Detail | null {
+  for (const detail of ["detailed", "balanced", "minimal"] as const) {
+    if (FLAG_KEYS.every((key) => PRESETS[detail][key] === flags[key])) return detail;
+  }
+  return null;
+}
+
+/**
+ * The overrides once one switch is flipped: kept only where it differs from the preset,
+ * so that a switch put back to the preset's value leaves no override.
+ */
+export function overridesWith(settings: Settings, key: keyof Flags, on: boolean): Partial<Flags> {
+  const next: Partial<Record<keyof Flags, boolean>> = {};
+  for (const one of FLAG_KEYS) {
+    const value = one === key ? on : settings.overrides[one];
+    if (value !== undefined && value !== PRESETS[settings.detail][one]) next[one] = value;
+  }
+  return next;
 }
 
 /** Where a session of the list is in its life. */

@@ -213,6 +213,7 @@ describe("tints, letters and names", () => {
 describe("the settings", () => {
   it("fall back to their defaults for anything unusable", () => {
     expect(settingsOf(null)).toEqual({
+      position: "left",
       layout: "tabs",
       detail: "balanced",
       density: "comfortable",
@@ -221,6 +222,6 @@ describe("the settings", () => {
     });
     expect(
       settingsOf({ layout: "split", detail: "nope", density: "compact", terminals: true, overrides: { git: false, x: true, time: "yes" } }),
-    ).toEqual({ layout: "split", detail: "balanced", density: "compact", overrides: { git: false }, terminals: true });
+    ).toEqual({ position: "left", layout: "split", detail: "balanced", density: "compact", overrides: { git: false }, terminals: true });
   });
 });

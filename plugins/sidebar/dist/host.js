@@ -14,15 +14,22 @@
 		pin: "pin",
 		openUrl: "open-url",
 		reviewSession: "review-session",
-		openFinding: "open-finding"
+		openFinding: "open-finding",
+		/** The settings page: the settings as they are, and one of them set. */
+		settings: "settings",
+		setSetting: "set-setting"
 	};
 	/** The events the plugin's code sends its view. */
 	var EVENTS = {
 		snapshot: "snapshot",
-		problem: "problem"
+		problem: "problem",
+		settings: "settings"
 	};
 	/** The plugin's views, by the names the manifest gives them. */
-	var VIEWS = { sidebar: "sidebar" };
+	var VIEWS = {
+		sidebar: "sidebar",
+		settings: "settings"
+	};
 	var FLAG_KEYS = [
 		"branch",
 		"git",
@@ -52,12 +59,22 @@
 		start: "start"
 	};
 	var DEFAULT_SETTINGS = {
+		position: "left",
 		layout: "tabs",
 		detail: "balanced",
 		density: "comfortable",
 		overrides: {},
 		terminals: false
 	};
+	/** The settings the configuration holds, by their keys there. */
+	var SETTING_KEYS = [
+		"position",
+		"layout",
+		"detail",
+		"density",
+		"overrides",
+		"terminals"
+	];
 	/** The order the states are listed in: what needs the user first. */
 	var STATES = [
 		"wait",
@@ -444,7 +461,9 @@
 			if (typeof value === "boolean") overrides[key] = value;
 		}
 		const detail = read["detail"];
+		const position = read["position"];
 		return {
+			position: position === "right" || position === "hidden" ? position : DEFAULT_SETTINGS.position,
 			layout: read["layout"] === "split" ? "split" : DEFAULT_SETTINGS.layout,
 			detail: DETAILS.includes(detail) ? detail : DEFAULT_SETTINGS.detail,
 			density: read["density"] === "compact" ? "compact" : DEFAULT_SETTINGS.density,
@@ -759,24 +778,49 @@
 	lume.sessions.onEvent((report) => {
 		if (RELIST.has(report.kind)) readSessions().catch(note("the sessions"));
 	});
+	/** Tells the settings page what the settings are now. */
+	function tellSettings() {
+		lume.views.post(VIEWS.settings, EVENTS.settings, settings).catch(() => void 0);
+	}
+	/**
+	* Puts the sidebar where `position` says, in every window and in those that show it later.
+	* At the start a hidden sidebar is left as it is: the user may just have opened it.
+	*/
+	function place(position, starting) {
+		if (starting && position === "hidden") return;
+		lume.commands.execute("lume.panel.place", {
+			panel: PANEL,
+			area: position
+		}).catch(note("where the sidebar goes"));
+	}
 	lume.settings.onChange((given) => {
+		const before = settings.position;
 		settings = settingsOf(given);
+		if (settings.position !== before) place(settings.position, false);
 		publish();
+		tellSettings();
 	});
 	lume.settings.get().then((given) => {
 		settings = settingsOf(given);
+		place(settings.position, true);
 		publish();
+		tellSettings();
 	}).catch(note("the settings"));
 	lume.kv.get(PINNED_KEY).then((stored) => {
 		pinned = Array.isArray(stored) ? stored.filter((key) => typeof key === "string") : [];
 		publish();
 	}).catch(note("the pinned rows"));
 	lume.views.onOpen((view) => {
+		if (view.view === VIEWS.settings) {
+			tellSettings();
+			return;
+		}
 		open.add(view.instance);
 		pollGit();
 		readAll().catch(note("what the sidebar shows"));
 	});
 	lume.views.onClose((view) => {
+		if (view.view === VIEWS.settings) return;
 		open.delete(view.instance);
 	});
 	lume.views.instances(VIEWS.sidebar).then((instances) => {
@@ -790,6 +834,14 @@
 		return value;
 	}
 	lume.views.handle(CALLS.snapshot, () => snapshot());
+	lume.views.handle(CALLS.settings, () => settings);
+	lume.views.handle(CALLS.setSetting, async (args) => {
+		const key = text(args, "key");
+		if (!SETTING_KEYS.includes(key)) throw new lume.LumeError("invalid", `the sidebar has no setting called ${key}`);
+		const value = args?.["value"] ?? null;
+		await lume.settings.set(key, value);
+		return null;
+	});
 	lume.views.handle(CALLS.activate, async (args) => {
 		await lume.layout.apply({
 			type: "focus",

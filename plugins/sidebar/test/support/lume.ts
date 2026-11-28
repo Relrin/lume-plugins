@@ -41,6 +41,8 @@ export interface FakeLume {
   /** The views open when the code starts. */
   instances: { instance: string; view: string; place: string }[];
   readonly kv: Map<string, unknown>;
+  /** The settings the code wrote, in order. */
+  readonly settingsSet: { key: string; value: unknown }[];
   /** The application's commands run, with their arguments. */
   readonly commands: { id: string; args: unknown }[];
   /** The layout intents applied. */
@@ -87,6 +89,7 @@ export function installLume(): FakeLume {
     instances: [],
     kv: new Map(),
     commands: [],
+    settingsSet: [],
     applied: [],
     shown: [],
     posts: [],
@@ -125,7 +128,19 @@ export function installLume(): FakeLume {
       setTimeout: (run: () => void, ms = 0) => setTimeout(run, Math.min(ms, 10)) as unknown as number,
       clearTimeout: (id: number) => clearTimeout(id),
     },
-    settings: { get: async () => fake.settings, onChange: listen("settings") },
+    settings: {
+      get: async () => fake.settings,
+      onChange: listen("settings"),
+      // Written as the configuration would: everyone listening hears all the settings.
+      set: async (key: string, value: unknown = null) => {
+        fake.settingsSet.push({ key, value });
+        const next = { ...(fake.settings as Record<string, unknown>) };
+        if (value === null) delete next[key];
+        else next[key] = value;
+        fake.settings = next;
+        for (const listener of listeners.get("settings") ?? []) listener(structuredClone(next));
+      },
+    },
     kv: {
       get: async (key: string) => structuredClone(fake.kv.get(key) ?? null),
       set: async (key: string, value: unknown) => void fake.kv.set(key, structuredClone(value)),

@@ -31,6 +31,7 @@ import {
   GIT_OPEN_MS,
   PULL_MS,
   type Review,
+  SETTING_KEYS,
   type Settings,
   type Snapshot,
   VIEWS,
@@ -339,16 +340,37 @@ lume.sessions.onEvent((report) => {
   if (RELIST.has(report.kind)) readSessions().catch(note("the sessions"));
 });
 
+/** Tells the settings page what the settings are now. */
+function tellSettings(): void {
+  lume.views.post(VIEWS.settings, EVENTS.settings, settings as unknown as Json).catch(() => undefined);
+}
+
+/**
+ * Puts the sidebar where `position` says, in every window and in those that show it later.
+ * At the start a hidden sidebar is left as it is: the user may just have opened it.
+ */
+function place(position: Settings["position"], starting: boolean): void {
+  if (starting && position === "hidden") return;
+  lume.commands
+    .execute("lume.panel.place", { panel: PANEL, area: position })
+    .catch(note("where the sidebar goes"));
+}
+
 lume.settings.onChange((given) => {
+  const before = settings.position;
   settings = settingsOf(given);
+  if (settings.position !== before) place(settings.position, false);
   publish();
+  tellSettings();
 });
 
 lume.settings
   .get()
   .then((given) => {
     settings = settingsOf(given);
+    place(settings.position, true);
     publish();
+    tellSettings();
   })
   .catch(note("the settings"));
 
@@ -361,12 +383,17 @@ lume.kv
   .catch(note("the pinned rows"));
 
 lume.views.onOpen((view) => {
+  if (view.view === VIEWS.settings) {
+    tellSettings();
+    return;
+  }
   open.add(view.instance);
   pollGit();
   readAll().catch(note("what the sidebar shows"));
 });
 
 lume.views.onClose((view) => {
+  if (view.view === VIEWS.settings) return;
   open.delete(view.instance);
 });
 
@@ -389,6 +416,19 @@ function text(args: Json, key: string): string {
 }
 
 lume.views.handle(CALLS.snapshot, () => snapshot() as unknown as Json);
+
+lume.views.handle(CALLS.settings, () => settings as unknown as Json);
+
+// The settings page sets one setting at a time, in the configuration, as the user would.
+lume.views.handle(CALLS.setSetting, async (args) => {
+  const key = text(args, "key");
+  if (!(SETTING_KEYS as readonly string[]).includes(key)) {
+    throw new lume.LumeError("invalid", `the sidebar has no setting called ${key}`);
+  }
+  const value = (args as Record<string, Json> | null)?.["value"] ?? null;
+  await lume.settings.set(key, value);
+  return null;
+});
 
 lume.views.handle(CALLS.activate, async (args) => {
   await lume.layout.apply({ type: "focus", target: { type: "pane", pane: text(args, "pane") } });

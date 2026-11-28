@@ -486,7 +486,9 @@ export function settingsOf(given: unknown): Settings {
     }
   }
   const detail = read["detail"];
+  const position = read["position"];
   return {
+    position: position === "right" || position === "hidden" ? position : DEFAULT_SETTINGS.position,
     layout: read["layout"] === "split" ? "split" : DEFAULT_SETTINGS.layout,
     detail: DETAILS.includes(detail as Detail) ? (detail as Detail) : DEFAULT_SETTINGS.detail,
     density: read["density"] === "compact" ? "compact" : DEFAULT_SETTINGS.density,
