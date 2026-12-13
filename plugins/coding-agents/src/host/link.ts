@@ -37,7 +37,8 @@ export interface LinkEvents {
  */
 export class LinkFailure extends Error {
   constructor(
-    readonly kind: "not_found" | "denied" | "failed" | "greeting",
+    /** `machine` where the user has yet to let the plugin run programs on the machine named. */
+    readonly kind: "not_found" | "denied" | "machine" | "failed" | "greeting",
     message: string,
     /** What the program wrote beside the protocol, where it ran. */
     readonly stderrTail = "",
@@ -84,12 +85,14 @@ async function pump(stream: number, take: (text: string) => void): Promise<void>
 
 /**
  * Starts an agent's protocol program in a folder and greets it. `env` is added to the
- * program's environment.
+ * program's environment. With `machine`, a distribution of WSL, the program runs there
+ * and `cwd` is a folder there.
  */
 export async function openLink(
   agent: AgentDef,
   cwd: string,
   env: Readonly<Record<string, string>>,
+  machine: string | undefined,
   on: LinkEvents,
 ): Promise<Link> {
   const command = agent.acp;
@@ -103,13 +106,15 @@ export async function openLink(
       spawned = await lume.process.spawn(name, [...command.args], {
         cwd,
         ...(Object.keys(env).length > 0 ? { env: { ...env } } : {}),
+        ...(machine === undefined ? {} : { machine }),
       });
       program = name;
       break;
     } catch (error) {
       const code = codeOf(error);
       if (code === "denied") denied = true;
-      else if (code !== "not_found") throw new LinkFailure("failed", messageOf(error), "", error);
+      else if (code === "machine_not_allowed") throw new LinkFailure("machine", messageOf(error), "", error);
+      else if (code !== "not_found" && code !== "program_missing") throw new LinkFailure("failed", messageOf(error), "", error);
     }
   }
   if (!spawned) {

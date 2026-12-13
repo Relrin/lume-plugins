@@ -392,6 +392,11 @@ export function Agents({ page, looking, onLook }: { page: Page; looking: boolean
               {agent.custom ? <span className="cs-tag">added by you</span> : null}
               {row.original ? <span className="cs-tag">changed</span> : null}
               {usual === agent.id ? <span className="cs-badge">Default</span> : null}
+              {(row.places ?? []).map((label) => (
+                <span key={label} className="cs-tag" title={`Found in ${label} too`}>
+                  in {label}
+                </span>
+              ))}
             </b>
             {row.state === "ready" ? (
               <small>
@@ -447,6 +452,17 @@ export function Agents({ page, looking, onLook }: { page: Page; looking: boolean
           {looking ? "Looking…" : "Look again"}
         </button>
       </Section>
+      {(snapshot.distros ?? [])
+        .filter((distro) => !distro.allowed)
+        .map((distro) => (
+          <div key={distro.machine} className="cs-note place">
+            <span>Lume may not look for agents in {distro.label} yet.</span>
+            <span className="ca-grow" />
+            <button type="button" className="ca-btn sm" onClick={() => page.allowOn(distro.machine, distro.label)}>
+              Allow in {distro.label}
+            </button>
+          </div>
+        ))}
       {group("Ready", groups.ready)}
       {group("Terminal only", groups.limited, "chat view needs a small helper")}
       {group("Not looked for", groups.unknown, "allow their programs to see whether they are here")}

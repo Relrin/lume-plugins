@@ -101,6 +101,15 @@ export function SettingsView() {
         (error: unknown) => setProblem(said(error)),
       );
     },
+    allowOn: (machine, label) => {
+      view.host.call<boolean>(CALLS.allowOn, { machine }).then(
+        (granted) => {
+          if (!granted) setProblem(`Agents were not allowed to run in ${label}.`);
+          else load(true);
+        },
+        (error: unknown) => setProblem(said(error)),
+      );
+    },
   };
   // On the settings window's page the window names the page itself.
   const embedded = view.place === "settings";

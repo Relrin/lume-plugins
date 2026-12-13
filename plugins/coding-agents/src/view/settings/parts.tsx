@@ -27,6 +27,8 @@ export interface Page {
   copy(text: string, said?: string): void;
   /** Asks the user to let the plugin run a program. */
   allow(program: string): void;
+  /** Asks the user to let the plugin run the agents' programs in a distribution of WSL. */
+  allowOn(machine: string, label: string): void;
 }
 
 export interface Choice {

@@ -33,6 +33,8 @@ import {
   type Reviewed,
   type Row,
   sessionsTitle,
+  type SpaceAction,
+  spaceMenu,
   splitBottomRows,
   splitTopRows,
   type Ui,
@@ -455,7 +457,7 @@ function RowView({ row }: { row: Row }): ReactNode {
       );
     case "host": {
       const { host } = row;
-      const adds = host.adds && host.kind !== "ssh" && host.kind !== "wsl";
+      const adds = host.adds && host.kind !== "ssh";
       // A server the application gave up on, or was never asked to reach, is reached from here.
       const connect = host.state === "offline" ? "Reconnect now" : host.state === "idle" && host.kind === "rex" ? "Connect" : null;
       return (
@@ -490,7 +492,7 @@ function RowView({ row }: { row: Row }): ReactNode {
       const { host, option } = row;
       const pick = () => {
         setUi(() => ({ menu: null }));
-        if (option === "folder") run(CALLS.openFolder);
+        if (option === "folder") run(CALLS.openFolder, { host: host.id });
         else run(CALLS.emptyWorkspace, { host: host.id });
       };
       return (
@@ -508,68 +510,8 @@ function RowView({ row }: { row: Row }): ReactNode {
         </div>
       );
     }
-    case "space": {
-      const { host, space } = row;
-      const choose = () => {
-        if (row.split) {
-          // Picking a workspace lists its sessions below and marks the one that most needs
-          // looking at; the tabs stay as they are.
-          const urgent = mostUrgent(space);
-          setUi(() => ({
-            picked: space.key,
-            scope: "space",
-            chosen: urgent === null ? null : { item: urgent.key, focus: snapshot.focus?.pane ?? null },
-          }));
-        }
-        if (space.rex !== undefined) {
-          if (!space.current) run(CALLS.showRex, { host: space.rex.host, session: space.rex.session });
-          return;
-        }
-        if (!space.open) {
-          run(CALLS.openWorkspace, { name: space.name });
-          return;
-        }
-        if (!row.split) toggle(space.key);
-      };
-      const sessions = snapshot.agents === "on" && space.rex === undefined;
-      const addLabel = `${sessions ? "New session" : "New terminal"} in ${space.name} on ${host.label}`;
-      // On a server the "+" opens a terminal even with agents installed: say why.
-      const addTitle = space.rex !== undefined && snapshot.agents === "on" ? `${addLabel}. Agents run on this PC only.` : addLabel;
-      const add = () => {
-        if (space.rex !== undefined) run(CALLS.showRex, { host: space.rex.host });
-        else run(sessions ? CALLS.newSession : CALLS.newTerminal, { name: space.name });
-      };
-      const expandable = !row.split && space.open && space.rex === undefined;
-      return (
-        <div
-          className="sb-space-row sb-space"
-          data-closed={space.open ? undefined : ""}
-          data-picked={row.picked ? "" : undefined}
-        >
-          <button
-            type="button"
-            className="sb-btn sb-space-name"
-            aria-expanded={expandable ? !row.collapsed : undefined}
-            aria-current={row.picked ? "true" : undefined}
-            title={space.open ? space.name : `Open ${space.name}`}
-            onClick={choose}
-          >
-            <span className="sb-letter" style={{ "--sb-tint": `var(--sb-tint-${space.tint})` } as CSSProperties}>
-              {space.letter}
-            </span>
-            <span className="sb-ellipsis">{space.name}</span>
-          </button>
-          <button type="button" className="sb-btn sb-add sb-add-space" aria-label={addLabel} title={addTitle} onClick={add}>
-            <Icon name="plus" size={13} />
-          </button>
-          <button type="button" className="sb-btn sb-space-fill" tabIndex={-1} aria-hidden="true" onClick={choose}>
-            <GitMarks row={row} />
-            {row.chip ? <Waiting count={row.waiting} title="Waiting on you" plain /> : null}
-            {expandable ? <Chevron collapsed={row.collapsed} /> : null}
-          </button>
-        </div>
-      );
-    }
+    case "space":
+      return <SpaceRow row={row} />;
     case "item":
       return <ItemRow row={row} />;
     case "sub":
@@ -638,6 +580,183 @@ function useReviewPress(review: Reviewed | undefined): (() => void) | null {
   const { snapshot } = useRows();
   if (review === undefined || snapshot.review?.open !== true) return null;
   return () => run(CALLS.reviewSession, { key: review.picked ? null : review.key });
+}
+
+type SpaceRowData = Extract<Row, { type: "space" }>;
+
+/**
+ * A workspace's row. A right press, or the menu key or Shift+F10 on its name, opens its menu: switch
+ * to it, a new session or terminal in it, rename it in place, close it, delete it.
+ */
+function SpaceRow({ row }: { row: SpaceRowData }) {
+  const { run } = useSide();
+  const { setUi, snapshot } = useRows();
+  const [menu, setMenu] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const { host, space } = row;
+  const toggle = (key: string) => setUi((before) => ({ collapsed: { ...before.collapsed, [key]: !before.collapsed[key] } }));
+  const choose = () => {
+    if (row.split) {
+      // Picking a workspace lists its sessions below and marks the one that most needs
+      // looking at; the tabs stay as they are.
+      const urgent = mostUrgent(space);
+      setUi(() => ({
+        picked: space.key,
+        scope: "space",
+        chosen: urgent === null ? null : { item: urgent.key, focus: snapshot.focus?.pane ?? null },
+      }));
+    }
+    if (space.rex !== undefined) {
+      if (!space.current) run(CALLS.showRex, { host: space.rex.host, session: space.rex.session });
+      return;
+    }
+    if (!space.open) {
+      run(CALLS.openWorkspace, { name: space.name });
+      return;
+    }
+    if (!row.split) toggle(space.key);
+  };
+  const sessions = snapshot.agents === "on" && space.rex === undefined;
+  const addLabel = `${sessions ? "New session" : "New terminal"} in ${space.name} on ${host.label}`;
+  // On a server the "+" opens a terminal even with agents installed: say why.
+  const addTitle = space.rex !== undefined && snapshot.agents === "on" ? `${addLabel}. Agents run on this PC only.` : addLabel;
+  const add = () => {
+    if (space.rex !== undefined) run(CALLS.showRex, { host: space.rex.host });
+    else run(sessions ? CALLS.newSession : CALLS.newTerminal, { name: space.name });
+  };
+  const expandable = !row.split && space.open && space.rex === undefined;
+  const items = spaceMenu(space, sessions);
+  const openMenu = () => {
+    if (items.length > 0) setMenu(true);
+  };
+  const context = (event: MouseEvent) => {
+    if (items.length === 0) return;
+    event.preventDefault();
+    openMenu();
+  };
+  const keyed = (event: KeyboardEvent) => {
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      event.preventDefault();
+      openMenu();
+    }
+  };
+  const act = (id: string) => {
+    setMenu(false);
+    switch (id as SpaceAction) {
+      case "switch":
+        run(CALLS.openWorkspace, { name: space.name });
+        break;
+      case "new":
+        add();
+        break;
+      case "rename":
+        setRenaming(true);
+        break;
+      case "close":
+        run(CALLS.closeWorkspace, { name: space.name });
+        break;
+      case "delete":
+        run(CALLS.deleteWorkspace, { name: space.name });
+        break;
+    }
+  };
+  const letter = (
+    <span className="sb-letter" style={{ "--sb-tint": `var(--sb-tint-${space.tint})` } as CSSProperties}>
+      {space.letter}
+    </span>
+  );
+  return (
+    <Popover
+      open={menu}
+      onClose={() => setMenu(false)}
+      label={`Workspace ${space.name}`}
+      className="sb-menu"
+      anchor={
+        <div
+          className="sb-space-row sb-space"
+          data-closed={space.open ? undefined : ""}
+          data-picked={row.picked ? "" : undefined}
+          onContextMenu={context}
+        >
+          {renaming ? (
+            <span className="sb-space-name sb-renaming">
+              {letter}
+              <RenameField
+                name={space.name}
+                onDone={(to) => {
+                  setRenaming(false);
+                  if (to !== null) run(CALLS.renameWorkspace, { name: space.name, to });
+                }}
+              />
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="sb-btn sb-space-name"
+              aria-expanded={expandable ? !row.collapsed : undefined}
+              aria-current={row.picked ? "true" : undefined}
+              aria-haspopup={items.length > 0 ? "menu" : undefined}
+              title={space.open ? space.name : `Open ${space.name}`}
+              onClick={choose}
+              onKeyDown={keyed}
+            >
+              {letter}
+              <span className="sb-ellipsis">{space.name}</span>
+            </button>
+          )}
+          <button type="button" className="sb-btn sb-add sb-add-space" aria-label={addLabel} title={addTitle} onClick={add}>
+            <Icon name="plus" size={13} />
+          </button>
+          <button type="button" className="sb-btn sb-space-fill" tabIndex={-1} aria-hidden="true" onClick={choose}>
+            <GitMarks row={row} />
+            {row.chip ? <Waiting count={row.waiting} title="Waiting on you" plain /> : null}
+            {expandable ? <Chevron collapsed={row.collapsed} /> : null}
+          </button>
+        </div>
+      }
+    >
+      <Menu label={`Workspace ${space.name}`} items={items} onSelect={act} />
+    </Popover>
+  );
+}
+
+/** A workspace's name typed in place: Enter keeps it, Escape or leaving the field gives it up. */
+function RenameField({ name, onDone }: { name: string; onDone: (to: string | null) => void }) {
+  const [value, setValue] = useState(name);
+  const field = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  useEffect(() => {
+    field.current?.focus();
+    field.current?.select();
+  }, []);
+  const finish = (to: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(to);
+  };
+  return (
+    <input
+      ref={field}
+      className="sb-rename"
+      aria-label={`New name for ${name}`}
+      value={value}
+      maxLength={64}
+      spellCheck={false}
+      onChange={(event) => setValue(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          const to = value.trim();
+          finish(to === "" || to === name ? null : to);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          finish(null);
+        }
+      }}
+      onBlur={() => finish(null)}
+    />
+  );
 }
 
 function ItemRow({ row }: { row: ItemRowData }) {

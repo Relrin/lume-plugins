@@ -12,6 +12,8 @@
   --cs-fg4: color-mix(in srgb, var(--lume-color-text-muted) 72%, transparent);
   --cs-good-bg: color-mix(in srgb, var(--ca-good) 12%, transparent);
   --cs-tile: color-mix(in srgb, var(--lume-color-text) 8%, var(--lume-color-surface));
+  --cs-off: color-mix(in srgb, var(--lume-color-text-muted) 30%, var(--lume-color-border));
+  --cs-knob: color-mix(in srgb, var(--lume-color-surface) 6%, white);
   position: relative;
   height: 100%;
   overflow: auto;
@@ -269,6 +271,12 @@
 .cs-note.bad {
   margin-bottom: 12px;
   background: color-mix(in srgb, var(--ca-bad) 10%, transparent);
+}
+
+/* A distribution of WSL agents may not be looked for in yet: said once, above the agents. */
+.cs-note.place {
+  margin-bottom: 10px;
+  background: color-mix(in srgb, var(--lume-color-text) 5%, transparent);
 }
 
 .cs-note .line {
@@ -595,6 +603,32 @@
   padding: 8px 12px;
 }
 
+/* The kit's switch at the size of the settings window's own, with a knob that stays light in
+   either state and either theme. */
+.cs-row .lk-switch {
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+  background-color: var(--cs-off);
+}
+
+.cs-row .lk-switch[aria-checked="true"] {
+  background-color: var(--lume-color-accent);
+}
+
+.cs-row .lk-switch-knob,
+.cs-row .lk-switch[aria-checked="true"] .lk-switch-knob {
+  width: 16px;
+  height: 16px;
+  background: var(--cs-knob);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--lume-color-overlay) 60%, transparent);
+  transition: transform 160ms var(--ca-ease);
+}
+
+.cs-row .lk-switch[aria-checked="true"] .lk-switch-knob {
+  transform: translateX(14px);
+}
+
 .cs-row .nm,
 .cs-prow .nm {
   flex: 1;
@@ -868,12 +902,13 @@
   font-size: 11px;
 }
 
-/* Effort: four steps, and a highlight that slides to the one chosen. */
+/* Effort: four steps of one width, that of the widest, and a highlight that slides to the one
+   chosen by its own width. */
 .cs-effort {
-  --step: 78px;
   position: relative;
   display: inline-grid;
-  grid-template-columns: repeat(4, var(--step));
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
   padding: 2px;
   border-radius: 8px;
   background: var(--cs-field);
@@ -884,12 +919,12 @@
   position: absolute;
   top: 2px;
   left: 2px;
-  width: var(--step);
+  width: calc((100% - 4px) / 4);
   height: 28px;
   border-radius: 6px;
   background: var(--cs-sel);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lume-color-text) 28%, transparent);
-  transform: translateX(calc(var(--at, 0) * var(--step)));
+  transform: translateX(calc(var(--at, 0) * 100%));
   transition:
     transform 220ms var(--ca-ease),
     opacity 120ms ease;
@@ -906,6 +941,8 @@
   justify-content: center;
   gap: 7px;
   height: 28px;
+  padding: 0 12px;
+  white-space: nowrap;
   color: var(--cs-fg3);
   font-size: 12px;
   transition: color 120ms ease;
@@ -1085,8 +1122,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .cs-effort {
-    --step: 52px;
+  .cs-effort button {
+    padding: 0 9px;
   }
 
   .cs-effort .cs-eff {

@@ -166,11 +166,47 @@ export type Row =
       readonly open: boolean;
     };
 
-/** The options of a host's menu: a folder only on this machine, whose dialog opens there. */
+/**
+ * The options of a host's menu: a folder on this machine or in a distribution of WSL, whose
+ * dialog opens there.
+ */
 export function optionsOf(kind: HostKind): OptionKind[] {
-  if (kind === "local") return ["folder", "empty"];
+  if (kind === "local" || kind === "wsl") return ["folder", "empty"];
   if (kind === "rex") return ["empty"];
   return [];
+}
+
+/** What a workspace's menu can do. */
+export type SpaceAction = "switch" | "new" | "rename" | "close" | "delete";
+
+/** An entry of a workspace's menu. */
+export interface SpaceMenuItem {
+  readonly id: SpaceAction;
+  readonly label: string;
+  readonly danger?: boolean;
+  readonly disabled?: boolean;
+  /** Why it cannot be chosen, where it cannot. */
+  readonly hint?: string;
+}
+
+/**
+ * The menu of one of this machine's workspaces. A server's sessions have none: they are the
+ * server's to rename and end. The workspace whose file holds the windows is closed with them, so
+ * it is neither closed nor deleted from here.
+ */
+export function spaceMenu(space: Space, agents: boolean): SpaceMenuItem[] {
+  if (space.rex !== undefined) return [];
+  const items: SpaceMenuItem[] = [];
+  if (!space.current) items.push({ id: "switch", label: space.open ? "Switch to" : "Open" });
+  items.push({ id: "new", label: agents ? "New session" : "New terminal" });
+  items.push({ id: "rename", label: "Rename…" });
+  if (space.open && space.holds !== true) items.push({ id: "close", label: "Close" });
+  items.push(
+    space.holds === true
+      ? { id: "delete", label: "Delete…", danger: true, disabled: true, hint: "Holds the windows" }
+      : { id: "delete", label: "Delete…", danger: true },
+  );
+  return items;
 }
 
 /** The rows' heights: a kind of row is one height, at each density. */

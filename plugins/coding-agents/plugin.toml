@@ -12,7 +12,7 @@
 schema = 1
 id = "addons.coding-agents"
 name = "Coding agents"
-version = "1.6.0"
+version = "1.7.0"
 description = "Your coding agents as terminals or as chats: Markdown, diffs, diagrams and approvals, with a switch between the two."
 icon = "icons/agents.svg"
 license = "Apache-2.0"
@@ -44,6 +44,7 @@ activation = [
   "onCommand:cli-list",
   "onSessionEvent:foreground",
   "onSessionEvent:state",
+  "onSessionEvent:command_started",
 ]
 
 [permissions]
@@ -76,6 +77,24 @@ activation = [
   "goose",
   "qwen",
   "cmd",
+]
+# The same programs in a distribution of WSL, where an agent can be installed too: run
+# there only once the user lets the plugin, on their press or as they open an agent there.
+"process.run-elsewhere" = [
+  "claude",
+  "claude-agent-acp",
+  "claude-code-acp",
+  "codex",
+  "codex-acp",
+  "pi",
+  "pi-acp",
+  "gemini",
+  "opencode",
+  "agy",
+  "copilot",
+  "cursor-agent",
+  "goose",
+  "qwen",
 ]
 # The names of the workspace's files, to mention one in a message, and the plugin's
 # own folder, where conversations are kept.

@@ -347,12 +347,13 @@ function tellSettings(): void {
 
 /**
  * Puts the sidebar where `position` says, in every window and in those that show it later.
- * At the start a hidden sidebar is left as it is: the user may just have opened it.
+ * At the start it is only moved, never opened or folded away: Lume keeps whether the user had it
+ * open, and the code may have been started by the user's own toggle, which opening would undo.
  */
 function place(position: Settings["position"], starting: boolean): void {
   if (starting && position === "hidden") return;
   lume.commands
-    .execute("lume.panel.place", { panel: PANEL, area: position })
+    .execute("lume.panel.place", { panel: PANEL, area: position, open: !starting })
     .catch(note("where the sidebar goes"));
 }
 
@@ -464,8 +465,12 @@ lume.views.handle(CALLS.unblockGit, async (args) => {
   await readGit();
 });
 
-lume.views.handle(CALLS.openFolder, async () => {
-  await lume.commands.execute("lume.workspace.open-folder");
+lume.views.handle(CALLS.openFolder, async (args) => {
+  // The dialog opens on the host asked for, where that is a distribution of WSL.
+  const host = (args as Record<string, Json> | null)?.["host"];
+  const wsl = typeof host === "string" && told.hosts.some((one) => one.id === host && one.kind === "wsl");
+  if (wsl) await lume.commands.execute("lume.workspace.open-folder", { host });
+  else await lume.commands.execute("lume.workspace.open-folder");
 });
 
 lume.views.handle(CALLS.emptyWorkspace, async (args) => {
@@ -475,13 +480,42 @@ lume.views.handle(CALLS.emptyWorkspace, async (args) => {
     await lume.hosts.show(host);
     return;
   }
-  if (found?.kind !== "local") {
+  if (found?.kind !== "local" && found?.kind !== "wsl") {
     throw new lume.LumeError("invalid", `workspaces are not added on ${found?.label ?? host} from here`);
   }
   const workspaces = await lume.workspace.list();
+  // One of a distribution starts its terminals there, in its user's home.
   await lume.commands.execute("lume.workspace.new", {
     name: freeName(workspaces.map((workspace) => workspace.name)),
+    ...(found.kind === "wsl" ? { host } : {}),
   });
+});
+
+// A workspace's menu. Renaming acts on the workspace in use, so the one asked for is put on show
+// first. Deleting is asked of the user by Lume itself; their no is no failure of the sidebar's.
+lume.views.handle(CALLS.renameWorkspace, async (args) => {
+  const name = text(args, "name");
+  const to = text(args, "to").trim();
+  if (to === "" || to === name) return null;
+  const inUse = told.workspaces.find((one) => one.current)?.name;
+  if (inUse !== name) await lume.commands.execute("lume.workspace.switch", { name });
+  await lume.commands.execute("lume.workspace.rename", { name: to });
+  return null;
+});
+
+lume.views.handle(CALLS.closeWorkspace, async (args) => {
+  await lume.commands.execute("lume.workspace.close", { name: text(args, "name") });
+  return null;
+});
+
+lume.views.handle(CALLS.deleteWorkspace, async (args) => {
+  try {
+    await lume.commands.execute("lume.workspace.delete", { name: text(args, "name") });
+  } catch (error) {
+    if (error instanceof lume.LumeError && error.code === "denied") return null;
+    throw error;
+  }
+  return null;
 });
 
 /** Opens a terminal in a workspace. The new tab is the workspace in use's: that one is put on show first. */
@@ -504,9 +538,14 @@ lume.views.handle(CALLS.newSession, async (args) => {
   }
   const workspace = told.workspaces.find((one) => one.name === name);
   if (!workspace?.current) await lume.commands.execute("lume.workspace.switch", { name });
+  const root = typeof workspace?.root === "string" && workspace.root !== "" ? workspace.root : undefined;
+  // A workspace of a distribution of WSL has its folder there: the agent runs there too.
+  const machine = root !== undefined && workspace?.host?.startsWith("wsl:") ? workspace.host : undefined;
+  const label = told.hosts.find((one) => one.id === machine)?.label ?? machine ?? "";
   await lume.services.call(AGENTS.plugin, AGENTS.start, {
     job: "sessions",
-    ...(typeof workspace?.root === "string" && workspace.root !== "" ? { cwd: workspace.root } : {}),
+    ...(root !== undefined ? { cwd: root } : {}),
+    ...(machine !== undefined ? { machine, label } : {}),
   });
 });
 

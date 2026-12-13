@@ -87,8 +87,11 @@ describe("the plugin's code and the page", () => {
     await settle(20);
   });
 
-  it("puts the sidebar where the settings say when it starts", () => {
-    expect(fake.commands).toContainEqual({ id: "lume.panel.place", args: { panel: "addons.sidebar.sidebar", area: "right" } });
+  it("moves the sidebar where the settings say when it starts, and leaves it open or put away", () => {
+    expect(fake.commands).toContainEqual({
+      id: "lume.panel.place",
+      args: { panel: "addons.sidebar.sidebar", area: "right", open: false },
+    });
   });
 
   it("gives the page the settings, and writes one at a time", async () => {
@@ -108,7 +111,7 @@ describe("the plugin's code and the page", () => {
     await settle(10);
     expect(fake.commands.slice(before)).toContainEqual({
       id: "lume.panel.place",
-      args: { panel: "addons.sidebar.sidebar", area: "hidden" },
+      args: { panel: "addons.sidebar.sidebar", area: "hidden", open: true },
     });
     const told = fake.posts.filter((post) => post.event === EVENTS.settings).at(-1)?.payload as Settings;
     expect(told.position).toBe("hidden");

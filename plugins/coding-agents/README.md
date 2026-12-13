@@ -68,10 +68,17 @@ terminal, once.
   the rest under **Agent**: a new conversation, starting the agent again.
 - An agent's pane is called by the agent's name and shows its picture, in its header, its tab
   and the corner it is put away in.
-- Agents run on this machine. An agent in a terminal that is somewhere else (in WSL, over SSH or
-  on a Rex server) is named with that machine where other plugins are told of it, as "Claude Code
-  on devbox", and stays a terminal: **UI** says it cannot run there, and leaves the terminal as it
-  is. Nothing is started in a folder of this machine in its place.
+- Agents run on this machine and in WSL. An agent in a terminal of a distribution of WSL is known
+  by what its shell says it runs, and **UI** has its chat run in that distribution, in the
+  terminal's folder there; back in a terminal, it runs there again. The switch is shown only where
+  the program the chat talks to is in that distribution. Lume asks you once per distribution to let
+  the plugin run the agents' programs there, as you open an agent there or press **Allow in** in
+  the settings; until then nothing is looked for there. The settings say which distributions each
+  agent was found in.
+- An agent in a terminal over SSH or on a Rex server is named with that machine where other
+  plugins are told of it, as "Claude Code on devbox", and stays a terminal: **UI** says it cannot
+  run there, and leaves the terminal as it is. Nothing is started in a folder of this machine in
+  its place.
   is carried over where the agent can list or load its sessions (chat) and resume one by id
   (terminal); otherwise the other side starts a new one and says so.
 
@@ -247,7 +254,7 @@ the agent that made the changes.
 
 - `sessions`: every open agent session, `{ id, pane, kind, agent?, label, title, cwd?, place?, busy? }`,
   where `kind` is `terminal` or `chat`. `list` stays as it was, with the terminals alone.
-  `cwd` is a folder of this machine. A terminal on another machine has `place` in its stead,
+  `cwd` is a folder of this machine. A terminal on another machine, WSL among them, has `place` in its stead,
   `{ machine, label, folder? }`, with the machine as Lume names it and the folder there, and its
   `label` names the machine.
 - `starts`: what a new session can be, `{ profile?, agent, label }`: the profiles first, then the
@@ -299,9 +306,10 @@ The text is said in it as soon as the agent is ready, and `outcome` then answers
 `failed` with the reason where the agent could not be started, wants you to sign in, or was not
 ready within two minutes. An agent that has only a terminal cannot be started this way.
 
-`start` and `run` take a `machine` (and its `label`) where the folder is one of another machine:
-they then fail as `agents.elsewhere`, with `{ machine, label }`, and start nothing, since agents
-run on this machine and that folder is not one of it.
+`start` and `run` take a `machine` (and its `label`) where the folder is one of another machine.
+In a distribution of WSL the agent runs there, in that folder. Over SSH or on a Rex server they
+fail as `agents.elsewhere`, with `{ machine, label }`, and start nothing. Without a folder, a
+workspace whose terminals start in a distribution has its agents run there, in its folder.
 
 `run` starts a run without a pane, and `result` gives its text since `after` (a place in the text,
 0 at first) with the place to ask from next as `at`. `result` is held open for some twenty seconds

@@ -35,6 +35,8 @@ export const CALLS = {
   settingsSet: "settings.set",
   /** Asks to be allowed to run the program of an agent the user added. */
   allow: "settings.allow",
+  /** Asks to be allowed to run the agents' programs in a distribution of WSL. */
+  allowOn: "settings.allow-on",
 } as const;
 
 /** The events the plugin's code sends its views. */
@@ -67,8 +69,8 @@ export const ERRORS = {
   noProfile: "agents.no-profile",
   unknown: "agents.unknown",
   /**
-   * What was asked for is on another machine, and agents run on this one; `data` is
-   * `{ machine, label }`.
+   * What was asked for is on a machine agents cannot run on: over SSH or on a Rex
+   * server, where agents run on this machine and in WSL only; `data` is `{ machine, label }`.
    */
   elsewhere: "agents.elsewhere",
 } as const;
@@ -237,6 +239,16 @@ export interface AgentRow {
   readonly installTui?: string;
   /** Where its models can be run, by the providers' names. */
   readonly providers: readonly string[];
+  /** The distributions of WSL its program was found in, by their names. */
+  readonly places?: readonly string[];
+}
+
+/** A distribution of WSL, where agents can run too. */
+export interface Distro {
+  readonly machine: string;
+  readonly label: string;
+  /** Whether the user let the plugin run the agents' programs there, so that it looked. */
+  readonly allowed: boolean;
 }
 
 /** What a profile can be set to for one agent and provider. */
@@ -272,6 +284,8 @@ export interface SettingsSnapshot {
   readonly fileJobs: readonly Job[];
   /** What is wrong with the profiles and jobs written in the configuration file. */
   readonly problems: readonly string[];
+  /** The distributions of WSL there are. */
+  readonly distros?: readonly Distro[];
 }
 
 // ---------------------------------------------------------------------------------
@@ -523,6 +537,11 @@ export interface ChatState {
   readonly fromTerminal?: boolean;
   /** The name of a first message the plugin's code holds for it, said once it is ready. */
   readonly kick?: string;
+  /**
+   * The distribution of WSL its agent runs in, by the machine's id, where it is not this
+   * machine: its folder is then a path there.
+   */
+  readonly machine?: string;
 }
 
 export interface SendArgs {

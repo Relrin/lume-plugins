@@ -55,6 +55,7 @@ async function start(def: AgentDef, conv = new Conversation(), env: Record<strin
     def,
     cwd,
     { STAND_IN_HOME: home, ...env },
+    undefined,
     {
       update: (_session, update) => conv.apply(update, Date.now()),
       permission: async () => ({ outcome: "selected", optionId: "yes" }),
@@ -110,13 +111,13 @@ describe("an agent's program, started", () => {
   });
 
   it("says apart a program that is missing and one that may not be run", async () => {
-    const missing = openLink(agent([], { acp: { program: "nowhere", args: [] } }), cwd, {}, {
+    const missing = openLink(agent([], { acp: { program: "nowhere", args: [] } }), cwd, {}, undefined, {
       update: () => {},
       permission: async () => ({ outcome: "cancelled" }),
       ended: () => {},
     });
     await expect(missing).rejects.toMatchObject({ kind: "not_found" });
-    const shut = openLink(agent([], { acp: { program: "standin-shut", args: [] }, acpFallbacks: ["nowhere"] }), cwd, {}, {
+    const shut = openLink(agent([], { acp: { program: "standin-shut", args: [] }, acpFallbacks: ["nowhere"] }), cwd, {}, undefined, {
       update: () => {},
       permission: async () => ({ outcome: "cancelled" }),
       ended: () => {},
@@ -125,8 +126,31 @@ describe("an agent's program, started", () => {
     await expect(shut).rejects.toMatchObject({ kind: "denied" });
   });
 
+  it("starts its program in the distribution it is asked to, and says where it may not run yet", async () => {
+    type Spawn = (program: string, args: string[], options: Record<string, unknown>) => Promise<unknown>;
+    const lume = (globalThis as unknown as { lume: { LumeError: new (code: string, message: string) => Error; process: { spawn: Spawn } } }).lume;
+    const spawn = lume.process.spawn;
+    const asked: Record<string, unknown>[] = [];
+    lume.process.spawn = async (_program, _args, options) => {
+      asked.push(options);
+      throw new lume.LumeError("machine_not_allowed", "not allowed on Debian");
+    };
+    try {
+      const there = openLink(agent(), "/home/me/proj", {}, "wsl:Debian", {
+        update: () => {},
+        permission: async () => ({ outcome: "cancelled" }),
+        ended: () => {},
+      });
+      await expect(there).rejects.toMatchObject({ kind: "machine" });
+      // Asked once: no other name is tried where the machine is what stands in the way.
+      expect(asked).toEqual([{ cwd: "/home/me/proj", machine: "wsl:Debian" }]);
+    } finally {
+      lume.process.spawn = spawn;
+    }
+  });
+
   it("says a program that is no agent did not answer as one, with what it wrote", async () => {
-    const noAgent = openLink(agent(["--version"]), cwd, {}, {
+    const noAgent = openLink(agent(["--version"]), cwd, {}, undefined, {
       update: () => {},
       permission: async () => ({ outcome: "cancelled" }),
       ended: () => {

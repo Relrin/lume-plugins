@@ -21,6 +21,10 @@ export const CALLS = {
   /** The settings page: the settings as they are, and one of them set. */
   settings: "settings",
   setSetting: "set-setting",
+  /** A workspace's menu: renamed, closed, deleted. */
+  renameWorkspace: "rename-workspace",
+  closeWorkspace: "close-workspace",
+  deleteWorkspace: "delete-workspace",
 } as const;
 
 /** The events the plugin's code sends its view. */
@@ -271,6 +275,8 @@ export interface Space {
   readonly open: boolean;
   /** Whether it is the one in use. */
   readonly current: boolean;
+  /** Whether its file holds the windows: it is closed with them, and cannot be closed or deleted alone. */
+  readonly holds?: boolean;
   /** For a Rex server's session: which server, and which session. */
   readonly rex?: { readonly host: string; readonly session: string };
   /** The folder git is asked about, where one is known. */

@@ -1,8 +1,9 @@
-// An agent in a terminal on another machine: told of with its machine, and never shown
-// as a chat, started or run in a folder of this machine in its place.
+// An agent in a terminal on another machine: told of with its machine. Over SSH or on a
+// server it is never shown as a chat, started or run in a folder of this machine in its
+// place; in a distribution of WSL it runs there, in that distribution's folder.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { askedElsewhere, cannotRunThere, elsewhereOf, namedWith } from "../src/host/services.ts";
+import { askedElsewhere, cannotRunThere, elsewhereOf, namedWith, programOfLine, runsIn } from "../src/host/services.ts";
 import { ERRORS } from "../src/shared.ts";
 
 class LumeError extends Error {
@@ -17,6 +18,7 @@ class LumeError extends Error {
 }
 
 const DEVBOX = { machine: "ssh:devbox", label: "devbox", kind: "ssh", folder: "/home/me/proj" };
+const UBUNTU = { machine: "wsl:Ubuntu", label: "Ubuntu", kind: "wsl", folder: "/home/me/proj" };
 
 /** A terminal that runs Claude Code, here or on devbox. */
 interface Session {
@@ -28,12 +30,26 @@ interface Session {
   place?: typeof DEVBOX;
 }
 
+/** A report of a session, as Lume sends it. */
+interface Report {
+  session: string;
+  pane?: string;
+  kind: string;
+  details: unknown;
+}
+
 interface Fake {
   sessions: Session[];
   /** What the layout was asked to do, and what the user was asked. */
   readonly layout: { type: string }[];
   readonly confirms: string[];
   readonly opened: unknown[];
+  /** The things put in panes' headers, as `<pane> <name>`. */
+  readonly headers: Set<string>;
+  /** The programs looked for, as `<machine> <program>`, and those that are there. */
+  readonly looked: string[];
+  there: (program: string, machine: string | undefined) => boolean;
+  report(report: Report): void;
   service(name: string, args?: unknown): Promise<unknown>;
   command(name: string, args?: unknown): Promise<unknown>;
 }
@@ -45,11 +61,16 @@ interface Fake {
 function installLume(sessions: Session[]): Fake {
   const services = new Map<string, (args: unknown) => unknown>();
   const commands = new Map<string, (args: unknown) => unknown>();
+  let onReport: (report: Report) => void = () => {};
   const fake: Fake = {
     sessions,
     layout: [],
     confirms: [],
     opened: [],
+    headers: new Set(),
+    looked: [],
+    there: () => true,
+    report: (report) => onReport(report),
     service: async (name, args = null) => services.get(name)?.(args),
     command: async (name, args = null) => commands.get(name)?.(args),
   };
@@ -66,8 +87,22 @@ function installLume(sessions: Session[]): Fake {
       },
       list: async () => [],
     },
-    workspace: { current: async () => ({ name: "proj", root: "C:\\code\\proj" }) },
-    sessions: { list: async () => fake.sessions },
+    workspace: { current: async () => ({ name: "proj", root: "C:\\code\\proj" }), list: async () => [] },
+    sessions: {
+      list: async () => fake.sessions,
+      onEvent: (handler: (report: Report) => void) => {
+        onReport = handler;
+        return { dispose: () => {} };
+      },
+    },
+    status: {
+      set: async (name: string, _value: unknown, pane: string) => {
+        fake.headers.add(`${pane} ${name}`);
+      },
+      clear: async (name: string, pane: string) => {
+        fake.headers.delete(`${pane} ${name}`);
+      },
+    },
     views: { instances: async () => [] },
     services: {
       export: (name: string, run: (args: unknown) => unknown) => {
@@ -82,7 +117,7 @@ function installLume(sessions: Session[]): Fake {
     layout: {
       apply: async (intent: { type: string }) => {
         fake.layout.push(intent);
-        return {};
+        return intent.type === "split" ? { created: { pane: "made" } } : {};
       },
     },
     ui: {
@@ -96,8 +131,12 @@ function installLume(sessions: Session[]): Fake {
       },
     },
     process: {
-      // Every program is there and says it is version 1.
-      run: async () => ({ stdout: "1.0.0\n", stderr: "", code: 0, timedOut: false, truncated: false }),
+      // A program that is there says it is version 1.
+      run: async (program: string, _args: string[], options: { machine?: string } = {}) => {
+        fake.looked.push(`${options.machine ?? "here"} ${program}`);
+        if (!fake.there(program, options.machine)) throw new LumeError("not_found", `no ${program}`);
+        return { stdout: "1.0.0\n", stderr: "", code: 0, timedOut: false, truncated: false };
+      },
     },
   };
   const quiet = (path: string) =>
@@ -149,6 +188,24 @@ describe("where a session is", () => {
     expect(() => cannotRunThere("The agent", { machine: "ssh:devbox", label: "devbox" })).toThrow(
       /cannot run on devbox/,
     );
+  });
+
+  it("lets an agent run here and in WSL, and nowhere else", () => {
+    expect(runsIn(undefined)).toBe(true);
+    expect(runsIn(UBUNTU)).toBe(true);
+    expect(runsIn(DEVBOX)).toBe(false);
+    expect(runsIn({ machine: "rex:a" })).toBe(false);
+  });
+
+  it("takes the program a command line runs", () => {
+    expect(programOfLine("claude")).toBe("claude");
+    expect(programOfLine("  claude --resume abc")).toBe("claude");
+    expect(programOfLine("ANTHROPIC_MODEL=x FOO=1 claude")).toBe("claude");
+    expect(programOfLine("exec env ~/.local/bin/claude -c")).toBe("claude");
+    expect(programOfLine("'/usr/bin/codex' exec")).toBe("codex");
+    expect(programOfLine("C:\\tools\\gemini.exe")).toBe("gemini.exe");
+    expect(programOfLine("   ")).toBeUndefined();
+    expect(programOfLine("FOO=1")).toBeUndefined();
   });
 });
 
@@ -204,5 +261,62 @@ describe("an agent in a terminal on another machine", () => {
       fake.service("run", { prompt: "Write a message.", cwd: "/home/me/proj", machine: "ssh:devbox" }),
     ).rejects.toMatchObject({ code: ERRORS.elsewhere });
     expect(fake.opened).toEqual([]);
+  });
+});
+
+describe("an agent in a distribution of WSL", () => {
+  beforeEach(() => {
+    // The terminal runs `wsl.exe`, whatever runs inside it: its shell says what that is.
+    fake.sessions.push({ session: "s3", pane: "wsl", program: "wsl", exited: false, place: UBUNTU });
+  });
+
+  const said = (command: string) =>
+    fake.report({ session: "s3", pane: "wsl", kind: "command_started", details: { command } });
+
+  it("is known by what its shell says it runs, with its distribution", async () => {
+    await start();
+    const before = (await fake.service("list")) as { pane: string }[];
+    expect(before.some((one) => one.pane === "wsl")).toBe(false);
+    said("CLAUDE_CONFIG_DIR=~/.c claude --resume");
+    const listed = (await fake.service("list")) as { pane: string; program: string; agent?: string; place?: unknown }[];
+    expect(listed.find((one) => one.pane === "wsl")).toMatchObject({
+      program: "claude",
+      agent: "claude",
+      place: { machine: "wsl:Ubuntu", label: "Ubuntu", folder: "/home/me/proj" },
+    });
+    // Once the command ends, the terminal runs no agent any more.
+    fake.report({ session: "s3", pane: "wsl", kind: "command_finished", details: { exit: 0 } });
+    const after = (await fake.service("list")) as { pane: string }[];
+    expect(after.some((one) => one.pane === "wsl")).toBe(false);
+  });
+
+  it("offers its chat only where the program the chat talks to is in that distribution", async () => {
+    fake.there = (program, machine) => machine === undefined || program === "claude";
+    await start();
+    said("claude");
+    await settle(80);
+    expect(fake.headers.has("wsl agent-settings")).toBe(true);
+    expect(fake.headers.has("wsl view")).toBe(false);
+    expect(fake.looked).toContain("wsl:Ubuntu claude-agent-acp");
+    // Here it is there: the terminal on this machine has the switch.
+    expect(fake.headers.has("here view")).toBe(true);
+  });
+
+  it("becomes a chat whose agent runs in the distribution, in the terminal's folder there", async () => {
+    await start();
+    said("claude");
+    await fake.command("to-ui", { pane: "wsl" });
+    expect(fake.confirms).toEqual(["Show Claude Code as a chat?"]);
+    const split = fake.layout.find((one) => one.type === "split") as unknown as {
+      content: { state: { cwd: string; machine: string } };
+    };
+    expect(split.content.state).toMatchObject({ cwd: "/home/me/proj", machine: "wsl:Ubuntu" });
+  });
+
+  it("has a new chat started in a folder of the distribution, with it", async () => {
+    await start();
+    await fake.service("start", { cwd: "/home/me/proj", machine: "wsl:Ubuntu", label: "Ubuntu" });
+    const [, options] = fake.opened[0] as [string, { state: { cwd: string; machine: string } }];
+    expect(options.state).toMatchObject({ cwd: "/home/me/proj", machine: "wsl:Ubuntu" });
   });
 });

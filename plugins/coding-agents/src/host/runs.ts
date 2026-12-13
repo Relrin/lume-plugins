@@ -29,6 +29,8 @@ export interface RunArgs {
   readonly prompt: string;
   /** The folder to work in; the workspace's where none is given. */
   readonly cwd?: string;
+  /** The distribution of WSL `cwd` is in, where it is one: the agent runs there. */
+  readonly machine?: string;
   readonly allow?: Allow;
 }
 
@@ -58,8 +60,9 @@ export interface Step {
 /** What runs need of the rest of the plugin. */
 export interface RunEnv {
   config(): Promise<Config>;
-  workspace(): Promise<{ key: string; name: string; root?: string }>;
-  found(agent: AgentDef): Promise<Found>;
+  /** The workspace in use; `machine` is the distribution of WSL its folder is in, where it is one. */
+  workspace(): Promise<{ key: string; name: string; root?: string; machine?: string }>;
+  found(agent: AgentDef, machine?: string): Promise<Found>;
   /** A folder to work in when neither the caller nor the workspace names one. */
   folder(): Promise<string | undefined>;
 }
@@ -163,9 +166,12 @@ export class Runs {
     const prompt = typeof args.prompt === "string" ? args.prompt : "";
     if (prompt.trim() === "") fail("invalid", "A run has a prompt.");
     if (prompt.length > this.limits.promptMax) fail("too_large", "That is more than a run is given at once.");
-    const picked = await this.pick(args);
     const workspace = await this.env.workspace();
-    const cwd = (typeof args.cwd === "string" && args.cwd !== "" ? args.cwd : undefined) ?? workspace.root ?? (await this.env.folder());
+    const named = typeof args.cwd === "string" && args.cwd !== "" ? args.cwd : undefined;
+    // A folder is taken with the machine it is on, never without it.
+    const machine = named !== undefined ? args.machine : workspace.root !== undefined ? workspace.machine : undefined;
+    const picked = await this.pick(args, machine);
+    const cwd = named ?? workspace.root ?? (await this.env.folder());
     if (!cwd) fail(ERRORS.noFolder, "There is no folder to work in: name one, or set the workspace's folder.");
     // Counted last, with nothing awaited after: two that start together are both counted.
     if (this.live >= this.limits.live) {
@@ -198,7 +204,7 @@ export class Runs {
         message: `The run was stopped: it took longer than ${Math.round(this.limits.wallMs / 60_000)} minutes.`,
       });
     }, this.limits.wallMs);
-    void this.go(run, picked.agent, cwd, prompt);
+    void this.go(run, picked.agent, cwd, machine, prompt);
     return { ticket: run.ticket, agent: picked.agent.id, ...(picked.profile ? { profile: picked.profile.id } : {}) };
   }
 
@@ -257,7 +263,7 @@ export class Runs {
   // ---- inside ------------------------------------------------------------------
 
   /** The agent and profile a run is with, from what was asked for. */
-  private async pick(args: RunArgs): Promise<{ agent: AgentDef; profile: Profile | null }> {
+  private async pick(args: RunArgs, machine: string | undefined): Promise<{ agent: AgentDef; profile: Profile | null }> {
     const config = await this.env.config();
     const workspace = await this.env.workspace();
     const agents = agentsOf(config).filter((agent) => enabled(config, workspace.key, agent.id));
@@ -271,7 +277,7 @@ export class Runs {
     } else {
       const job: Job = args.job ?? "sessions";
       // Only an agent that can be talked to without its terminal can be run.
-      const found = await Promise.all(agents.map((one) => this.env.found(one)));
+      const found = await Promise.all(agents.map((one) => this.env.found(one, machine)));
       const usable = (one: AgentDef) => {
         const at = agents.findIndex((other) => other.id === one.id);
         return one.acp !== null && at >= 0 && (found[at]?.acp === true || found[at]?.unknown === true);
@@ -294,7 +300,7 @@ export class Runs {
     return { agent, profile };
   }
 
-  private async go(run: Run, agent: AgentDef, cwd: string, prompt: string): Promise<void> {
+  private async go(run: Run, agent: AgentDef, cwd: string, machine: string | undefined, prompt: string): Promise<void> {
     const over = () => run.state !== "running";
     const launch = chatLaunch(agent, run.profile);
     const command = launch.command;
@@ -305,7 +311,7 @@ export class Runs {
     const conv = new Conversation();
     let link: Link;
     try {
-      link = await openLink({ ...agent, acp: command }, cwd, launch.env, {
+      link = await openLink({ ...agent, acp: command }, cwd, launch.env, machine, {
         update: (session, update) => {
           if (over() || (run.session !== undefined && session !== run.session)) return;
           this.took(run, conv, update);

@@ -11,6 +11,7 @@ import {
   optionsOf,
   type Row,
   sessionsTitle,
+  spaceMenu,
   splitBottomRows,
   splitTopRows,
   type Ui,
@@ -162,6 +163,7 @@ describe("the Workspaces tab", () => {
 
   it("opens a machine's menu with what can be done there", () => {
     expect(optionsOf("local")).toEqual(["folder", "empty"]);
+    expect(optionsOf("wsl")).toEqual(["folder", "empty"]);
     expect(optionsOf("rex")).toEqual(["empty"]);
     expect(optionsOf("ssh")).toEqual([]);
     const rows = workspaceRows(snapshot({ terminals: false }), ui({ menu: "local" }));
@@ -298,5 +300,42 @@ describe("row heights and times", () => {
     expect(ago(now - 4 * 60_000, now)).toBe("4m");
     expect(ago(now - 2 * 3_600_000, now)).toBe("2h");
     expect(ago(now - 3 * 24 * 3_600_000, now)).toBe("3d");
+  });
+});
+
+describe("a workspace's menu", () => {
+  const space = (more: Partial<Space>): Space => ({
+    key: "local:acme",
+    name: "acme",
+    letter: "A",
+    tint: 0,
+    open: true,
+    current: false,
+    items: [],
+    ...more,
+  });
+  const ids = (one: Space, agents = false) => spaceMenu(one, agents).map((item) => item.id);
+
+  it("closes and deletes a workspace open beside the one that holds the windows", () => {
+    expect(ids(space({}))).toEqual(["switch", "new", "rename", "close", "delete"]);
+    expect(spaceMenu(space({}), false)[0]?.label).toBe("Switch to");
+  });
+
+  it("offers no switch to the workspace in use, and opens a closed one", () => {
+    expect(ids(space({ current: true }))).toEqual(["new", "rename", "close", "delete"]);
+    const closed = spaceMenu(space({ open: false }), false);
+    expect(closed.map((item) => item.id)).toEqual(["switch", "new", "rename", "delete"]);
+    expect(closed[0]?.label).toBe("Open");
+  });
+
+  it("never closes or deletes the workspace that holds the windows", () => {
+    const holding = spaceMenu(space({ holds: true, current: true }), true);
+    expect(holding.map((item) => item.id)).toEqual(["new", "rename", "delete"]);
+    expect(holding[0]?.label).toBe("New session");
+    expect(holding.at(-1)).toMatchObject({ danger: true, disabled: true });
+  });
+
+  it("has nothing for a server's session", () => {
+    expect(ids(space({ rex: { host: "devbox", session: "s1" } }))).toEqual([]);
   });
 });

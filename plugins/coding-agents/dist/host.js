@@ -37,7 +37,9 @@
 		settingsGet: "settings.get",
 		settingsSet: "settings.set",
 		/** Asks to be allowed to run the program of an agent the user added. */
-		allow: "settings.allow"
+		allow: "settings.allow",
+		/** Asks to be allowed to run the agents' programs in a distribution of WSL. */
+		allowOn: "settings.allow-on"
 	};
 	/** The events the plugin's code sends its views. */
 	var EVENTS = {
@@ -68,8 +70,8 @@
 		noProfile: "agents.no-profile",
 		unknown: "agents.unknown",
 		/**
-		* What was asked for is on another machine, and agents run on this one; `data` is
-		* `{ machine, label }`.
+		* What was asked for is on a machine agents cannot run on: over SSH or on a Rex
+		* server, where agents run on this machine and in WSL only; `data` is `{ machine, label }`.
 		*/
 		elsewhere: "agents.elsewhere"
 	};
@@ -2240,9 +2242,10 @@
 	}
 	/**
 	* Starts an agent's protocol program in a folder and greets it. `env` is added to the
-	* program's environment.
+	* program's environment. With `machine`, a distribution of WSL, the program runs there
+	* and `cwd` is a folder there.
 	*/
-	async function openLink(agent, cwd, env, on) {
+	async function openLink(agent, cwd, env, machine, on) {
 		const command = agent.acp;
 		if (!command) throw new LinkFailure("not_found", `${agent.label} has no program that speaks the protocol`);
 		let spawned = null;
@@ -2251,14 +2254,16 @@
 		for (const name of [command.program, ...agent.acpFallbacks ?? []]) try {
 			spawned = await lume.process.spawn(name, [...command.args], {
 				cwd,
-				...Object.keys(env).length > 0 ? { env: { ...env } } : {}
+				...Object.keys(env).length > 0 ? { env: { ...env } } : {},
+				...machine === void 0 ? {} : { machine }
 			});
 			program = name;
 			break;
 		} catch (error) {
 			const code = codeOf$2(error);
 			if (code === "denied") denied = true;
-			else if (code !== "not_found") throw new LinkFailure("failed", messageOf$5(error), "", error);
+			else if (code === "machine_not_allowed") throw new LinkFailure("machine", messageOf$5(error), "", error);
+			else if (code !== "not_found" && code !== "program_missing") throw new LinkFailure("failed", messageOf$5(error), "", error);
 		}
 		if (!spawned) throw new LinkFailure(denied ? "denied" : "not_found", `\`${command.program}\` could not be run`);
 		const { process, stdin, stdout, stderr } = spawned;
@@ -2562,6 +2567,10 @@
 	var SAVE_MS = 1500;
 	/** The most of a conversation that is kept, as JSON. */
 	var KEPT_MAX = 15e5;
+	/** A distribution's name, from its machine's id: `wsl:me@Ubuntu` is Ubuntu. */
+	function machineName(machine) {
+		return machine.replace(/^wsl:/, "").replace(/^[^@]*@/, "");
+	}
 	function fail$3(code, message, data) {
 		throw new lume.LumeError(code, message, data);
 	}
@@ -2882,7 +2891,8 @@
 					...agent.env ?? {},
 					...command.env
 				},
-				title: `${agent.label}: ${method.name}`.slice(0, 80)
+				title: `${agent.label}: ${method.name}`.slice(0, 80),
+				...chat.machine ? { machine: chat.machine } : {}
 			};
 		}
 		/** A terminal the user signed in from ended: with 0 the conversation starts again. */
@@ -2920,6 +2930,7 @@
 				agent: chat.agent,
 				profile: chat.profile,
 				cwd: chat.cwd,
+				...chat.machine ? { machine: chat.machine } : {},
 				...chat.session && canResume(chat.agent) && chat.conv.blocks.some((block) => block.t === "user") ? { session: chat.session } : {}
 			};
 		}
@@ -2940,6 +2951,7 @@
 				agent: null,
 				profile: null,
 				cwd: void 0,
+				machine: void 0,
 				session: void 0,
 				fromTerminal: false,
 				conv: new Conversation(),
@@ -2989,7 +3001,9 @@
 			const wanted = state.agent ?? kept?.agent ?? profile?.agent;
 			chat.agent = agents.find((agent) => agent.id === wanted) ?? null;
 			chat.profile = profile;
+			const there = state.cwd !== void 0 ? state.machine : kept?.cwd !== void 0 ? kept.machine : workspace.root !== void 0 ? workspace.machine : void 0;
 			chat.cwd = state.cwd ?? kept?.cwd ?? workspace.root ?? await this.env.folder();
+			chat.machine = there;
 			chat.session = state.session ?? kept?.session;
 			chat.fromTerminal = state.fromTerminal === true;
 			chat.notesDue = kept?.notesDue === true;
@@ -3013,6 +3027,7 @@
 					...chat.agent ? { agent: chat.agent.id } : {},
 					...chat.profile ? { profile: chat.profile.id } : {},
 					...chat.cwd ? { cwd: chat.cwd } : {},
+					...chat.machine ? { machine: chat.machine } : {},
 					...chat.session ? { session: chat.session } : {},
 					...chat.conv.offer.title ? { title: chat.conv.offer.title } : {},
 					...chat.notesDue ? { notesDue: true } : {},
@@ -3028,11 +3043,11 @@
 				lume.log.warn(`a conversation could not be kept: ${messageOf$3(error)}`);
 			}
 		}
-		async choices() {
+		async choices(machine) {
 			const config = await this.env.config();
 			const workspace = await this.env.workspace();
 			const agents = agentsOf(config).filter((agent) => enabled(config, workspace.key, agent.id));
-			const found = await Promise.all(agents.map((agent) => this.env.found(agent)));
+			const found = await Promise.all(agents.map((agent) => this.env.found(agent, machine)));
 			return {
 				agents: agents.map((agent, index) => ({
 					id: agent.id,
@@ -3083,7 +3098,7 @@
 				chat: chat.id,
 				meta,
 				blocks: chat.conv.blocks,
-				choices: await this.choices(),
+				choices: await this.choices(chat.machine),
 				prefs: await this.env.prefs()
 			};
 		}
@@ -3182,7 +3197,7 @@
 			this.start(chat);
 		}
 		/** Starts the agent's program for a conversation and opens its session. */
-		async start(chat) {
+		async start(chat, asked = false) {
 			const agent = chat.agent;
 			if (!agent) return;
 			chat.phase = "starting";
@@ -3208,7 +3223,7 @@
 				link = await openLink({
 					...agent,
 					acp: command
-				}, cwd, launch.env, {
+				}, cwd, launch.env, chat.machine, {
 					update: (session, update) => {
 						if (chat.run !== run || chat.session !== void 0 && session !== chat.session) return;
 						chat.conv.apply(update, Date.now());
@@ -3233,8 +3248,16 @@
 				if (chat.run !== run) return;
 				chat.starting = null;
 				const kind = error instanceof LinkFailure ? error.kind : "failed";
-				if (kind === "denied") this.broken(chat, ERRORS.notAllowed, `Lume has not been allowed to run \`${command.program}\` for this plugin.`, "Allow it in the plugin's settings view, under the agent.");
-				else if (kind === "not_found") this.broken(chat, ERRORS.notInstalled, `\`${command.program}\` was not found on this machine.`, agent.install ? `Install it with: ${agent.install}` : `Install ${agent.label}, or change its command in the settings.`);
+				const machine = chat.machine;
+				if (kind === "machine" && machine !== void 0 && !asked && this.env.allowOn) {
+					if (await this.env.allowOn(machine).catch(() => false)) {
+						if (chat.run === run) this.start(chat, true);
+						return;
+					}
+				}
+				if (kind === "machine") this.broken(chat, ERRORS.notAllowed, `${agent.label} was not allowed to run in ${machine === void 0 ? "that distribution" : machineName(machine)}.`, "Allow it in the plugin's settings view, then start it again.");
+				else if (kind === "denied") this.broken(chat, ERRORS.notAllowed, `Lume has not been allowed to run \`${command.program}\` for this plugin.`, "Allow it in the plugin's settings view, under the agent.");
+				else if (kind === "not_found") this.broken(chat, ERRORS.notInstalled, `\`${command.program}\` was not found ${chat.machine === void 0 ? "on this machine" : `in ${machineName(chat.machine)}`}.`, agent.install ? `Install it with: ${agent.install}` : `Install ${agent.label}, or change its command in the settings.`);
 				else if (kind === "greeting") {
 					const said = error instanceof LinkFailure ? error.stderrTail : "";
 					this.broken(chat, ERRORS.protocol, `${agent.label} did not start a conversation: ${messageOf$3(error)}`, said !== "" ? said : void 0);
@@ -3623,9 +3646,11 @@
 			const prompt = typeof args.prompt === "string" ? args.prompt : "";
 			if (prompt.trim() === "") fail$2("invalid", "A run has a prompt.");
 			if (prompt.length > this.limits.promptMax) fail$2("too_large", "That is more than a run is given at once.");
-			const picked = await this.pick(args);
 			const workspace = await this.env.workspace();
-			const cwd = (typeof args.cwd === "string" && args.cwd !== "" ? args.cwd : void 0) ?? workspace.root ?? await this.env.folder();
+			const named = typeof args.cwd === "string" && args.cwd !== "" ? args.cwd : void 0;
+			const machine = named !== void 0 ? args.machine : workspace.root !== void 0 ? workspace.machine : void 0;
+			const picked = await this.pick(args, machine);
+			const cwd = named ?? workspace.root ?? await this.env.folder();
 			if (!cwd) fail$2(ERRORS.noFolder, "There is no folder to work in: name one, or set the workspace's folder.");
 			if (this.live >= this.limits.live) fail$2(ERRORS.busy, `${this.limits.live} runs are under way already. Wait for one to end.`);
 			this.serial += 1;
@@ -3655,7 +3680,7 @@
 					message: `The run was stopped: it took longer than ${Math.round(this.limits.wallMs / 6e4)} minutes.`
 				});
 			}, this.limits.wallMs);
-			this.go(run, picked.agent, cwd, prompt);
+			this.go(run, picked.agent, cwd, machine, prompt);
 			return {
 				ticket: run.ticket,
 				agent: picked.agent.id,
@@ -3713,7 +3738,7 @@
 			this.runs.clear();
 		}
 		/** The agent and profile a run is with, from what was asked for. */
-		async pick(args) {
+		async pick(args, machine) {
 			const config = await this.env.config();
 			const workspace = await this.env.workspace();
 			const agents = agentsOf(config).filter((agent) => enabled(config, workspace.key, agent.id));
@@ -3726,7 +3751,7 @@
 				if (!agent) fail$2(ERRORS.noProfile, `The agent of the profile ${profile.name} is turned off or is not there.`);
 			} else {
 				const job = args.job ?? "sessions";
-				const found = await Promise.all(agents.map((one) => this.env.found(one)));
+				const found = await Promise.all(agents.map((one) => this.env.found(one, machine)));
 				const usable = (one) => {
 					const at = agents.findIndex((other) => other.id === one.id);
 					return one.acp !== null && at >= 0 && (found[at]?.acp === true || found[at]?.unknown === true);
@@ -3743,7 +3768,7 @@
 				profile
 			};
 		}
-		async go(run, agent, cwd, prompt) {
+		async go(run, agent, cwd, machine, prompt) {
 			const over = () => run.state !== "running";
 			const launch = chatLaunch(agent, run.profile);
 			const command = launch.command;
@@ -3760,7 +3785,7 @@
 				link = await openLink({
 					...agent,
 					acp: command
-				}, cwd, launch.env, {
+				}, cwd, launch.env, machine, {
 					update: (session, update) => {
 						if (over() || run.session !== void 0 && session !== run.session) return;
 						this.took(run, conv, update);
@@ -4090,12 +4115,40 @@
 		return place === void 0 ? label : `${label} on ${place.label}`;
 	}
 	/**
-	* The failure of something that would run an agent for a terminal or a folder of another
-	* machine. Agents run on this machine, and a folder there is not one here: nothing is
-	* started, and nothing falls back to a folder of this machine.
+	* Whether an agent can run where a terminal or a folder is: on this machine, and in a
+	* distribution of WSL, which Lume reaches from this machine with the agent's input open.
+	* Over SSH and on a Rex server it cannot.
+	*/
+	function runsIn(place) {
+		return place === void 0 || place.machine.startsWith("wsl:");
+	}
+	/**
+	* The program a command line runs: its first word after any `NAME=value` and the words
+	* that only run what follows (`exec`, `env`, `command`, `nohup`, `time`), without its
+	* folder or quotes.
+	*/
+	function programOfLine(line) {
+		const words = line.trim().split(/\s+/);
+		for (const word of words) {
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
+			if ([
+				"exec",
+				"env",
+				"command",
+				"nohup",
+				"time"
+			].includes(word)) continue;
+			const name = word.replace(/^["']+|["']+$/g, "").replace(/\\/g, "/").split("/").pop() ?? "";
+			return name === "" ? void 0 : name;
+		}
+	}
+	/**
+	* The failure of something that would run an agent for a terminal or a folder of a
+	* machine it cannot run on. A folder there is not one here: nothing is started, and
+	* nothing falls back to a folder of this machine.
 	*/
 	function cannotRunThere(what, place) {
-		fail$1(ERRORS.elsewhere, `${what} cannot run on ${place.label}: agents run on this machine only.`, {
+		fail$1(ERRORS.elsewhere, `${what} cannot run on ${place.label}: agents run on this machine and in WSL only.`, {
 			machine: place.machine,
 			label: place.label
 		});
@@ -4230,12 +4283,18 @@
 	async function readConfig() {
 		return (await fromFile()).config;
 	}
+	/**
+	* The workspace in use. One whose terminals start in a distribution of WSL has its folder
+	* there: `machine` names the distribution, and its agents run there too.
+	*/
 	async function workspace() {
 		const current = await lume.workspace.current();
+		const host = current.root ? (await lume.workspace.list().catch(() => [])).find((one) => one.current)?.host : void 0;
 		return {
 			key: workspaceKey(current),
 			name: current.name,
-			...current.root ? { root: current.root } : {}
+			...current.root ? { root: current.root } : {},
+			...host?.startsWith("wsl:") ? { machine: host } : {}
 		};
 	}
 	async function prefs() {
@@ -4244,7 +4303,10 @@
 	async function fallbackView() {
 		return await lume.settings.get("default-view").catch(() => null) === "terminal" ? "terminal" : "ui";
 	}
-	/** Whether each program was found, what it said its version is, and when that was looked at. */
+	/**
+	* Whether each program was found, what it said its version is, and when that was looked
+	* at, by the machine it was looked for on (nothing for this one) and its name.
+	*/
 	var looked = /* @__PURE__ */ new Map();
 	var LOOK_AGAIN_MS = 12e4;
 	/** The first line a program answered `--version` with, where it is short enough to be one. */
@@ -4252,37 +4314,59 @@
 		const line = said.trim().split(/\r?\n/)[0]?.trim() ?? "";
 		return line !== "" && line.length <= 60 ? line : void 0;
 	}
-	/** Whether a program is on this machine: null when the plugin may not run it. */
-	async function onMachine(program) {
-		const known = looked.get(program);
+	/**
+	* Whether a program is on this machine, or on another one it may be run on (a
+	* distribution of WSL): null when the plugin may not run it there, or that machine
+	* cannot be reached now. Nothing asks the user here: a machine they have not let the
+	* plugin run programs on stays unknown until they do.
+	*/
+	async function onMachine(program, machine) {
+		const key = `${machine ?? ""}|${program}`;
+		const known = looked.get(key);
 		if (known && Date.now() - known.at < LOOK_AGAIN_MS) return known;
 		let found;
 		let version;
 		try {
 			const answered = await lume.process.run(program, ["--version"], {
-				timeoutMs: 4e3,
+				timeoutMs: machine === void 0 ? 4e3 : 1e4,
 				stdin: "",
-				maxOutput: 4096
+				maxOutput: 4096,
+				...machine === void 0 ? {} : { machine }
 			});
 			found = true;
 			version = versionOf(String(record(answered)["stdout"] ?? ""));
 		} catch (error) {
 			const code = codeOf(error);
-			found = code === "not_found" ? false : code === "denied" ? null : true;
+			found = MISSING.has(code) ? false : UNKNOWN.has(code) ? null : true;
 		}
 		const seen = {
 			at: Date.now(),
 			found,
 			...version !== void 0 ? { version } : {}
 		};
-		looked.set(program, seen);
+		looked.set(key, seen);
 		return seen;
 	}
-	async function foundOf(agent) {
-		const tui = await onMachine(agent.tui.program);
+	/** The failures that say a program is not there. */
+	var MISSING = /* @__PURE__ */ new Set(["not_found", "program_missing"]);
+	/** The failures that leave it unknown: the plugin may not run it, or the machine cannot be asked now. */
+	var UNKNOWN = /* @__PURE__ */ new Set([
+		"denied",
+		"machine_not_allowed",
+		"not_connected",
+		"sign_in",
+		"cannot_run",
+		"unavailable"
+	]);
+	/** Forgets what was found on a machine, once the user let the plugin run programs there. */
+	function lookAgainOn(machine) {
+		for (const key of [...looked.keys()]) if (key.startsWith(`${machine}|`)) looked.delete(key);
+	}
+	async function foundOf(agent, machine) {
+		const tui = await onMachine(agent.tui.program, machine);
 		let acp = false;
 		for (const program of agent.acp ? [agent.acp.program, ...agent.acpFallbacks ?? []] : []) {
-			acp = program === agent.tui.program ? tui.found : (await onMachine(program)).found;
+			acp = program === agent.tui.program ? tui.found : (await onMachine(program, machine)).found;
 			if (acp !== false) break;
 		}
 		return {
@@ -4327,7 +4411,17 @@
 		const current = file.config;
 		const here = await workspace();
 		const agents = agentsOf(current);
-		const found = await Promise.all(agents.map(foundOf));
+		const found = await Promise.all(agents.map((agent) => foundOf(agent)));
+		const distros = (await lume.machines.list().catch(() => [])).filter((one) => one.kind === "wsl").map((one) => ({
+			machine: one.machine,
+			label: one.label,
+			allowed: one.allowed
+		}));
+		const places = await Promise.all(agents.map(async (agent) => {
+			const there = [];
+			for (const distro of distros) if (distro.allowed && (await onMachine(agent.tui.program, distro.machine)).found === true) there.push(distro.label);
+			return there;
+		}));
 		const rows = agents.map((agent, index) => {
 			const original = BUILT_IN.find((one) => one.id === agent.id);
 			const changed = original !== void 0 && JSON.stringify(original) !== JSON.stringify(agent);
@@ -4346,7 +4440,8 @@
 					...agent.install ? { install: agent.install } : {}
 				} } : {},
 				...known?.installTui ? { installTui: known.installTui } : {},
-				providers: known?.providers ?? []
+				providers: known?.providers ?? [],
+				...(places[index] ?? []).length > 0 ? { places: places[index] } : {}
 			};
 		});
 		const usable = (agent) => {
@@ -4368,7 +4463,8 @@
 			providers: PROVIDERS,
 			lists: profileLists(agents, await readOffers()),
 			fileJobs: file.jobs,
-			problems: file.problems
+			problems: file.problems,
+			...distros.length > 0 ? { distros } : {}
 		};
 	}
 	/** A folder some terminal is in, for when the workspace has no folder of its own. */
@@ -4391,6 +4487,7 @@
 		config: readConfig,
 		workspace,
 		found: foundOf,
+		allowOn,
 		prefs,
 		folder: someFolder,
 		offered: (agent, provider, offer) => {
@@ -4420,6 +4517,24 @@
 	});
 	/** The program in the front of each session, as the sessions last reported it. */
 	var front = /* @__PURE__ */ new Map();
+	/**
+	* The program of the command line each session's shell runs now, as it said. In WSL the
+	* program in front is `wsl.exe` whatever runs inside: what the shell there said it runs
+	* is how an agent there is known.
+	*/
+	var lines = /* @__PURE__ */ new Map();
+	/** Takes what a session's shell said it runs, from a report of a command or of its whole state. */
+	function noteLine(session, kind, details) {
+		const told = record(details);
+		const command = kind === "state" ? record(told["command"]) : told;
+		const running = kind === "command_started" || kind === "state" && command["state"] === "running";
+		const line = command["command"];
+		const program = running && typeof line === "string" ? programOfLine(line) : void 0;
+		const before = lines.get(session);
+		if (program !== void 0) lines.set(session, program);
+		else if (kind !== "state" || told["command"] !== void 0) lines.delete(session);
+		return lines.get(session) !== before;
+	}
 	/** The terminals opened to sign in to an agent, by session: the conversation that waits, and the pane. */
 	var signIns = /* @__PURE__ */ new Map();
 	/** The code a session's program ended with, where it ended with one. */
@@ -4449,7 +4564,8 @@
 					...text("chat"),
 					...text("cwd"),
 					...text("session"),
-					...text("term")
+					...text("term"),
+					...text("machine")
 				});
 			}
 			records ??= read;
@@ -4485,7 +4601,11 @@
 				term: session.session
 			});
 			const def = known?.form === "terminal" ? defs.find((one) => one.id === known.agent) : void 0;
-			const running = [front.get(session.session), session.program].filter((program) => typeof program === "string").map(plain);
+			const running = [
+				front.get(session.session),
+				lines.get(session.session),
+				session.program
+			].filter((program) => typeof program === "string").map(plain);
 			const program = def ? plain(def.tui.program) : running.find((name) => names.includes(name));
 			if (program === void 0) continue;
 			const agent = def ?? defs.find((one) => plain(one.tui.program) === program);
@@ -4554,9 +4674,15 @@
 		const want = /* @__PURE__ */ new Map();
 		for (const agent of running) {
 			const def = defs.find((one) => one.id === agent.agent);
-			if (def) want.set(agent.pane, {
+			if (!def) continue;
+			let both = def.acp !== null && runsIn(agent.place);
+			if (both && agent.place !== void 0) {
+				const there = await foundOf(def, agent.place.machine);
+				both = there.acp || there.unknown === true;
+			}
+			want.set(agent.pane, {
 				form: "terminal",
-				both: def.acp !== null
+				both
 			});
 		}
 		for (const [pane, known] of await paneRecords()) if (known.form === "ui") want.set(pane, {
@@ -4614,6 +4740,9 @@
 		}, 600);
 	}
 	lume.sessions.onEvent((report) => {
+		if (report.kind === "command_started" || report.kind === "command_finished" || report.kind === "state") {
+			if (noteLine(report.session, report.kind, report.details)) offerSoon();
+		}
 		if (report.kind === "foreground") {
 			const details = report.details;
 			if (typeof details?.name === "string" && details.name !== "") front.set(report.session, details.name);
@@ -4621,6 +4750,7 @@
 			offerSoon();
 		} else if (report.kind === "exit") {
 			front.delete(report.session);
+			lines.delete(report.session);
 			offerSoon();
 			const signedIn = signIns.get(report.session);
 			if (signedIn !== void 0) {
@@ -4846,18 +4976,22 @@
 		if (text.length > TEXT_MAX) throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
 		const job = asked["job"];
 		const there = askedElsewhere(asked);
-		if (there) cannotRunThere("A new agent session", there);
+		if (there && !runsIn(there)) cannotRunThere("A new agent session", there);
+		const place = typeof asked["cwd"] === "string" && asked["cwd"] !== "" ? {
+			cwd: asked["cwd"],
+			...there ? { machine: there.machine } : {}
+		} : await folderForNew();
 		const current = await readConfig();
 		const here = await workspace();
 		const defs = agentsOf(current);
 		const found = /* @__PURE__ */ new Map();
-		await Promise.all(defs.map(async (agent) => found.set(agent.id, await foundOf(agent))));
+		await Promise.all(defs.map(async (agent) => found.set(agent.id, await foundOf(agent, place.machine))));
 		const picked = pickStart(current, here.key, (agent) => found.get(agent.id), {
 			...typeof asked["profile"] === "string" ? { profile: asked["profile"] } : {},
 			...typeof asked["agent"] === "string" ? { agent: asked["agent"] } : {},
 			...job === "review" || job === "commit" || job === "pr" || job === "sessions" ? { job } : {}
 		});
-		const cwd = typeof asked["cwd"] === "string" && asked["cwd"] !== "" ? asked["cwd"] : await folderForNew();
+		const cwd = place.cwd;
 		const ticket = newTicket();
 		const saying = text.trim() !== "";
 		const outcome = { state: saying ? "waiting" : "sent" };
@@ -4879,6 +5013,7 @@
 			agent: picked.agent.id,
 			...picked.profile ? { profile: picked.profile.id } : {},
 			cwd,
+			...place.machine ? { machine: place.machine } : {},
 			...saying ? { kick: ticket } : {}
 		};
 		let opened;
@@ -4919,13 +5054,14 @@
 	lume.services.export("run", async (args) => {
 		const asked = record(args);
 		const there = askedElsewhere(asked);
-		if (there) cannotRunThere("The agent", there);
+		if (there && !runsIn(there)) cannotRunThere("The agent", there);
 		const job = asked["job"];
 		return await runs.start({
 			prompt: typeof asked["prompt"] === "string" ? asked["prompt"] : "",
 			...typeof asked["profile"] === "string" ? { profile: asked["profile"] } : {},
 			...job === "review" || job === "commit" || job === "pr" || job === "sessions" ? { job } : {},
 			...typeof asked["cwd"] === "string" ? { cwd: asked["cwd"] } : {},
+			...there ? { machine: there.machine } : {},
 			allow: asked["allow"] === "profile" ? "profile" : "deny"
 		});
 	});
@@ -4997,10 +5133,22 @@
 		if (outcome.state !== "waiting") sends.delete(ticket);
 		return { ...outcome };
 	});
+	/** A folder of this machine to work in, for a terminal here that did not say its own. */
+	async function folderHere() {
+		const place = await folderForNew();
+		if (place.machine) fail(ERRORS.noFolder, "The terminal has not said which folder it is in.");
+		return place.cwd;
+	}
+	/** The folder a new session works in, and the distribution of WSL it is in, where it is one. */
 	async function folderForNew() {
-		const folder = (await workspace()).root ?? await someFolder();
+		const here = await workspace();
+		if (here.root) return {
+			cwd: here.root,
+			...here.machine ? { machine: here.machine } : {}
+		};
+		const folder = await someFolder();
 		if (!folder) fail(ERRORS.noFolder, "There is no folder to work in: set the workspace's folder, or open a terminal in the project first.");
-		return folder;
+		return { cwd: folder };
 	}
 	/**
 	* Opens a terminal that runs an agent's own program, beside a pane or in a tab, started
@@ -5009,20 +5157,29 @@
 	*/
 	async function openTerminal(agent, cwd, with_) {
 		const profile = with_.profile ?? null;
-		const launch = terminalLaunch(agent, profile, with_.session, onWindows(cwd));
+		const machine = with_.machine;
+		const launch = terminalLaunch(agent, profile, with_.session, machine === void 0 && onWindows(cwd));
+		const spawn = () => lume.sessions.spawn(void 0, {
+			program: agent.tui.program,
+			args: launch.args,
+			cwd,
+			...Object.keys(launch.env).length > 0 ? { env: launch.env } : {},
+			place: with_.beside === void 0 ? "tab" : "right",
+			...with_.beside === void 0 ? {} : { pane: with_.beside },
+			...machine === void 0 ? {} : { machine }
+		});
 		let opened;
 		try {
-			opened = await lume.sessions.spawn(void 0, {
-				program: agent.tui.program,
-				args: launch.args,
-				cwd,
-				...Object.keys(launch.env).length > 0 ? { env: launch.env } : {},
-				place: with_.beside === void 0 ? "tab" : "right",
-				...with_.beside === void 0 ? {} : { pane: with_.beside }
-			});
+			try {
+				opened = await spawn();
+			} catch (error) {
+				if (machine === void 0 || !notAllowedThere(error)) throw error;
+				if (!await allowOn(machine)) fail(ERRORS.notAllowed, `${agent.label} was not allowed to run there.`);
+				opened = await spawn();
+			}
 		} catch (error) {
 			const code = codeOf(error);
-			if (code === "not_found") fail(ERRORS.notInstalled, `\`${agent.tui.program}\` was not found on this machine.`);
+			if (code === "not_found") fail(ERRORS.notInstalled, `\`${agent.tui.program}\` was not found ${machine === void 0 ? "on this machine" : "there"}.`);
 			if (code === "denied") fail(ERRORS.notAllowed, `Lume has not been allowed to run \`${agent.tui.program}\` for this plugin. Allow it in the plugin's settings view.`);
 			throw error;
 		}
@@ -5033,7 +5190,8 @@
 			...profile ? { profile: profile.id } : {},
 			...with_.chat ? { chat: with_.chat } : {},
 			...with_.session ? { session: with_.session } : {},
-			...typeof opened.session === "string" ? { term: opened.session } : {}
+			...typeof opened.session === "string" ? { term: opened.session } : {},
+			...machine === void 0 ? {} : { machine }
 		});
 		await showHeader(opened.pane, "terminal", agent.acp !== null);
 		lume.layout.apply({
@@ -5064,7 +5222,7 @@
 		const fallback = await fallbackView();
 		let picked = resolve(current, here.key, fallback);
 		if (agentId === void 0 && profileId === void 0 && !picked.profile && !defaultsFor(current, here.key).agent) {
-			const found = await Promise.all(defs.map(foundOf));
+			const found = await Promise.all(defs.map((agent) => foundOf(agent)));
 			const usable = (agent) => {
 				const at = defs.findIndex((one) => one.id === agent.id);
 				return at >= 0 && Boolean(found[at]?.acp || found[at]?.tui);
@@ -5081,15 +5239,29 @@
 			await openChat({}, "Agent");
 			return;
 		}
-		const there = shown === "ui" ? await foundOf(agent) : null;
+		const place = await folderForNew();
+		const there = shown === "ui" ? await foundOf(agent, place.machine) : null;
 		if (shown === "terminal" || there !== null && there.tui && !there.acp && !there.unknown) {
-			await openTerminal(agent, await folderForNew(), { profile });
+			await openTerminal(agent, place.cwd, {
+				profile,
+				...place.machine ? { machine: place.machine } : {}
+			});
 			return;
 		}
 		await openChat({
 			agent: agent.id,
 			...profile ? { profile: profile.id } : {}
 		}, agent.label);
+	}
+	/** Whether a failure is that the user has yet to let the plugin run its programs on a machine. */
+	function notAllowedThere(error) {
+		return error instanceof lume.LumeError && error.code === "machine_not_allowed";
+	}
+	/** Asks the user to let the plugin run the agents' programs on a machine, as they asked for something there. */
+	async function allowOn(machine) {
+		const allowed = await lume.machines.allow(machine, "to run your coding agents there");
+		if (allowed) lookAgainOn(machine);
+		return allowed;
 	}
 	/** The pane a chat view was put in for a terminal, in the terminal's place. */
 	async function swapIn(old, made) {
@@ -5115,8 +5287,9 @@
 		return elsewhereOf((await lume.sessions.list().catch(() => [])).find((one) => one.pane === pane && !one.exited)?.place);
 	}
 	/**
-	* A terminal that runs an agent becomes that agent's chat, where the terminal was. A
-	* terminal on another machine cannot: the chat's agent runs on this machine.
+	* A terminal that runs an agent becomes that agent's chat, where the terminal was. One
+	* in a distribution of WSL has its chat's agent run there, in the same folder; one over
+	* SSH or on a Rex server cannot become a chat.
 	*/
 	async function toUi(pane) {
 		const current = await readConfig();
@@ -5127,9 +5300,19 @@
 		const agent = defs.find((one) => one.id === known?.agent) ?? defs.find((one) => running && plain(one.tui.program) === running.program);
 		if (!agent) fail(ERRORS.notRunning, "No coding agent that the plugin knows is running in that pane.");
 		const there = running?.place ?? await placeOfPane(pane);
-		if (there) cannotRunThere(`${agent.label} as a chat`, there);
+		if (there && !runsIn(there)) cannotRunThere(`${agent.label} as a chat`, there);
 		if (!agent.acp) fail(ERRORS.notInstalled, `${agent.label} has no program set that the chat can talk to. Set one in the plugin's settings view.`);
-		const cwd = running?.cwd ?? known?.cwd ?? await folderForNew();
+		if (there) {
+			let found = await foundOf(agent, there.machine);
+			if (!found.acp && found.unknown) {
+				if (!await allowOn(there.machine)) return;
+				found = await foundOf(agent, there.machine);
+			}
+			if (!found.acp) fail(ERRORS.notInstalled, `\`${agent.acp.program}\`, which the chat talks to, was not found on ${there.label}.`);
+		}
+		const folder = there ? there.folder ?? (known?.machine === there.machine ? known.cwd : void 0) : void 0;
+		if (there && folder === void 0) fail(ERRORS.noFolder, `The terminal on ${there.label} has not said which folder it is in.`);
+		const cwd = folder ?? running?.cwd ?? known?.cwd ?? await folderHere();
 		if (!await lume.ui.confirm(`Show ${agent.label} as a chat?`, known?.session || canResume(agent) ? "The agent's program in this terminal is ended, and the chat goes on with its conversation where the agent can hand it over." : "The agent's program in this terminal is ended. This agent cannot hand its conversation over, so the chat starts a new one.", { confirm: "Show as chat" })) return;
 		const state = {
 			...known?.chat ? { chat: known.chat } : {},
@@ -5137,6 +5320,7 @@
 			...known?.profile ? { profile: known.profile } : {},
 			cwd,
 			...known?.session ? { session: known.session } : {},
+			...there ? { machine: there.machine } : {},
 			fromTerminal: true
 		};
 		const made = record(record(await lume.layout.apply({
@@ -5157,7 +5341,8 @@
 			agent: agent.id,
 			cwd,
 			...known?.chat ? { chat: known.chat } : {},
-			...known?.profile ? { profile: known.profile } : {}
+			...known?.profile ? { profile: known.profile } : {},
+			...there ? { machine: there.machine } : {}
 		});
 		await showHeader(made, "ui", true);
 		await lume.layout.apply({
@@ -5180,7 +5365,8 @@
 				profile: released.profile,
 				chat: released.chat,
 				beside: pane,
-				...released.session ? { session: released.session } : {}
+				...released.session ? { session: released.session } : {},
+				...released.machine ? { machine: released.machine } : {}
 			});
 		} catch (error) {
 			await chats.restart(instance, false).catch(() => {});
@@ -5381,7 +5567,8 @@
 				cwd: terminal.cwd,
 				...Object.keys(terminal.env).length > 0 ? { env: terminal.env } : {},
 				place: from.pane === void 0 ? "tab" : "down",
-				...from.pane === void 0 ? {} : { pane: from.pane }
+				...from.pane === void 0 ? {} : { pane: from.pane },
+				...terminal.machine === void 0 ? {} : { machine: terminal.machine }
 			});
 		} catch (error) {
 			const code = codeOf(error);
@@ -5530,9 +5717,17 @@
 		if (typeof program !== "string" || !validProgram(program)) fail("invalid", "A program is named by its name alone, as `claude`: letters, digits and . _ + -.");
 		if (GRANTED.some((name) => plain(name) === plain(program))) return true;
 		const granted = await lume.permissions.request("process.run", [program], `to run ${program} as a coding agent you added`);
-		looked.delete(program);
+		looked.delete(`|${program}`);
 		if (granted) await settingsChanged();
 		return granted;
+	});
+	/** Asks the user, on their press, to let the plugin run the agents' programs in a distribution. */
+	lume.views.handle(CALLS.allowOn, async (args) => {
+		const machine = record(args)["machine"];
+		if (typeof machine !== "string" || !machine.startsWith("wsl:")) fail("invalid", "A distribution is named by its machine's id.");
+		const allowed = await allowOn(machine);
+		if (allowed) await settingsChanged();
+		return allowed;
 	});
 	lume.settings.onChange(() => {
 		merged = null;

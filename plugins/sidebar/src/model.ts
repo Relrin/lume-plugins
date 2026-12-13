@@ -49,6 +49,8 @@ export interface WorkspaceIn {
   readonly holds: boolean;
   readonly current: boolean;
   readonly root?: string | null;
+  /** The host its terminals start on, as a distribution of WSL; none for this machine. */
+  readonly host?: string | null;
 }
 
 /** A session as `sessions.list` gives it. */
@@ -204,15 +206,20 @@ function serverPlace(sessions: readonly SessionIn[]): Place | undefined {
 export function placesOf(told: Told): Place[] {
   const found = new Map<string, Place>();
   for (const workspace of told.workspaces) {
-    if (typeof workspace.root === "string" && workspace.root !== "" && (workspace.open || workspace.holds)) {
-      const place = { root: workspace.root };
-      found.set(placeKey(place), place);
-    }
+    const place = workspacePlace(workspace);
+    if (place !== undefined && (workspace.open || workspace.holds)) found.set(placeKey(place), place);
   }
   const shown = told.hosts.some((host) => host.kind === "rex" && host.sessions?.some((one) => one.shown));
   const there = shown ? serverPlace(told.sessions) : undefined;
   if (there !== undefined) found.set(placeKey(there), there);
   return [...found.values()];
+}
+
+/** A workspace's folder, on the machine its terminals start on. */
+function workspacePlace(workspace: WorkspaceIn): Place | undefined {
+  if (typeof workspace.root !== "string" || workspace.root === "") return undefined;
+  const machine = typeof workspace.host === "string" && workspace.host !== "" ? workspace.host : undefined;
+  return machine === undefined ? { root: workspace.root } : { machine, root: workspace.root };
 }
 
 /** The branches whose pull requests are to be asked for: each repository's own and its worktrees'. */
@@ -356,6 +363,8 @@ export function metaOf(host: HostIn): string {
 
 /** How a machine is reached, as its row shows it. */
 export function stateOf(host: HostIn): HostState {
+  // A distribution no session is in yet is there all the same.
+  if (host.kind === "wsl") return host.state === "idle" ? "idle" : "up";
   if (host.kind !== "rex") return "up";
   switch (host.state) {
     case "connected":
@@ -452,9 +461,9 @@ export function build(told: Told): Host[] {
   // With no window that has the keyboard, the workspace the application calls current
   // is the one in use.
   const inUse = told.focus?.workspace ?? told.workspaces.find((one) => one.current)?.name;
-  const local: Space[] = told.workspaces.map((workspace) => {
+  const spaceOf = (workspace: WorkspaceIn): Space => {
     const open = workspace.open || workspace.holds;
-    const place = typeof workspace.root === "string" && workspace.root !== "" ? { root: workspace.root } : undefined;
+    const place = workspacePlace(workspace);
     const found = gitOf(open ? place : undefined, told.git);
     const placed = intoTrees(open ? inOrder(byWorkspace.get(workspace.name) ?? []) : [], found.trees);
     return {
@@ -464,16 +473,27 @@ export function build(told: Told): Host[] {
       tint: tintOf(workspace.name),
       open,
       current: open && workspace.name === inUse,
+      ...(workspace.holds ? { holds: true } : {}),
       ...(place === undefined ? {} : { place }),
       ...(found.git === undefined ? {} : { git: found.git }),
       items: placed.items,
       trees: placed.trees,
       ...(open && spaceReviewers.has(workspace.name) ? { reviewers: spaceReviewers.get(workspace.name) ?? [] } : {}),
     };
-  });
+  };
+  // A workspace whose terminals start in a distribution is listed under it; one of a host
+  // that is not listed, under this machine.
+  const listed = new Set(told.hosts.filter((host) => host.kind === "wsl").map((host) => host.id));
+  const hostOf = (workspace: WorkspaceIn): string | undefined =>
+    typeof workspace.host === "string" && listed.has(workspace.host) ? workspace.host : undefined;
+  const local: Space[] = told.workspaces.filter((workspace) => hostOf(workspace) === undefined).map(spaceOf);
   return told.hosts.map((host) => {
     if (host.kind === "local") {
       return { id: host.id, kind: host.kind, label: host.label, meta: metaOf(host), state: "up", adds: true, spaces: local };
+    }
+    if (host.kind === "wsl") {
+      const spaces = told.workspaces.filter((workspace) => hostOf(workspace) === host.id).map(spaceOf);
+      return { id: host.id, kind: host.kind, label: host.label, meta: metaOf(host), state: stateOf(host), adds: true, spaces };
     }
     const spaces: Space[] = (host.sessions ?? []).map((session) => {
       const place = session.shown && host.kind === "rex" ? serverPlace(told.sessions) : undefined;

@@ -52,12 +52,37 @@ export function namedWith(label: string, place: Elsewhere | undefined): string {
 }
 
 /**
- * The failure of something that would run an agent for a terminal or a folder of another
- * machine. Agents run on this machine, and a folder there is not one here: nothing is
- * started, and nothing falls back to a folder of this machine.
+ * Whether an agent can run where a terminal or a folder is: on this machine, and in a
+ * distribution of WSL, which Lume reaches from this machine with the agent's input open.
+ * Over SSH and on a Rex server it cannot.
+ */
+export function runsIn(place: Pick<Elsewhere, "machine"> | undefined): boolean {
+  return place === undefined || place.machine.startsWith("wsl:");
+}
+
+/**
+ * The program a command line runs: its first word after any `NAME=value` and the words
+ * that only run what follows (`exec`, `env`, `command`, `nohup`, `time`), without its
+ * folder or quotes.
+ */
+export function programOfLine(line: string): string | undefined {
+  const words = line.trim().split(/\s+/);
+  for (const word of words) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
+    if (["exec", "env", "command", "nohup", "time"].includes(word)) continue;
+    const name = word.replace(/^["']+|["']+$/g, "").replace(/\\/g, "/").split("/").pop() ?? "";
+    return name === "" ? undefined : name;
+  }
+  return undefined;
+}
+
+/**
+ * The failure of something that would run an agent for a terminal or a folder of a
+ * machine it cannot run on. A folder there is not one here: nothing is started, and
+ * nothing falls back to a folder of this machine.
  */
 export function cannotRunThere(what: string, place: Pick<Elsewhere, "machine" | "label">): never {
-  fail(ERRORS.elsewhere, `${what} cannot run on ${place.label}: agents run on this machine only.`, {
+  fail(ERRORS.elsewhere, `${what} cannot run on ${place.label}: agents run on this machine and in WSL only.`, {
     machine: place.machine,
     label: place.label,
   });

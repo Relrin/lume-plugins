@@ -8,6 +8,7 @@ import {
   tileOf,
   letterOf,
   metaOf,
+  placesOf,
   stateOf,
   programName,
   settingsOf,
@@ -134,7 +135,7 @@ describe("the hosts", () => {
         hosts: [local, { ...rex, state: "failed" }, { id: "wsl:Ubuntu", kind: "wsl", label: "Ubuntu", state: "connected" }],
       }),
     );
-    expect(hosts.map((host) => host.adds)).toEqual([true, false, false]);
+    expect(hosts.map((host) => host.adds)).toEqual([true, false, true]);
     expect(build(told({ hosts: [local, { ...rex, state: "idle" }] }))[1]!.adds).toBe(true);
   });
 
@@ -144,12 +145,38 @@ describe("the hosts", () => {
     expect(stateOf({ ...rex, state: "waiting" })).toBe("waiting");
     expect(stateOf({ ...rex, state: "failed" })).toBe("offline");
     expect(stateOf({ ...rex, state: "idle" })).toBe("idle");
-    // Only a server is ever anything but reached.
+    // Only a server, or a distribution no session is in yet, is ever anything but reached.
     expect(stateOf({ id: "ssh:box", kind: "ssh", label: "box", state: "failed" })).toBe("up");
+    expect(stateOf({ id: "wsl:Ubuntu", kind: "wsl", label: "Ubuntu", state: "idle" })).toBe("idle");
+    expect(stateOf({ id: "wsl:Ubuntu", kind: "wsl", label: "Ubuntu", state: "connected" })).toBe("up");
     const [pc, server] = build(told({ hosts: [local, { ...rex, state: "failed", reason: "No route to host." }] }));
     expect(pc!.state).toBe("up");
     expect(server).toMatchObject({ state: "offline", reason: "No route to host." });
     expect(build(told())[1]!.reason).toBeUndefined();
+  });
+});
+
+describe("the workspaces of a distribution of WSL", () => {
+  const ubuntu: HostIn = { id: "wsl:Ubuntu", kind: "wsl", label: "Ubuntu", state: "idle" };
+  const workspaces = [
+    { name: "acme-api", open: true, holds: true, current: true },
+    { name: "site", open: true, holds: false, current: false, root: "/home/ana/site", host: "wsl:Ubuntu" },
+    { name: "lost", open: false, holds: false, current: false, host: "wsl:Gone" },
+  ];
+
+  it("are listed under it, and one of a distribution that is gone under this machine", () => {
+    const [pc, wsl] = build(told({ hosts: [local, ubuntu], workspaces }));
+    expect(pc!.spaces.map((space) => space.name)).toEqual(["acme-api", "lost"]);
+    expect(wsl).toMatchObject({ kind: "wsl", state: "idle", adds: true, meta: "WSL" });
+    expect(wsl!.spaces.map((space) => [space.name, space.place])).toEqual([
+      ["site", { machine: "wsl:Ubuntu", root: "/home/ana/site" }],
+    ]);
+  });
+
+  it("have their folders looked at on the distribution", () => {
+    expect(placesOf(told({ hosts: [local, ubuntu], workspaces }))).toEqual([
+      { machine: "wsl:Ubuntu", root: "/home/ana/site" },
+    ]);
   });
 });
 

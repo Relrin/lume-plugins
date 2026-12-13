@@ -41,8 +41,10 @@ import { byAgent, shownMethods, signInCommand, usable } from "./signin.ts";
 /** What the conversations need of the rest of the plugin. */
 export interface Env {
   config(): Promise<Config>;
-  workspace(): Promise<{ key: string; name: string; root?: string }>;
-  found(agent: AgentDef): Promise<Found>;
+  /** The workspace in use; `machine` is the distribution of WSL its folder is in, where it is one. */
+  workspace(): Promise<{ key: string; name: string; root?: string; machine?: string }>;
+  /** Whether an agent's programs are on this machine, or on the machine named. */
+  found(agent: AgentDef, machine?: string): Promise<Found>;
   prefs(): Promise<Prefs>;
   /** A folder to work in when neither the view nor the workspace names one. */
   folder(): Promise<string | undefined>;
@@ -52,6 +54,11 @@ export interface Env {
   recent?: { of(agent: string): readonly string[]; picked(agent: string, model: string): void };
   /** Something about a conversation changed that other plugins may be told. */
   changed?(): void;
+  /**
+   * Asks the user to let the plugin run the agents' programs in a distribution of WSL,
+   * for a conversation they opened there; whether they did.
+   */
+  allowOn?(machine: string): Promise<boolean>;
 }
 
 /** What a running agent offers, as it is kept for choosing from when none runs. */
@@ -79,6 +86,8 @@ export interface TerminalSignIn {
   readonly env: Record<string, string>;
   /** The agent's name and the way's, for the terminal's title. */
   readonly title: string;
+  /** The distribution of WSL it runs in, where the conversation's agent runs there. */
+  readonly machine?: string;
 }
 
 interface Chat {
@@ -86,6 +95,8 @@ interface Chat {
   agent: AgentDef | null;
   profile: Profile | null;
   cwd: string | undefined;
+  /** The distribution of WSL its agent runs in; its folder is a path there. */
+  machine: string | undefined;
   session: string | undefined;
   fromTerminal: boolean;
   conv: Conversation;
@@ -154,10 +165,16 @@ interface Kept {
   agent?: string;
   profile?: string;
   cwd?: string;
+  machine?: string;
   session?: string;
   title?: string;
   notesDue?: boolean;
   blocks: Block[];
+}
+
+/** A distribution's name, from its machine's id: `wsl:me@Ubuntu` is Ubuntu. */
+function machineName(machine: string): string {
+  return machine.replace(/^wsl:/, "").replace(/^[^@]*@/, "");
 }
 
 function fail(code: string, message: string, data?: unknown): never {
@@ -505,6 +522,7 @@ export class Chats {
       args: command.args,
       env: { ...(agent.env ?? {}), ...command.env },
       title: `${agent.label}: ${method.name}`.slice(0, 80),
+      ...(chat.machine ? { machine: chat.machine } : {}),
     };
   }
 
@@ -535,7 +553,7 @@ export class Chats {
    */
   async release(
     instance: string,
-  ): Promise<{ chat: string; agent: AgentDef; profile: Profile | null; cwd: string; session?: string }> {
+  ): Promise<{ chat: string; agent: AgentDef; profile: Profile | null; cwd: string; session?: string; machine?: string }> {
     const chat = this.of(instance);
     if (!chat.agent || !chat.cwd) fail(ERRORS.notRunning, "There is no agent to show in a terminal.");
     if (chat.phase === "working") fail(ERRORS.busy, "The agent is working. Stop it first, or wait.");
@@ -548,6 +566,7 @@ export class Chats {
       agent: chat.agent,
       profile: chat.profile,
       cwd: chat.cwd,
+      ...(chat.machine ? { machine: chat.machine } : {}),
       // An agent keeps a conversation once something was said in it: one that is still
       // empty is not there for the terminal to go on with, and is started anew.
       ...(chat.session && canResume(chat.agent) && chat.conv.blocks.some((block) => block.t === "user")
@@ -577,6 +596,7 @@ export class Chats {
       agent: null,
       profile: null,
       cwd: undefined,
+      machine: undefined,
       session: undefined,
       fromTerminal: false,
       conv: new Conversation(),
@@ -628,7 +648,17 @@ export class Chats {
     const wanted = state.agent ?? kept?.agent ?? profile?.agent;
     chat.agent = agents.find((agent) => agent.id === wanted) ?? null;
     chat.profile = profile;
+    // A folder of a distribution is kept with it: one is never taken without the other.
+    const there =
+      state.cwd !== undefined
+        ? state.machine
+        : kept?.cwd !== undefined
+          ? kept.machine
+          : workspace.root !== undefined
+            ? workspace.machine
+            : undefined;
     chat.cwd = state.cwd ?? kept?.cwd ?? workspace.root ?? (await this.env.folder());
+    chat.machine = there;
     chat.session = state.session ?? kept?.session;
     chat.fromTerminal = state.fromTerminal === true;
     chat.notesDue = kept?.notesDue === true;
@@ -654,6 +684,7 @@ export class Chats {
         ...(chat.agent ? { agent: chat.agent.id } : {}),
         ...(chat.profile ? { profile: chat.profile.id } : {}),
         ...(chat.cwd ? { cwd: chat.cwd } : {}),
+        ...(chat.machine ? { machine: chat.machine } : {}),
         ...(chat.session ? { session: chat.session } : {}),
         ...(chat.conv.offer.title ? { title: chat.conv.offer.title } : {}),
         ...(chat.notesDue ? { notesDue: true } : {}),
@@ -671,11 +702,11 @@ export class Chats {
     }
   }
 
-  private async choices(): Promise<Choices> {
+  private async choices(machine: string | undefined): Promise<Choices> {
     const config = await this.env.config();
     const workspace = await this.env.workspace();
     const agents = agentsOf(config).filter((agent) => enabled(config, workspace.key, agent.id));
-    const found = await Promise.all(agents.map((agent) => this.env.found(agent)));
+    const found = await Promise.all(agents.map((agent) => this.env.found(agent, machine)));
     return {
       agents: agents.map((agent, index) => ({ id: agent.id, label: agent.label, found: found[index] as Found })),
       profiles: config.profiles.filter((profile) => agents.some((agent) => agent.id === profile.agent)),
@@ -720,7 +751,7 @@ export class Chats {
       chat: chat.id,
       meta,
       blocks: chat.conv.blocks,
-      choices: await this.choices(),
+      choices: await this.choices(chat.machine),
       prefs: await this.env.prefs(),
     };
   }
@@ -824,7 +855,7 @@ export class Chats {
   }
 
   /** Starts the agent's program for a conversation and opens its session. */
-  private async start(chat: Chat): Promise<void> {
+  private async start(chat: Chat, asked = false): Promise<void> {
     const agent = chat.agent;
     if (!agent) return;
     chat.phase = "starting";
@@ -859,7 +890,7 @@ export class Chats {
 
     let link: Link;
     try {
-      link = await openLink({ ...agent, acp: command }, cwd, launch.env, {
+      link = await openLink({ ...agent, acp: command }, cwd, launch.env, chat.machine, {
         update: (session, update) => {
           if (chat.run !== run || (chat.session !== undefined && session !== chat.session)) return;
           chat.conv.apply(update, Date.now());
@@ -885,7 +916,22 @@ export class Chats {
       if (chat.run !== run) return;
       chat.starting = null;
       const kind = error instanceof LinkFailure ? error.kind : "failed";
-      if (kind === "denied") {
+      const machine = chat.machine;
+      if (kind === "machine" && machine !== undefined && !asked && this.env.allowOn) {
+        // The user opened the conversation there: they are asked once, and it starts if they agree.
+        if (await this.env.allowOn(machine).catch(() => false)) {
+          if (chat.run === run) void this.start(chat, true);
+          return;
+        }
+      }
+      if (kind === "machine") {
+        this.broken(
+          chat,
+          ERRORS.notAllowed,
+          `${agent.label} was not allowed to run in ${machine === undefined ? "that distribution" : machineName(machine)}.`,
+          "Allow it in the plugin's settings view, then start it again.",
+        );
+      } else if (kind === "denied") {
         this.broken(
           chat,
           ERRORS.notAllowed,
@@ -896,7 +942,7 @@ export class Chats {
         this.broken(
           chat,
           ERRORS.notInstalled,
-          `\`${command.program}\` was not found on this machine.`,
+          `\`${command.program}\` was not found ${chat.machine === undefined ? "on this machine" : `in ${machineName(chat.machine)}`}.`,
           agent.install ? `Install it with: ${agent.install}` : `Install ${agent.label}, or change its command in the settings.`,
         );
       } else if (kind === "greeting") {

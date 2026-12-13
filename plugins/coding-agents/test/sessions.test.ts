@@ -65,7 +65,7 @@ function installLume(sessions: Session[]): Fake {
       },
       list: async () => [],
     },
-    workspace: { current: async () => ({ name: "proj", root: "C:\\code\\proj" }) },
+    workspace: { current: async () => ({ name: "proj", root: "C:\\code\\proj" }), list: async () => [] },
     sessions: {
       list: async () => fake.sessions,
       onEvent: (listener: typeof onReport) => {

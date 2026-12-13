@@ -21,7 +21,11 @@
 		unblockGit: "unblock-git",
 		/** The settings page: the settings as they are, and one of them set. */
 		settings: "settings",
-		setSetting: "set-setting"
+		setSetting: "set-setting",
+		/** A workspace's menu: renamed, closed, deleted. */
+		renameWorkspace: "rename-workspace",
+		closeWorkspace: "close-workspace",
+		deleteWorkspace: "delete-workspace"
 	};
 	/** The events the plugin's code sends its view. */
 	var EVENTS = {
@@ -150,13 +154,22 @@
 	/** The folders git is to be asked about: each open workspace's, and a server's shown session's, once. */
 	function placesOf(told) {
 		const found = /* @__PURE__ */ new Map();
-		for (const workspace of told.workspaces) if (typeof workspace.root === "string" && workspace.root !== "" && (workspace.open || workspace.holds)) {
-			const place = { root: workspace.root };
-			found.set(placeKey(place), place);
+		for (const workspace of told.workspaces) {
+			const place = workspacePlace(workspace);
+			if (place !== void 0 && (workspace.open || workspace.holds)) found.set(placeKey(place), place);
 		}
 		const there = told.hosts.some((host) => host.kind === "rex" && host.sessions?.some((one) => one.shown)) ? serverPlace(told.sessions) : void 0;
 		if (there !== void 0) found.set(placeKey(there), there);
 		return [...found.values()];
+	}
+	/** A workspace's folder, on the machine its terminals start on. */
+	function workspacePlace(workspace) {
+		if (typeof workspace.root !== "string" || workspace.root === "") return void 0;
+		const machine = typeof workspace.host === "string" && workspace.host !== "" ? workspace.host : void 0;
+		return machine === void 0 ? { root: workspace.root } : {
+			machine,
+			root: workspace.root
+		};
 	}
 	/** The branches whose pull requests are to be asked for: each repository's own and its worktrees'. */
 	function pullsOf(repos) {
@@ -338,6 +351,7 @@
 	}
 	/** How a machine is reached, as its row shows it. */
 	function stateOf(host) {
+		if (host.kind === "wsl") return host.state === "idle" ? "idle" : "up";
 		if (host.kind !== "rex") return "up";
 		switch (host.state) {
 			case "connected": return "up";
@@ -422,9 +436,9 @@
 			spaceReviewers.set(workspace, [...spaceReviewers.get(workspace) ?? [], reviewerItem(reviewer)]);
 		}
 		const inUse = told.focus?.workspace ?? told.workspaces.find((one) => one.current)?.name;
-		const local = told.workspaces.map((workspace) => {
+		const spaceOf = (workspace) => {
 			const open = workspace.open || workspace.holds;
-			const place = typeof workspace.root === "string" && workspace.root !== "" ? { root: workspace.root } : void 0;
+			const place = workspacePlace(workspace);
 			const found = gitOf(open ? place : void 0, told.git);
 			const placed = intoTrees(open ? inOrder(byWorkspace.get(workspace.name) ?? []) : [], found.trees);
 			return {
@@ -434,13 +448,17 @@
 				tint: tintOf(workspace.name),
 				open,
 				current: open && workspace.name === inUse,
+				...workspace.holds ? { holds: true } : {},
 				...place === void 0 ? {} : { place },
 				...found.git === void 0 ? {} : { git: found.git },
 				items: placed.items,
 				trees: placed.trees,
 				...open && spaceReviewers.has(workspace.name) ? { reviewers: spaceReviewers.get(workspace.name) ?? [] } : {}
 			};
-		});
+		};
+		const listed = new Set(told.hosts.filter((host) => host.kind === "wsl").map((host) => host.id));
+		const hostOf = (workspace) => typeof workspace.host === "string" && listed.has(workspace.host) ? workspace.host : void 0;
+		const local = told.workspaces.filter((workspace) => hostOf(workspace) === void 0).map(spaceOf);
 		return told.hosts.map((host) => {
 			if (host.kind === "local") return {
 				id: host.id,
@@ -451,6 +469,18 @@
 				adds: true,
 				spaces: local
 			};
+			if (host.kind === "wsl") {
+				const spaces = told.workspaces.filter((workspace) => hostOf(workspace) === host.id).map(spaceOf);
+				return {
+					id: host.id,
+					kind: host.kind,
+					label: host.label,
+					meta: metaOf(host),
+					state: stateOf(host),
+					adds: true,
+					spaces
+				};
+			}
 			const spaces = (host.sessions ?? []).map((session) => {
 				const place = session.shown && host.kind === "rex" ? serverPlace(told.sessions) : void 0;
 				const found = gitOf(place, told.git);
@@ -822,13 +852,15 @@
 	}
 	/**
 	* Puts the sidebar where `position` says, in every window and in those that show it later.
-	* At the start a hidden sidebar is left as it is: the user may just have opened it.
+	* At the start it is only moved, never opened or folded away: Lume keeps whether the user had it
+	* open, and the code may have been started by the user's own toggle, which opening would undo.
 	*/
 	function place(position, starting) {
 		if (starting && position === "hidden") return;
 		lume.commands.execute("lume.panel.place", {
 			panel: PANEL,
-			area: position
+			area: position,
+			open: !starting
 		}).catch(note("where the sidebar goes"));
 	}
 	lume.settings.onChange((given) => {
@@ -913,8 +945,10 @@
 		});
 		await readGit();
 	});
-	lume.views.handle(CALLS.openFolder, async () => {
-		await lume.commands.execute("lume.workspace.open-folder");
+	lume.views.handle(CALLS.openFolder, async (args) => {
+		const host = args?.["host"];
+		if (typeof host === "string" && told.hosts.some((one) => one.id === host && one.kind === "wsl")) await lume.commands.execute("lume.workspace.open-folder", { host });
+		else await lume.commands.execute("lume.workspace.open-folder");
 	});
 	lume.views.handle(CALLS.emptyWorkspace, async (args) => {
 		const host = text(args, "host");
@@ -923,9 +957,33 @@
 			await lume.hosts.show(host);
 			return;
 		}
-		if (found?.kind !== "local") throw new lume.LumeError("invalid", `workspaces are not added on ${found?.label ?? host} from here`);
+		if (found?.kind !== "local" && found?.kind !== "wsl") throw new lume.LumeError("invalid", `workspaces are not added on ${found?.label ?? host} from here`);
 		const workspaces = await lume.workspace.list();
-		await lume.commands.execute("lume.workspace.new", { name: freeName(workspaces.map((workspace) => workspace.name)) });
+		await lume.commands.execute("lume.workspace.new", {
+			name: freeName(workspaces.map((workspace) => workspace.name)),
+			...found.kind === "wsl" ? { host } : {}
+		});
+	});
+	lume.views.handle(CALLS.renameWorkspace, async (args) => {
+		const name = text(args, "name");
+		const to = text(args, "to").trim();
+		if (to === "" || to === name) return null;
+		if (told.workspaces.find((one) => one.current)?.name !== name) await lume.commands.execute("lume.workspace.switch", { name });
+		await lume.commands.execute("lume.workspace.rename", { name: to });
+		return null;
+	});
+	lume.views.handle(CALLS.closeWorkspace, async (args) => {
+		await lume.commands.execute("lume.workspace.close", { name: text(args, "name") });
+		return null;
+	});
+	lume.views.handle(CALLS.deleteWorkspace, async (args) => {
+		try {
+			await lume.commands.execute("lume.workspace.delete", { name: text(args, "name") });
+		} catch (error) {
+			if (error instanceof lume.LumeError && error.code === "denied") return null;
+			throw error;
+		}
+		return null;
 	});
 	/** Opens a terminal in a workspace. The new tab is the workspace in use's: that one is put on show first. */
 	async function newTerminal(name) {
@@ -943,9 +1001,16 @@
 		}
 		const workspace = told.workspaces.find((one) => one.name === name);
 		if (!workspace?.current) await lume.commands.execute("lume.workspace.switch", { name });
+		const root = typeof workspace?.root === "string" && workspace.root !== "" ? workspace.root : void 0;
+		const machine = root !== void 0 && workspace?.host?.startsWith("wsl:") ? workspace.host : void 0;
+		const label = told.hosts.find((one) => one.id === machine)?.label ?? machine ?? "";
 		await lume.services.call(AGENTS.plugin, AGENTS.start, {
 			job: "sessions",
-			...typeof workspace?.root === "string" && workspace.root !== "" ? { cwd: workspace.root } : {}
+			...root !== void 0 ? { cwd: root } : {},
+			...machine !== void 0 ? {
+				machine,
+				label
+			} : {}
 		});
 	});
 	lume.views.handle(CALLS.openUrl, async (args) => {

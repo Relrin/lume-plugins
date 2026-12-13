@@ -86,6 +86,21 @@ describe("the sidebar's code", () => {
     expect(fake.shown.at(-1)).toEqual({ host: "rex:box" });
   });
 
+  it("begins a workspace of a distribution of WSL, and opens the folder dialog there", async () => {
+    fake.tell("hosts", [
+      { id: "local", kind: "local", label: "This PC", state: "connected" },
+      { id: "wsl:Ubuntu", kind: "wsl", label: "Ubuntu", state: "idle" },
+    ]);
+    await settle(30);
+    await fake.call(CALLS.emptyWorkspace, { host: "wsl:Ubuntu" });
+    expect(fake.commands.at(-1)).toMatchObject({ id: "lume.workspace.new", args: { host: "wsl:Ubuntu" } });
+    await fake.call(CALLS.openFolder, { host: "wsl:Ubuntu" });
+    expect(fake.commands.at(-1)).toEqual({ id: "lume.workspace.open-folder", args: { host: "wsl:Ubuntu" } });
+    // A host that is not a distribution has the dialog open on this machine.
+    await fake.call(CALLS.openFolder, { host: "ssh:box" });
+    expect(fake.commands.at(-1)).toEqual({ id: "lume.workspace.open-folder", args: null });
+  });
+
   it("opens a terminal in a workspace, putting that one on show first", async () => {
     const before = fake.commands.length;
     await fake.call(CALLS.newTerminal, { name: "acme" });
