@@ -15,6 +15,8 @@ export interface Side {
   readonly snapshot: Snapshot | null;
   /** Asks the plugin's code to act; a failure is said at the bottom of the view. */
   run(name: string, args?: unknown): void;
+  /** Asks the plugin's code to act, for its answer; a failure is said, and the answer is null. */
+  ask<T>(name: string, args?: unknown): Promise<T | null>;
   readonly problem: string | null;
 }
 
@@ -65,6 +67,18 @@ export function SideProvider({ children }: { children: ReactNode }) {
     [view, say],
   );
 
-  const side = useMemo(() => ({ snapshot, run, problem }), [snapshot, run, problem]);
+  const ask = useCallback(
+    <T,>(name: string, args?: unknown) =>
+      view.host.call<T>(name, args ?? null).then(
+        (answer) => answer,
+        (error: unknown) => {
+          say(words(error));
+          return null;
+        },
+      ),
+    [view, say],
+  );
+
+  const side = useMemo(() => ({ snapshot, run, ask, problem }), [snapshot, run, ask, problem]);
   return <SideContext.Provider value={side}>{children}</SideContext.Provider>;
 }

@@ -10,6 +10,11 @@ export const CALLS = {
   emptyWorkspace: "empty-workspace",
   newTerminal: "new-terminal",
   newSession: "new-session",
+  /**
+   * A press on a workspace's "+": a terminal is opened at once, unless an agent could open
+   * there too. Then nothing is opened, and the answer is what the "+" offers.
+   */
+  add: "add",
   pin: "pin",
   openUrl: "open-url",
   reviewSession: "review-session",
@@ -98,7 +103,28 @@ export const GIT_HIDDEN_MS = 10_000;
 export const PULL_MS = 60_000;
 
 /** The add-on the agents are asked of, and its service and event. */
-export const AGENTS = { plugin: "addons.coding-agents", sessions: "sessions", start: "start" } as const;
+export const AGENTS = { plugin: "addons.coding-agents", sessions: "sessions", start: "start", starts: "starts" } as const;
+
+/** How an agent's new session is shown: as a chat, or in a terminal that runs its program. */
+export type NewForm = "chat" | "terminal";
+
+/** An agent a new session in a workspace can be, in one of its forms, as Coding agents says. */
+export interface NewChoice {
+  readonly agent: string;
+  /** The profile new sessions use there, where it is this agent's. */
+  readonly profile?: string;
+  readonly label: string;
+  readonly form: NewForm;
+  /** Its mark, as its rows have it. */
+  readonly tile: Tile;
+  /** The agent's own mark as Coding agents draws it, as SVG text whose `currentColor` is the text's. */
+  readonly icon?: string;
+}
+
+/** What a workspace's "+" offers once agents could open there: a terminal, and each of them. */
+export interface AddAnswer {
+  readonly choices: readonly NewChoice[];
+}
 
 /** Where the sidebar is, in every window. */
 export type Position = "left" | "right" | "hidden";

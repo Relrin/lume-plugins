@@ -244,7 +244,8 @@ the agent that made the changes.
 | `targets` | none                                      | `{ sessions, starts, jobs }`, described below.                      |
 | `sessions`| none                                      | Every agent session with how it stands, described below.            |
 | `send`    | `{ pane, text }`                          | `{ ticket, pane, program }`, at once: you are being asked.          |
-| `start`   | `{ profile?, agent?, job?, cwd?, text? }` | `{ ticket, pane }`, at once: the chat is opening.                   |
+| `start`   | `{ profile?, agent?, job?, cwd?, text?, form? }` | `{ ticket, pane }`, at once: the chat is opening. `{ pane }` in a terminal. |
+| `starts`  | `{ cwd?, machine?, workspace? }`          | `{ starts }`: what a new session in that folder can be, described below. |
 | `outcome` | `{ ticket }`                              | `{ state, message? }`: `waiting`, `sent`, `declined`, `failed`.     |
 | `run`     | `{ profile?, job?, prompt, cwd?, allow? }`| `{ ticket, agent, profile? }`, at once: the run has begun.          |
 | `result`  | `{ ticket, after?, cancel? }`             | `{ state, text, at, stop?, code?, kind?, message? }`.               |
@@ -283,7 +284,17 @@ the agent that made the changes.
 
 `start` takes the profile named, else the agent named, else the profile the `job` uses, else
 what new sessions use. A `job` given with an agent or a profile only says what the chat is
-for. `reply` gives the text of a chat's latest turn by its `key`, how the chat stands, and
+for. With `form: "terminal"` it opens the agent's own program in a tab instead of a chat, as the
+profile says to start it, and needs no program that speaks for it; such a terminal is told no
+`text`.
+
+`starts` is for a menu of new sessions, such as the one under a workspace's "+" in the sidebar:
+`{ agent, profile?, label, form, icon? }[]`, one for each form each agent turned on there can open in,
+`chat` or `terminal`. `icon` is the agent's mark as SVG text, where it has one; its `currentColor`
+is meant to be the text's. Only programs found on the folder's machine count, so a choice is never one
+that fails for want of its program. The agent new sessions use comes first, with the profile
+chosen for them. A folder over SSH or on a server has none, and an agent on a machine the plugin
+may not run programs on yet is left out until it may. `reply` gives the text of a chat's latest turn by its `key`, how the chat stands, and
 `at`, when the turn ended.
 
 The `sessions` service has an event of the same name: `lume.services.onEvent("addons.coding-agents",

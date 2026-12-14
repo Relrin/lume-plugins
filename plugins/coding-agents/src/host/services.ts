@@ -118,6 +118,45 @@ export function chatReady(agent: AgentDef, found: Found | undefined): boolean {
   return agent.acp !== null && (found?.acp === true || found?.unknown === true);
 }
 
+/** Whether an agent's own program can be run in a terminal, from which of its programs were found. */
+export function terminalReady(found: Found | undefined): boolean {
+  return found?.tui === true || found?.unknown === true;
+}
+
+/** How a new session is shown: as a chat, or in a terminal that runs the agent's own program. */
+export type StartForm = "chat" | "terminal";
+
+/** Something a new session in a folder can be, as a menu lists it: an agent there, in one of its forms. */
+export interface StartChoice {
+  readonly agent: string;
+  /** The profile new sessions use here, where it is this agent's. */
+  readonly profile?: string;
+  readonly label: string;
+  readonly form: StartForm;
+}
+
+/**
+ * What a new session in a folder can be: each agent turned on here whose programs were
+ * found on the folder's machine, as a chat where what speaks for it is there, and in a
+ * terminal where its own program is. The agent new sessions use comes first, with the
+ * profile chosen for them. One that may or may not be there is left out, so that no
+ * choice is one that cannot open.
+ */
+export function choicesOf(config: Config, workspace: string, found: (agent: AgentDef) => Found | undefined): StartChoice[] {
+  const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id));
+  const chat = (agent: AgentDef) => agent.acp !== null && found(agent)?.acp === true;
+  const terminal = (agent: AgentDef) => found(agent)?.tui === true;
+  const first = resolve(config, workspace, "ui", "sessions", (agent) => chat(agent) || terminal(agent));
+  const ordered = first.agent ? [first.agent, ...agents.filter((agent) => agent.id !== first.agent?.id)] : agents;
+  const choices: StartChoice[] = [];
+  for (const agent of ordered) {
+    const profile = first.profile && first.profile.agent === agent.id ? { profile: first.profile.id } : {};
+    if (chat(agent)) choices.push({ agent: agent.id, ...profile, label: agent.label, form: "chat" });
+    if (terminal(agent)) choices.push({ agent: agent.id, ...profile, label: agent.label, form: "terminal" });
+  }
+  return choices;
+}
+
 /** What a new session can be: the profiles first, then the agents, each usable as a chat. */
 export function startsOf(config: Config, workspace: string, found: (agent: AgentDef) => Found | undefined): TargetStart[] {
   const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id) && chatReady(agent, found(agent)));
@@ -143,6 +182,8 @@ export interface StartArgs {
   readonly profile?: string;
   readonly agent?: string;
   readonly job?: Job;
+  /** In a terminal, an agent whose own program is there will do; else one that can be a chat. */
+  readonly form?: StartForm;
 }
 
 function fail(code: string, message: string, data?: unknown): never {
@@ -153,7 +194,7 @@ function fail(code: string, message: string, data?: unknown): never {
  * What a new session is started with: the profile that was named, or else the named
  * agent, or else the one the named kind of work uses, or else what new sessions use. A
  * kind of work named with an agent only says what the session is for. It must be an
- * agent that can be shown as a chat.
+ * agent that can be shown as a chat, or for a terminal one whose own program is there.
  */
 export function pickStart(
   config: Config,
@@ -162,7 +203,8 @@ export function pickStart(
   args: StartArgs,
 ): { agent: AgentDef; profile: Profile | null } {
   const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id));
-  const usable = (agent: AgentDef) => chatReady(agent, found(agent));
+  const inTerminal = args.form === "terminal";
+  const usable = (agent: AgentDef) => (inTerminal ? terminalReady(found(agent)) : chatReady(agent, found(agent)));
   let agent: AgentDef | null = null;
   let profile: Profile | null = null;
   if (args.profile !== undefined) {
@@ -185,6 +227,9 @@ export function pickStart(
     agent = resolved.agent;
     profile = resolved.profile;
     if (!agent) fail(ERRORS.notInstalled, "There is no agent to start: none is turned on.");
+  }
+  if (!usable(agent) && inTerminal) {
+    fail(ERRORS.notInstalled, `${agent.label} cannot be opened in a terminal here: \`${agent.tui.program}\` was not found.`);
   }
   if (!usable(agent)) {
     fail(

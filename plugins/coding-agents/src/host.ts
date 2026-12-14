@@ -24,6 +24,7 @@ import {
 } from "./host/agents.ts";
 import { catalogueOf, pictureOf, PROVIDERS } from "./host/catalogue.ts";
 import { Chats, type Offer } from "./host/chats.ts";
+import { markOf } from "./host/marks.ts";
 import { folderOf, type ListRow, listLines, runVerb } from "./host/cli.ts";
 import { OFFER_MODELS_MAX, type Offers, onWindows, profileLists, skippedNote, terminalLaunch } from "./host/launch.ts";
 import { type RunArgs, Runs } from "./host/runs.ts";
@@ -41,6 +42,7 @@ import {
 import {
   askedElsewhere,
   cannotRunThere,
+  choicesOf,
   type Elsewhere,
   elsewhereOf,
   jobsOf,
@@ -937,6 +939,7 @@ lume.panes
 // A new session for a message: a chat in a tab of its own, with a profile or an agent,
 // that is told the message as soon as its agent is ready. The message is held here by
 // the ticket, since a view's own state is small; the ticket's outcome says how it went.
+// Asked for in a terminal, it is the agent's own program in a tab, told nothing.
 lume.services.export("start", async (args) => {
   const asked = record(args);
   const given = asked["text"];
@@ -947,6 +950,14 @@ lume.services.export("start", async (args) => {
   const text = typeof given === "string" ? given : "";
   if (text.length > TEXT_MAX) {
     throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
+  }
+  const form = asked["form"];
+  if (form !== undefined && form !== null && form !== "chat" && form !== "terminal") {
+    throw new lume.LumeError("invalid", "A new session is shown as a chat or in a terminal.");
+  }
+  const inTerminal = form === "terminal";
+  if (inTerminal && text.trim() !== "") {
+    throw new lume.LumeError("invalid", "What is said in a new session is said in a chat: a terminal is told nothing.");
   }
   const job = asked["job"];
   // A folder over SSH or on a server is not one here: no chat is opened for it. One in a
@@ -967,8 +978,16 @@ lume.services.export("start", async (args) => {
     ...(typeof asked["profile"] === "string" ? { profile: asked["profile"] } : {}),
     ...(typeof asked["agent"] === "string" ? { agent: asked["agent"] } : {}),
     ...(job === "review" || job === "commit" || job === "pr" || job === "sessions" ? { job } : {}),
+    ...(inTerminal ? { form: "terminal" as const } : {}),
   });
   const cwd = place.cwd;
+  if (inTerminal) {
+    const pane = await openTerminal(picked.agent, cwd, {
+      profile: picked.profile,
+      ...(place.machine ? { machine: place.machine } : {}),
+    });
+    return { pane };
+  }
   const ticket = newTicket();
   const saying = text.trim() !== "";
   // With nothing to say, there is nothing to wait for: the chat is the outcome.
@@ -1005,6 +1024,31 @@ lume.services.export("start", async (args) => {
   showPicture(opened.pane, picked.agent.id).catch(() => {});
   if (typeof job === "string" && job !== "sessions") startedFor.set(opened.pane, job);
   return { ticket, pane: opened.pane };
+});
+
+// What a new session in a folder can be, for a menu of them: each agent found on the
+// folder's machine, as a chat and in a terminal, with its mark to draw beside its name.
+// Nothing asks the user: an agent on a machine the plugin may not run programs on yet is
+// not listed, and a folder over SSH or on a server has none.
+lume.services.export("starts", async (args) => {
+  const asked = record(args);
+  const there = askedElsewhere(asked);
+  if (there && !runsIn(there)) return { starts: [] };
+  const cwd = typeof asked["cwd"] === "string" && asked["cwd"] !== "" ? asked["cwd"] : undefined;
+  const named = typeof asked["workspace"] === "string" && asked["workspace"] !== "" ? asked["workspace"] : undefined;
+  // The workspace's own choices decide which agents are on: the one named, or the one in use.
+  const here = cwd !== undefined || named !== undefined ? null : await workspace();
+  const key = here?.key ?? workspaceKey({ name: named ?? "", root: cwd ?? null });
+  const machine = here ? here.machine : there?.machine;
+  const current = await readConfig();
+  const defs = agentsOf(current).filter((agent) => enabled(current, key, agent.id));
+  const found = new Map<string, Found>();
+  await Promise.all(defs.map(async (agent) => found.set(agent.id, await foundOf(agent, machine))));
+  const starts = choicesOf(current, key, (agent) => found.get(agent.id)).map((choice) => {
+    const icon = markOf(choice.agent);
+    return icon === undefined ? choice : { ...choice, icon };
+  });
+  return { starts } as unknown as never;
 });
 
 /**

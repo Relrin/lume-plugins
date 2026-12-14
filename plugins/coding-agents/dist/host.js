@@ -3378,6 +3378,30 @@
 			this.broken(chat, ERRORS.protocol, `${chat.agent?.label ?? "The agent"}'s program ended${code === null ? "" : ` with code ${code}`}.`, said !== "" ? said : void 0);
 		}
 	};
+	// src/host/marks.ts
+	/**
+	* The marks of the agents, as drawings: the ones kept in `icons/brands`, drawn from
+	* Devicons, and Pi's own from its press kit. The settings page draws them, and other
+	* plugins are given them with what a new session can be, to draw beside an agent's
+	* name. A drawing's `currentColor` is the text's; an agent with none has no mark.
+	*/
+	/** Each built-in agent's mark, by its id. */
+	var AGENT_MARKS = {
+		claude: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"#D97757\" fill-rule=\"evenodd\" d=\"M525 273.7h75v77.6h-75V427h-37.2v73H450v-73h-37.2v73H375v-73H225v73h-37.8v-73H150v73h-37.8v-73H75v-75.7H0v-77.6h75V125h450zm-375 0h37.2v-71.1H150zm262.8 0H450v-71.1h-37.2z\" clip-rule=\"evenodd\"></path></svg>\r\n",
+		codex: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><g transform=\"translate(-100 -100)scale(33.33333)\"><path fill=\"url(#devicon-codex-icon-2-a)\" d=\"M9.064 3.344a4.6 4.6 0 0 1 2.285-.312q1.5.173 2.673 1.275.016.015.037.021a.1.1 0 0 0 .043 0 4.55 4.55 0 0 1 3.046.275l.047.022.116.057a4.58 4.58 0 0 1 2.188 2.399q.313.765.315 1.595a4.2 4.2 0 0 1-.134 1.223.12.12 0 0 0 .03.115q.89.91 1.183 2.17.433 2.138-.887 3.854l-.136.166a4.55 4.55 0 0 1-2.201 1.388.12.12 0 0 0-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838q-1.78-.009-3.157-1.302a.11.11 0 0 0-.105-.024c-.388.125-.78.143-1.204.138a4.44 4.44 0 0 1-1.945-.466 4.54 4.54 0 0 1-1.61-1.335c-.152-.202-.303-.392-.414-.617a6 6 0 0 1-.37-.961 4.6 4.6 0 0 1-.014-2.298.1.1 0 0 0 .006-.056.1.1 0 0 0-.027-.048 4.5 4.5 0 0 1-1.034-1.651 3.9 3.9 0 0 1-.251-1.192 5.2 5.2 0 0 1 .141-1.6Q3.659 7.92 5.086 6.97q.318-.212.601-.33a6 6 0 0 1 .646-.227.1.1 0 0 0 .065-.066 4.5 4.5 0 0 1 .829-1.615 4.54 4.54 0 0 1 1.837-1.388m3.482 10.565a.637.637 0 0 0 0 1.272h3.636a.637.637 0 1 0 0-1.272zM8.462 9.23a.637.637 0 0 0-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 1 0 1.095.649l1.454-2.455a.64.64 0 0 0 .005-.64z\"></path><defs><linearGradient id=\"devicon-codex-icon-2-a\" x1=\"12\" x2=\"12\" y1=\"3\" y2=\"21\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#B1A7FF\"></stop><stop offset=\".5\" stop-color=\"#7A9DFF\"></stop><stop offset=\"1\" stop-color=\"#3941FF\"></stop></linearGradient></defs></g></svg>\r\n",
+		gemini: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><g clip-path=\"url(#devicon-google-gemini-icon-4-a)\"><path fill=\"#3186FF\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path><path fill=\"url(#devicon-google-gemini-icon-5-b)\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path><path fill=\"url(#devicon-google-gemini-icon-6-c)\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path><path fill=\"url(#devicon-google-gemini-icon-7-d)\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path></g><defs><linearGradient id=\"devicon-google-gemini-icon-5-b\" x1=\"163.7\" x2=\"272.8\" y1=\"395.4\" y2=\"299.9\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#08B962\"></stop><stop offset=\"1\" stop-color=\"#08B962\" stop-opacity=\"0\"></stop></linearGradient><linearGradient id=\"devicon-google-gemini-icon-6-c\" x1=\"190.9\" x2=\"286.4\" y1=\"122.7\" y2=\"272.7\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#F94543\"></stop><stop offset=\"1\" stop-color=\"#F94543\" stop-opacity=\"0\"></stop></linearGradient><linearGradient id=\"devicon-google-gemini-icon-7-d\" x1=\"68.2\" x2=\"450\" y1=\"340.9\" y2=\"299.9\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#FABC12\"></stop><stop offset=\".5\" stop-color=\"#FABC12\" stop-opacity=\"0\"></stop></linearGradient><clipPath id=\"devicon-google-gemini-icon-4-a\"><path fill=\"#fff\" d=\"M0 0h600v600H0z\"></path></clipPath></defs></svg>\r\n",
+		copilot: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"currentColor\" d=\"M481.1 129.8c33 34.8 47 82.4 52.8 149.2 15.5 0 30 3.4 39.8 16.8l18.2 24.7A41 41 0 0 1 600 345v67.2a28 28 0 0 1-11.3 22.3C506 495.1 403.9 543.8 300 543.8c-115 0-230.1-66.3-288.7-109.3A28 28 0 0 1 0 412.2V345c0-8.9 2.8-17.4 8-24.5l18.3-24.7C36 282.5 50.6 279 66 279c6-66.7 19.8-114.4 53-149.2 62.3-66.1 145-73.4 180-73.5h1.1c34.5 0 118.1 6.7 181.1 73.5m-181 111q-11 0-24.1 1.3a64 64 0 0 1-14.3 28.4 105 105 0 0 1-74.8 30.3c-16 0-32.7-3.3-46.3-12-13 4.3-25.3 10.4-26.1 25.6-1.4 28.8-1.5 57.6-1.6 86.3q0 21.8-.4 43.4a22 22 0 0 0 12.8 19.6c62 28.3 120.7 42.6 174.7 42.6s112.6-14.3 174.7-42.6a22 22 0 0 0 12.7-19.6q1.2-64.9-1.9-129.7c-.8-15.3-13.2-21.3-26.1-25.5a87 87 0 0 1-46.3 11.9c-17 0-48.5-4-74.8-30.3A64 64 0 0 1 324 242q-12-1.2-24-1.3m-63.2 103a24.3 24.3 0 0 1 24.4 24.3v45a24.4 24.4 0 0 1-48.8 0v-45c0-13.4 11-24.4 24.4-24.4m125 0a24.3 24.3 0 0 1 24.4 24.3v45a24.4 24.4 0 0 1-48.8 0v-45c0-13.4 11-24.4 24.4-24.4m-171-221.2c-26.3 2.7-48.4 11.3-59.6 23.3-24.4 26.6-19.2 94.1-5.3 108.4 10.1 10 29.3 16.8 49.9 16.8a98 98 0 0 0 70.5-28.5c10.8-10.5 17.6-36.7 16.8-63.3-.7-21.4-6.7-39-15.7-46.6-9.7-8.6-31.9-12.3-56.6-10m161.6 10.2c-9 7.4-15 25-15.7 46.4-.8 26.7 6 53 16.8 63.4a98 98 0 0 0 70.5 28.5c20.6 0 39.8-6.7 49.9-16.9 13.9-14.2 19.1-81.7-5.2-108.3-11.3-12-33.4-20.7-59.7-23.3-24.7-2.2-46.9 1.5-56.6 10.2M300 187.5q-9 0-21 1.1 1 6.3 1.5 13.5.1 5-.4 10.5 11-.9 19.9-.7 8.8-.2 19.9.7-.5-5.5-.4-10.5.5-7.2 1.5-13.5-12-1-21-1.1\"></path></svg>\r\n",
+		cursor: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><mask id=\"devicon-cursor-icon-1-a\" width=\"525\" height=\"600\" x=\"37\" y=\"0\" maskUnits=\"userSpaceOnUse\" style=\"mask-type:luminance\"><path fill=\"#fff\" d=\"M37 0h525v600H37z\"></path></mask><g mask=\"url(#devicon-cursor-icon-1-a)\"><path fill=\"#72716d\" d=\"m299.5 300 260 150.1a19 19 0 0 1-6.8 6.8l-243 140.4a20 20 0 0 1-20.4 0l-243-140.4a19 19 0 0 1-6.8-6.8z\"></path><path fill=\"#55544f\" d=\"M299.5 0v300l-260 150.1A19 19 0 0 1 37 441V159a19 19 0 0 1 9.3-16l243-140.4A20 20 0 0 1 299.5 0\"></path><path fill=\"#43413c\" d=\"M559.5 149.9a19 19 0 0 0-6.8-6.8L309.7 2.7A20 20 0 0 0 299.5 0v300l260 150.1a19 19 0 0 0 2.5-9.2V159q0-5-2.5-9.2z\"></path><path fill=\"#d6d5d2\" d=\"M541.3 160.4a9 9 0 0 1 0 8.7l-236 408.8c-1.6 2.8-5.8 1.7-5.8-1.5V307a12 12 0 0 0-1.6-6z\"></path><path fill=\"#fff\" d=\"M541.3 160.4 298 300.9a12 12 0 0 0-4.4-4.4L60.2 161.8c-2.8-1.6-1.6-5.8 1.5-5.8h472c3.4 0 6.2 1.8 7.6 4.4\"></path></g></svg>\r\n",
+		qwen: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"#082DFF\" d=\"M497.8 70.6H350q0-9.6-5-18.2L325.4 18a37 37 0 0 0-31.6-18h-39.6c-13 0-25 6.9-31.5 18.2L162 123a36 36 0 0 0 0 36.3l19.8 34.3a37 37 0 0 0 31.5 18.2h284.3c13 0 25-7 31.5-18.2l19.8-34.3a36 36 0 0 0 0-36.3l-19.8-34.3a37 37 0 0 0-31.5-18.2M9.4 247.7l73.9 128Q75 380.5 70 389l-19.8 34.3a36 36 0 0 0 0 36.3L70 493.8a37 37 0 0 0 31.5 18.3h121c13 0 25-7 31.6-18.3l19.8-34.2a36 36 0 0 0 0-36.3L131.9 177a37 37 0 0 0-31.6-18.2H60.7c-13 0-25 6.9-31.5 18.2L9.4 211.4a36 36 0 0 0 0 36.3M407 582.2l73.8-128q8.3 4.8 18.2 4.9h39.6c13 0 25-6.9 31.5-18.2l19.8-34.3a36 36 0 0 0 0-36.3l-60.5-104.9a37 37 0 0 0-31.5-18.2h-39.6c-13 0-25 7-31.5 18.2L284.7 511.6a36 36 0 0 0 0 36.3l19.8 34.3a37 37 0 0 0 31.5 18.2h39.6c13 0 25-7 31.5-18.2z\"></path></svg>\r\n",
+		goose: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"currentColor\" d=\"m598 562.6-50.2-41.3a309 309 0 0 1-68.6-79.6 309 309 0 0 0-101-103L358 326.8a28 28 0 0 1-12.4-20.8q-.7-8.1 3.9-14.6c10.5-14.8 67.7-76.4 77.7-84.7 12.8-10.6 27.1-19.4 40.4-29.5l5.6-4.3.2-.2q6.6-4.9 11.5-11.1c15.5-18 15.2-33.2 15.2-33.2a44 44 0 0 0-19.7-22.6 44 44 0 0 1 28.3 9.1A803 803 0 0 0 526 86.8c1.6-2.7 2.4-7.7-.6-10.4l-.2-.2-.1-.2-.5-.4-.2-.2-.2-.2-.4-.4-.2-.2-.2-.2c-2.7-3-7.7-2.2-10.4-.6-14.6 8.6-28.8 17.8-41.7 26 0 0-15.2-.4-33.2 15.2a63 63 0 0 0-11.1 11.5l-.2.2-4.3 5.6c-10.1 13.3-19 27.6-29.5 40.4-8.3 10-69.9 67.2-84.7 77.7q-6.4 4.6-14.6 4c-8.5-.8-16-5.6-20.8-12.5l-11.7-20.2a309 309 0 0 0-103-101A309 309 0 0 1 78.5 52L37.3 2c-2-2.5-6-2-7.4.8A277 277 0 0 0 9.4 57a2 2 0 0 0 .4 1.7c8.5 10.4 28.3 33 51.8 52.3 1.6 1.3.3 4-1.7 3.4A289 289 0 0 1 5 92.4 2 2 0 0 0 2.2 94a253 253 0 0 0-.5 60 2 2 0 0 0 1.2 1.5c16.8 7.3 43.8 18 72 24.7 2.1.5 2 3.5 0 3.9-22 4.1-45.1 5-63.9 4.8a2 2 0 0 0-1.9 2.5q5.6 20 15.6 40.4 4.2 9.2 9 18a3 3 0 0 0 2.8 1.6c15.5-.8 34.2-2.4 53-5.7 3.2-.6 5 3.6 2.2 5.4a316 316 0 0 1-39 22 3 3 0 0 0-1.2 4.5 254 254 0 0 0 24.8 28.8s44.3 45.6 45.5 49.2c25.8-26.5 68.3-55.8 115.2-81.4-62.8 51-97.8 88.8-115.4 110.2l-12.3 17.3Q99.6 415 92.7 430c-15.5 33.3-41 100.7-41 100.7a13 13 0 0 0 3 14q.2 0 .3.2l.2.2a13 13 0 0 0 13.9 3s67.4-25.5 100.7-41q15-7 28.5-16.5l19-13.6c10-7.1 23.8-6 32.5 2.7l43.7 43.8q13.6 13.5 28.9 24.8a3 3 0 0 0 4.5-1.1c6-12.7 13.4-26.3 22-39 1.7-2.8 6-1 5.4 2.1-3.3 18.8-5 37.5-5.7 53a3 3 0 0 0 1.5 2.8q8.8 4.9 18 9a236 236 0 0 0 40.4 15.6 2 2 0 0 0 2.5-1.9c-.2-18.8.7-41.8 4.8-63.8.4-2.1 3.4-2.2 3.9-.1a450 450 0 0 0 24.7 72q.5 1 1.6 1.2c21.3 2.4 41.5 1.8 60-.5a2 2 0 0 0 1.4-2.8 295 295 0 0 1-22-54.8c-.5-2 2.1-3.4 3.4-1.8 19.3 23.6 42 43.4 52.3 51.9a2 2 0 0 0 1.8.4c26-6.9 45.2-15.9 54.4-20.6a4.4 4.4 0 0 0 .7-7.3\"></path></svg>\r\n",
+		opencode: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><g fill-rule=\"evenodd\"><path fill=\"#CFCECD\" d=\"M420 480H180V240h240z\"></path><path fill=\"#211E1E\" d=\"M420 120H180v360h240zm120 480H60V0h480z\"></path></g></svg>\r\n",
+		antigravity: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><mask id=\"devicon-google-antigravity-icon-12-a\" width=\"618\" height=\"579.4\" x=\"0\" y=\"23.6\" maskUnits=\"userSpaceOnUse\"><path fill=\"#fff\" d=\"M543.8 563.8c33.5 25.1 83.7 8.4 37.7-37.7-138.2-134-108.9-502.5-280.6-502.5S158.5 392.1 20.4 526.1C-30 576.4 24.6 589 58 563.8c129.8-88 121.4-242.9 242.8-242.9s113 155 242.9 242.9\"></path></mask><g mask=\"url(#devicon-google-antigravity-icon-12-a)\"><g filter=\"url(#devicon-google-antigravity-icon-13-b)\"><path fill=\"#FFE432\" d=\"M-25.5-101.2C-35.6-11.4 41.7 71.1 147.3 83.1S346.8 32 357-57.7 289.8-230 184.2-242-15.3-191-25.5-101.2\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-14-c)\"><path fill=\"#FC413D\" d=\"M381.7 192.3c26.5 114 142.3 184.4 258.7 157.3 116.5-27 189.4-141.3 163-255.2C776.8-19.6 661-90 544.5-63S355.3 78.4 381.7 192.3\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-15-d)\"><path fill=\"#00B95C\" d=\"M-311 268.7c33.4 117.6 184 177.8 336.3 134.5s248.6-173.7 215.2-291.3S56.5-66-95.8-22.6s-248.7 173.8-215.3 291.3\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-16-e)\"><path fill=\"#00B95C\" d=\"M-311 268.7c33.4 117.6 184 177.8 336.3 134.5s248.6-173.7 215.2-291.3S56.5-66-95.8-22.6s-248.7 173.8-215.3 291.3\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-17-f)\"><path fill=\"#00B95C\" d=\"M-190.2 366.2c83.8 85.6 228.2 80.2 322.4-12.1 94.3-92.3 102.7-236.5 18.9-322C67.3-53.7-77.1-48.3-171.3 44c-94.3 92.3-102.7 236.5-18.9 322\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-18-g)\"><path fill=\"#3186FF\" d=\"M248.3 689c26 112.1 134.6 182.6 242.5 157.6 108-25.1 174.3-136.3 148.3-248.3S504.5 415.7 396.6 440.8 222.3 577 248.3 689\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-19-h)\"><path fill=\"#FBBC04\" d=\"M64.3-206C9.8-84.6 69.4 60.4 197.5 117.9S473.5 123.5 528 2s-5-266.3-133.2-323.7-276-5.7-330.5 115.7\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-20-i)\"><path fill=\"#3186FF\" d=\"M-81.7 965.8C-213.6 914 12 487.8 68 345s208.4-216.6 340.3-164.8 288.4 337 232.3 479.9S50.3 1017.6-81.7 965.8\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-21-j)\"><path fill=\"#749BFF\" d=\"M717.7 435.4c-35.3 41.2-127.5 20.2-205.8-47-78.4-67.1-113.3-155-78-196.2s127.5-20.2 205.9 47c78.4 67.1 113.3 155 78 196.2\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-22-k)\"><path fill=\"#FC413D\" d=\"M454 225.5c145.3 98.3 312.6 104.8 373.7 14.5S820.6-3.2 675.3-101.5s-312.6-104.7-373.7-14.4 7.2 243.2 152.5 341.4\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-23-l)\"><path fill=\"#FFEE48\" d=\"M-22.9 65.7c-36 86.8-24.2 174.2 26.3 195.1S124 228.3 160 141.5s24.2-174.2-26.3-195.1S13.1-21.1-22.9 65.7\"></path></g></g><defs><filter id=\"devicon-google-antigravity-icon-13-b\" width=\"495.9\" height=\"439.7\" x=\"-82.2\" y=\"-299.3\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"27.9\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-14-c\" width=\"972.5\" height=\"964.1\" x=\"106.3\" y=\"-338.7\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"135\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-15-d\" width=\"1023.9\" height=\"912.9\" x=\"-547.2\" y=\"-266.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"114.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-16-e\" width=\"1023.9\" height=\"912.9\" x=\"-547.2\" y=\"-266.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"114.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-17-f\" width=\"915.8\" height=\"914.9\" x=\"-477.5\" y=\"-258.3\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"114.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-18-g\" width=\"838.3\" height=\"852.2\" x=\"24.5\" y=\"217.6\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"109.1\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-19-h\" width=\"899.5\" height=\"881.9\" x=\"-153.6\" y=\"-542.9\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"98.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-20-i\" width=\"1127.8\" height=\"1163.1\" x=\"-299\" y=\"-12.9\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"88.3\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-21-j\" width=\"627.4\" height=\"601.4\" x=\"262.1\" y=\"13.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"79\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-22-k\" width=\"837.7\" height=\"750.2\" x=\"145.8\" y=\"-313.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"66.7\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-23-l\" width=\"554.8\" height=\"653.8\" x=\"-208.9\" y=\"-223.3\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"82.6\"></feGaussianBlur></filter></defs></svg>\r\n",
+		pi: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"150 150 500 500\"><path fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/><path fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/><path fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/></svg>\r\n"
+	};
+	/** An agent's mark, by its id; none for an agent the user added. */
+	function markOf(id) {
+		return Object.hasOwn(AGENT_MARKS, id) ? AGENT_MARKS[id] : void 0;
+	}
 	// src/host/cli.ts
 	var RUN_USAGE = "usage: lume agent run [--profile <name>] [--cwd <folder>] [--allow-edits] \"prompt\"";
 	/**
@@ -4172,6 +4196,41 @@
 	function chatReady(agent, found) {
 		return agent.acp !== null && (found?.acp === true || found?.unknown === true);
 	}
+	/** Whether an agent's own program can be run in a terminal, from which of its programs were found. */
+	function terminalReady(found) {
+		return found?.tui === true || found?.unknown === true;
+	}
+	/**
+	* What a new session in a folder can be: each agent turned on here whose programs were
+	* found on the folder's machine, as a chat where what speaks for it is there, and in a
+	* terminal where its own program is. The agent new sessions use comes first, with the
+	* profile chosen for them. One that may or may not be there is left out, so that no
+	* choice is one that cannot open.
+	*/
+	function choicesOf(config, workspace, found) {
+		const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id));
+		const chat = (agent) => agent.acp !== null && found(agent)?.acp === true;
+		const terminal = (agent) => found(agent)?.tui === true;
+		const first = resolve(config, workspace, "ui", "sessions", (agent) => chat(agent) || terminal(agent));
+		const ordered = first.agent ? [first.agent, ...agents.filter((agent) => agent.id !== first.agent?.id)] : agents;
+		const choices = [];
+		for (const agent of ordered) {
+			const profile = first.profile && first.profile.agent === agent.id ? { profile: first.profile.id } : {};
+			if (chat(agent)) choices.push({
+				agent: agent.id,
+				...profile,
+				label: agent.label,
+				form: "chat"
+			});
+			if (terminal(agent)) choices.push({
+				agent: agent.id,
+				...profile,
+				label: agent.label,
+				form: "terminal"
+			});
+		}
+		return choices;
+	}
 	/** What a new session can be: the profiles first, then the agents, each usable as a chat. */
 	function startsOf(config, workspace, found) {
 		const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id) && chatReady(agent, found(agent)));
@@ -4204,11 +4263,12 @@
 	* What a new session is started with: the profile that was named, or else the named
 	* agent, or else the one the named kind of work uses, or else what new sessions use. A
 	* kind of work named with an agent only says what the session is for. It must be an
-	* agent that can be shown as a chat.
+	* agent that can be shown as a chat, or for a terminal one whose own program is there.
 	*/
 	function pickStart(config, workspace, found, args) {
 		const agents = agentsOf(config).filter((agent) => enabled(config, workspace, agent.id));
-		const usable = (agent) => chatReady(agent, found(agent));
+		const inTerminal = args.form === "terminal";
+		const usable = (agent) => inTerminal ? terminalReady(found(agent)) : chatReady(agent, found(agent));
 		let agent = null;
 		let profile = null;
 		if (args.profile !== void 0) {
@@ -4230,6 +4290,7 @@
 			profile = resolved.profile;
 			if (!agent) fail$1(ERRORS.notInstalled, "There is no agent to start: none is turned on.");
 		}
+		if (!usable(agent) && inTerminal) fail$1(ERRORS.notInstalled, `${agent.label} cannot be opened in a terminal here: \`${agent.tui.program}\` was not found.`);
 		if (!usable(agent)) fail$1(ERRORS.notInstalled, `${agent.label} cannot be shown as a chat here: the program that speaks for it was not found.`, agent.install ? { install: agent.install } : void 0);
 		return {
 			agent,
@@ -4974,6 +5035,10 @@
 		if (given !== void 0 && given !== null && typeof given !== "string") throw new lume.LumeError("invalid", "What is said in a new session is text.");
 		const text = typeof given === "string" ? given : "";
 		if (text.length > TEXT_MAX) throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
+		const form = asked["form"];
+		if (form !== void 0 && form !== null && form !== "chat" && form !== "terminal") throw new lume.LumeError("invalid", "A new session is shown as a chat or in a terminal.");
+		const inTerminal = form === "terminal";
+		if (inTerminal && text.trim() !== "") throw new lume.LumeError("invalid", "What is said in a new session is said in a chat: a terminal is told nothing.");
 		const job = asked["job"];
 		const there = askedElsewhere(asked);
 		if (there && !runsIn(there)) cannotRunThere("A new agent session", there);
@@ -4989,9 +5054,14 @@
 		const picked = pickStart(current, here.key, (agent) => found.get(agent.id), {
 			...typeof asked["profile"] === "string" ? { profile: asked["profile"] } : {},
 			...typeof asked["agent"] === "string" ? { agent: asked["agent"] } : {},
-			...job === "review" || job === "commit" || job === "pr" || job === "sessions" ? { job } : {}
+			...job === "review" || job === "commit" || job === "pr" || job === "sessions" ? { job } : {},
+			...inTerminal ? { form: "terminal" } : {}
 		});
 		const cwd = place.cwd;
+		if (inTerminal) return { pane: await openTerminal(picked.agent, cwd, {
+			profile: picked.profile,
+			...place.machine ? { machine: place.machine } : {}
+		}) };
 		const ticket = newTicket();
 		const saying = text.trim() !== "";
 		const outcome = { state: saying ? "waiting" : "sent" };
@@ -5034,6 +5104,30 @@
 			ticket,
 			pane: opened.pane
 		};
+	});
+	lume.services.export("starts", async (args) => {
+		const asked = record(args);
+		const there = askedElsewhere(asked);
+		if (there && !runsIn(there)) return { starts: [] };
+		const cwd = typeof asked["cwd"] === "string" && asked["cwd"] !== "" ? asked["cwd"] : void 0;
+		const named = typeof asked["workspace"] === "string" && asked["workspace"] !== "" ? asked["workspace"] : void 0;
+		const here = cwd !== void 0 || named !== void 0 ? null : await workspace();
+		const key = here?.key ?? workspaceKey({
+			name: named ?? "",
+			root: cwd ?? null
+		});
+		const machine = here ? here.machine : there?.machine;
+		const current = await readConfig();
+		const defs = agentsOf(current).filter((agent) => enabled(current, key, agent.id));
+		const found = /* @__PURE__ */ new Map();
+		await Promise.all(defs.map(async (agent) => found.set(agent.id, await foundOf(agent, machine))));
+		return { starts: choicesOf(current, key, (agent) => found.get(agent.id)).map((choice) => {
+			const icon = markOf(choice.agent);
+			return icon === void 0 ? choice : {
+				...choice,
+				icon
+			};
+		}) };
 	});
 	/**
 	* What the agent of a chat said last, by the chat's key: the text of its latest turn, how

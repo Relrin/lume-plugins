@@ -314,25 +314,31 @@ describe("a workspace's menu", () => {
     items: [],
     ...more,
   });
-  const ids = (one: Space, agents = false) => spaceMenu(one, agents).map((item) => item.id);
+  const ids = (one: Space) => spaceMenu(one).map((item) => ("separator" in item ? "-" : item.id));
+  const label = (one: Space, at: number) => {
+    const item = spaceMenu(one)[at];
+    return item === undefined || "separator" in item ? undefined : item.label;
+  };
 
   it("closes and deletes a workspace open beside the one that holds the windows", () => {
-    expect(ids(space({}))).toEqual(["switch", "new", "rename", "close", "delete"]);
-    expect(spaceMenu(space({}), false)[0]?.label).toBe("Switch to");
+    expect(ids(space({}))).toEqual(["switch", "new", "rename", "close", "-", "delete"]);
+    expect(label(space({}), 0)).toBe("Switch to");
   });
 
   it("offers no switch to the workspace in use, and opens a closed one", () => {
-    expect(ids(space({ current: true }))).toEqual(["new", "rename", "close", "delete"]);
-    const closed = spaceMenu(space({ open: false }), false);
-    expect(closed.map((item) => item.id)).toEqual(["switch", "new", "rename", "delete"]);
-    expect(closed[0]?.label).toBe("Open");
+    expect(ids(space({ current: true }))).toEqual(["new", "rename", "close", "-", "delete"]);
+    expect(ids(space({ open: false }))).toEqual(["switch", "new", "rename", "-", "delete"]);
+    expect(label(space({ open: false }), 0)).toBe("Open");
   });
 
   it("never closes or deletes the workspace that holds the windows", () => {
-    const holding = spaceMenu(space({ holds: true, current: true }), true);
-    expect(holding.map((item) => item.id)).toEqual(["new", "rename", "delete"]);
-    expect(holding[0]?.label).toBe("New session");
-    expect(holding.at(-1)).toMatchObject({ danger: true, disabled: true });
+    const holding = space({ holds: true, current: true });
+    expect(ids(holding)).toEqual(["new", "rename", "-", "delete"]);
+    expect(spaceMenu(holding).at(-1)).toMatchObject({ danger: true, disabled: true });
+  });
+
+  it("opens a terminal as its new tab, whether or not agents could open there", () => {
+    expect(label(space({ current: true }), 0)).toBe("New terminal");
   });
 
   it("has nothing for a server's session", () => {

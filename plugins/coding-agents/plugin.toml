@@ -36,6 +36,7 @@ activation = [
   "onService:outcome",
   "onService:targets",
   "onService:start",
+  "onService:starts",
   "onService:run",
   "onService:result",
   "onService:sessions",
@@ -172,7 +173,11 @@ description = "Every agent session that is open, in a terminal or as a chat, wha
 
 [[contributes.services]]
 name = "start"
-description = "Opens a new chat with a profile or an agent and says some text in it once it is ready; gives a ticket for the outcome."
+description = "Opens a new chat with a profile or an agent and says some text in it once it is ready, and gives a ticket for the outcome; or opens the agent in a terminal."
+
+[[contributes.services]]
+name = "starts"
+description = "What a new session in a folder can be: each agent found on its machine, as a chat and in a terminal."
 
 [[contributes.services]]
 name = "run"

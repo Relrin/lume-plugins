@@ -11,6 +11,11 @@
 		emptyWorkspace: "empty-workspace",
 		newTerminal: "new-terminal",
 		newSession: "new-session",
+		/**
+		* A press on a workspace's "+": a terminal is opened at once, unless an agent could open
+		* there too. Then nothing is opened, and the answer is what the "+" offers.
+		*/
+		add: "add",
 		pin: "pin",
 		openUrl: "open-url",
 		reviewSession: "review-session",
@@ -65,7 +70,8 @@
 	var AGENTS = {
 		plugin: "addons.coding-agents",
 		sessions: "sessions",
-		start: "start"
+		start: "start",
+		starts: "starts"
 	};
 	var DEFAULT_SETTINGS = {
 		position: "left",
@@ -993,24 +999,85 @@
 	lume.views.handle(CALLS.newTerminal, async (args) => {
 		await newTerminal(text(args, "name"));
 	});
+	/**
+	* Where an agent of a workspace runs, as Coding agents is told it: the workspace's folder,
+	* with the distribution of WSL it is in, since the agent runs there too.
+	*/
+	function agentPlace(name) {
+		const workspace = told.workspaces.find((one) => one.name === name);
+		const root = typeof workspace?.root === "string" && workspace.root !== "" ? workspace.root : void 0;
+		const machine = root !== void 0 && workspace?.host?.startsWith("wsl:") ? workspace.host : void 0;
+		const label = told.hosts.find((one) => one.id === machine)?.label ?? machine ?? "";
+		return {
+			...root !== void 0 ? { cwd: root } : {},
+			...machine !== void 0 ? {
+				machine,
+				label
+			} : {}
+		};
+	}
+	/** The most of an agent's mark that is drawn: a mark is a small drawing. */
+	var ICON_MAX = 32768;
+	/** One of the agents Coding agents says a new session can be, as it said it. */
+	function choiceOf(value) {
+		const one = value;
+		if (typeof one !== "object" || one === null) return null;
+		const { agent, profile, label, form, icon } = one;
+		if (typeof agent !== "string" || typeof label !== "string" || form !== "chat" && form !== "terminal") return null;
+		const drawn = typeof icon === "string" && icon.length <= ICON_MAX && /^<svg[\s>]/.test(icon) ? { icon } : {};
+		return {
+			agent,
+			label,
+			form,
+			tile: tileOf({
+				agent,
+				label
+			}).tile,
+			...typeof profile === "string" ? { profile } : {},
+			...drawn
+		};
+	}
+	/** What a new session in a workspace can be besides a terminal: none where Coding agents can't say. */
+	async function choicesIn(name) {
+		if (told.agents === null) return [];
+		let answer;
+		try {
+			answer = await lume.services.call(AGENTS.plugin, AGENTS.starts, {
+				workspace: name,
+				...agentPlace(name)
+			});
+		} catch (error) {
+			lume.log.warn("what a new session can be could not be read", error);
+			return [];
+		}
+		const starts = answer?.starts;
+		const choices = [];
+		for (const one of Array.isArray(starts) ? starts : []) {
+			const choice = choiceOf(one);
+			if (choice !== null) choices.push(choice);
+		}
+		return choices;
+	}
+	lume.views.handle(CALLS.add, async (args) => {
+		const name = text(args, "name");
+		const choices = await choicesIn(name);
+		if (choices.length === 0) await newTerminal(name);
+		return { choices };
+	});
 	lume.views.handle(CALLS.newSession, async (args) => {
 		const name = text(args, "name");
 		if (told.agents === null) {
 			await newTerminal(name);
 			return;
 		}
-		const workspace = told.workspaces.find((one) => one.name === name);
-		if (!workspace?.current) await lume.commands.execute("lume.workspace.switch", { name });
-		const root = typeof workspace?.root === "string" && workspace.root !== "" ? workspace.root : void 0;
-		const machine = root !== void 0 && workspace?.host?.startsWith("wsl:") ? workspace.host : void 0;
-		const label = told.hosts.find((one) => one.id === machine)?.label ?? machine ?? "";
+		const { agent, profile, form } = args ?? {};
+		if (form !== void 0 && form !== "chat" && form !== "terminal") throw new lume.LumeError("invalid", "a new session is shown as a chat or in a terminal");
+		if (!told.workspaces.find((one) => one.name === name)?.current) await lume.commands.execute("lume.workspace.switch", { name });
 		await lume.services.call(AGENTS.plugin, AGENTS.start, {
 			job: "sessions",
-			...root !== void 0 ? { cwd: root } : {},
-			...machine !== void 0 ? {
-				machine,
-				label
-			} : {}
+			...typeof profile === "string" ? { profile } : typeof agent === "string" ? { agent } : {},
+			...form !== void 0 ? { form } : {},
+			...agentPlace(name)
 		});
 	});
 	lume.views.handle(CALLS.openUrl, async (args) => {

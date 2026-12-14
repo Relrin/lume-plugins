@@ -5,7 +5,7 @@
  * workspaces, and each open workspace what runs in it.
  */
 
-import { Menu, Popover, useViewState } from "@lume/plugin-kit";
+import { Menu, type MenuItem, Popover, useViewState } from "@lume/plugin-kit";
 import {
   createContext,
   type CSSProperties,
@@ -20,7 +20,18 @@ import {
   useState,
 } from "react";
 
-import { CALLS, type Item, type ItemState, type Pull, type Settings, type Snapshot, type Sub, type Tile as TileKind } from "../shared.ts";
+import {
+  type AddAnswer,
+  CALLS,
+  type Item,
+  type ItemState,
+  type NewChoice,
+  type Pull,
+  type Settings,
+  type Snapshot,
+  type Sub,
+  type Tile as TileKind,
+} from "../shared.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import {
   agentCounts,
@@ -209,20 +220,68 @@ const TILE_ICONS: Readonly<Partial<Record<TileKind, IconName>>> = { claude: "spa
 
 /** The small square that says what runs in a row: an agent's mark, or a terminal's prompt. */
 function Tile({ item }: { item: Item }) {
-  if (item.type === "term") {
-    return (
-      <span className="sb-kind" title="Terminal">
-        <Icon name="prompt" size={13} />
-      </span>
-    );
-  }
-  const tile = item.tile ?? "other";
-  const icon = TILE_ICONS[tile];
+  if (item.type === "term") return <TermMark />;
+  return <AgentMark tile={item.tile ?? "other"} label={item.kindLabel} />;
+}
+
+function TermMark() {
   return (
-    <span className={`sb-kind sb-tile-${tile}`} title={item.kindLabel}>
-      {icon === undefined ? <span className="sb-tile-letter">{[...(item.kindLabel ?? "?")][0]?.toUpperCase()}</span> : <Icon name={icon} size={10} />}
+    <span className="sb-kind" title="Terminal">
+      <Icon name="prompt" size={13} />
     </span>
   );
+}
+
+function AgentMark({ tile, label }: { tile: TileKind; label: string | undefined }) {
+  const icon = TILE_ICONS[tile];
+  return (
+    <span className={`sb-kind sb-tile-${tile}`} title={label}>
+      {icon === undefined ? <span className="sb-tile-letter">{[...(label ?? "?")][0]?.toUpperCase()}</span> : <Icon name={icon} size={10} />}
+    </span>
+  );
+}
+
+/**
+ * An agent's own mark, as Coding agents draws it. It is shown as a picture, which runs
+ * nothing, with what it draws in the text's colour drawn in the theme's text colour.
+ */
+function BrandMark({ svg, label }: { svg: string; label: string }) {
+  const text = getComputedStyle(document.documentElement).getPropertyValue("--lume-color-text").trim();
+  const drawing = /^[#(),.%\w\s-]+$/.test(text) ? svg.replaceAll("currentColor", text) : svg;
+  return (
+    <span className="sb-kind sb-brand" title={label}>
+      <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(drawing)}`} alt="" draggable={false} />
+    </span>
+  );
+}
+
+/**
+ * What a workspace's "+" offers once an agent could open there: a terminal first, as the
+ * "+" opens by itself, then each agent in each form it can open in, by its own mark.
+ */
+function addItems(choices: readonly NewChoice[]): MenuItem[] {
+  return [
+    {
+      id: "terminal",
+      label: (
+        <span className="sb-menu-line">
+          <TermMark />
+          New terminal
+        </span>
+      ),
+    },
+    { separator: true },
+    ...choices.map((choice, at) => ({
+      id: `agent:${at}`,
+      label: (
+        <span className="sb-menu-line">
+          {choice.icon === undefined ? <AgentMark tile={choice.tile} label={choice.label} /> : <BrandMark svg={choice.icon} label={choice.label} />}
+          {choice.label}
+        </span>
+      ),
+      hint: choice.form === "chat" ? "Chat" : "Terminal",
+    })),
+  ];
 }
 
 /** The signs agents are known by where one reviews: in a circle, in the agent's colour. */
@@ -586,12 +645,15 @@ type SpaceRowData = Extract<Row, { type: "space" }>;
 
 /**
  * A workspace's row. A right press, or the menu key or Shift+F10 on its name, opens its menu: switch
- * to it, a new session or terminal in it, rename it in place, close it, delete it.
+ * to it, a new terminal in it, rename it in place, close it, delete it. Its "+" opens a terminal, or,
+ * where an agent could open there too, a menu of the terminal and the agents.
  */
 function SpaceRow({ row }: { row: SpaceRowData }) {
-  const { run } = useSide();
+  const { run, ask } = useSide();
   const { setUi, snapshot } = useRows();
-  const [menu, setMenu] = useState(false);
+  // The workspace's own menu, or what its "+" offers.
+  const [menu, setMenu] = useState<"space" | readonly NewChoice[] | null>(null);
+  const [asking, setAsking] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const { host, space } = row;
   const toggle = (key: string) => setUi((before) => ({ collapsed: { ...before.collapsed, [key]: !before.collapsed[key] } }));
@@ -616,18 +678,47 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
     }
     if (!row.split) toggle(space.key);
   };
-  const sessions = snapshot.agents === "on" && space.rex === undefined;
-  const addLabel = `${sessions ? "New session" : "New terminal"} in ${space.name} on ${host.label}`;
+  const agents = snapshot.agents === "on" && space.rex === undefined;
+  const addLabel = agents ? `New terminal or agent in ${space.name} on ${host.label}` : `New terminal in ${space.name} on ${host.label}`;
   // On a server the "+" opens a terminal even with agents installed: say why.
   const addTitle = space.rex !== undefined && snapshot.agents === "on" ? `${addLabel}. Agents run on this PC only.` : addLabel;
+  const choices = typeof menu === "object" && menu !== null ? menu : null;
   const add = () => {
-    if (space.rex !== undefined) run(CALLS.showRex, { host: space.rex.host });
-    else run(sessions ? CALLS.newSession : CALLS.newTerminal, { name: space.name });
+    if (space.rex !== undefined) {
+      run(CALLS.showRex, { host: space.rex.host });
+      return;
+    }
+    if (choices !== null) {
+      setMenu(null);
+      return;
+    }
+    if (asking) return;
+    // The plugin's code opens the terminal itself where nothing else could open.
+    setMenu(null);
+    setAsking(true);
+    void ask<AddAnswer>(CALLS.add, { name: space.name }).then((answer) => {
+      setAsking(false);
+      if (answer !== null && answer.choices.length > 0) setMenu(answer.choices);
+    });
+  };
+  const pickAdd = (id: string) => {
+    setMenu(null);
+    const choice = id.startsWith("agent:") ? choices?.[Number(id.slice("agent:".length))] : undefined;
+    if (choice === undefined) {
+      run(CALLS.newTerminal, { name: space.name });
+      return;
+    }
+    run(CALLS.newSession, {
+      name: space.name,
+      agent: choice.agent,
+      ...(choice.profile !== undefined ? { profile: choice.profile } : {}),
+      form: choice.form,
+    });
   };
   const expandable = !row.split && space.open && space.rex === undefined;
-  const items = spaceMenu(space, sessions);
+  const items = spaceMenu(space);
   const openMenu = () => {
-    if (items.length > 0) setMenu(true);
+    if (items.length > 0) setMenu("space");
   };
   const context = (event: MouseEvent) => {
     if (items.length === 0) return;
@@ -641,13 +732,13 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
     }
   };
   const act = (id: string) => {
-    setMenu(false);
+    setMenu(null);
     switch (id as SpaceAction) {
       case "switch":
         run(CALLS.openWorkspace, { name: space.name });
         break;
       case "new":
-        add();
+        run(CALLS.newTerminal, { name: space.name });
         break;
       case "rename":
         setRenaming(true);
@@ -667,9 +758,9 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
   );
   return (
     <Popover
-      open={menu}
-      onClose={() => setMenu(false)}
-      label={`Workspace ${space.name}`}
+      open={menu !== null}
+      onClose={() => setMenu(null)}
+      label={choices === null ? `Workspace ${space.name}` : `New in ${space.name}`}
       className="sb-menu"
       anchor={
         <div
@@ -704,7 +795,17 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
               <span className="sb-ellipsis">{space.name}</span>
             </button>
           )}
-          <button type="button" className="sb-btn sb-add sb-add-space" aria-label={addLabel} title={addTitle} onClick={add}>
+          <button
+            type="button"
+            className="sb-btn sb-add sb-add-space"
+            aria-label={addLabel}
+            title={addTitle}
+            aria-haspopup={agents ? "menu" : undefined}
+            aria-expanded={agents ? choices !== null : undefined}
+            aria-busy={asking ? true : undefined}
+            data-open={choices !== null ? "" : undefined}
+            onClick={add}
+          >
             <Icon name="plus" size={13} />
           </button>
           <button type="button" className="sb-btn sb-space-fill" tabIndex={-1} aria-hidden="true" onClick={choose}>
@@ -715,7 +816,11 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
         </div>
       }
     >
-      <Menu label={`Workspace ${space.name}`} items={items} onSelect={act} />
+      {choices === null ? (
+        <Menu label={`Workspace ${space.name}`} items={items} onSelect={act} />
+      ) : (
+        <Menu label={`New in ${space.name}`} items={addItems(choices)} onSelect={pickAdd} />
+      )}
     </Popover>
   );
 }

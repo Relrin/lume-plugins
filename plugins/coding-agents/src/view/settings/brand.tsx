@@ -6,38 +6,18 @@
  */
 
 import anthropic from "../../../icons/brands/anthropic.svg?raw";
-import antigravity from "../../../icons/brands/antigravity.svg?raw";
 import azure from "../../../icons/brands/azure.svg?raw";
 import bedrock from "../../../icons/brands/bedrock.svg?raw";
-import claudeCode from "../../../icons/brands/claude-code.svg?raw";
-import codex from "../../../icons/brands/codex.svg?raw";
-import copilot from "../../../icons/brands/copilot.svg?raw";
 import cursor from "../../../icons/brands/cursor.svg?raw";
-import gemini from "../../../icons/brands/gemini.svg?raw";
 import github from "../../../icons/brands/github.svg?raw";
 import google from "../../../icons/brands/google.svg?raw";
-import goose from "../../../icons/brands/goose.svg?raw";
 import ollama from "../../../icons/brands/ollama.svg?raw";
 import openai from "../../../icons/brands/openai.svg?raw";
-import opencode from "../../../icons/brands/opencode.svg?raw";
 import openrouter from "../../../icons/brands/openrouter.svg?raw";
 import qwen from "../../../icons/brands/qwen.svg?raw";
 import vertex from "../../../icons/brands/vertex.svg?raw";
-import pi from "../../../icons/pi.svg?raw";
+import { AGENT_MARKS } from "../../host/marks.ts";
 import { cx } from "../common.tsx";
-
-const AGENTS: Readonly<Record<string, string>> = {
-  claude: claudeCode,
-  codex,
-  gemini,
-  copilot,
-  cursor,
-  qwen,
-  goose,
-  opencode,
-  antigravity,
-  pi,
-};
 
 const PROVIDERS: Readonly<Record<string, string>> = {
   anthropic,
@@ -96,7 +76,7 @@ export function AgentMark({
 }) {
   return (
     <Tile
-      drawing={AGENTS[id]}
+      drawing={AGENT_MARKS[id]}
       letter={(label.trim()[0] ?? "?").toUpperCase()}
       size={size}
       off={off}

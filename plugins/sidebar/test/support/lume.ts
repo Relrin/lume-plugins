@@ -24,6 +24,8 @@ export interface FakeLume {
   panes: { pane: string; workspace: string }[];
   /** What Coding agents says of its sessions; null while it is not there to ask. */
   agents: unknown[] | null;
+  /** What Coding agents says a new session can be, wherever it is asked. */
+  starts: unknown[];
   /**
    * How Git review answers its `status` and `pull`, given the places asked about; null
    * while it is not there to ask.
@@ -85,6 +87,7 @@ export function installLume(): FakeLume {
     settings: {},
     panes: [],
     agents: null,
+    starts: [],
     git: null,
     gitCalled: [],
     called: [],
@@ -168,6 +171,7 @@ export function installLume(): FakeLume {
         }
         fake.called.push({ plugin, name, args });
         if (fake.agents === null) throw new LumeError("not_found", `${plugin} is not installed`);
+        if (name === "starts") return { starts: structuredClone(fake.starts) };
         return name === "sessions" ? structuredClone(fake.agents) : { ticket: "s1", pane: "p9" };
       },
       onEvent: (plugin: string, event: string, listener: Listener) => listen(`event:${plugin}:${event}`)(listener),

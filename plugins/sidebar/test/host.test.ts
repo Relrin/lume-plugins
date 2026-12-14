@@ -149,6 +149,14 @@ describe("the sidebar's code", () => {
     expect(fake.commands.slice(before)).toEqual([{ id: "lume.tab.new", args: null }]);
   });
 
+  it("opens a terminal at a press on a workspace's \"+\" while Coding agents is not there", async () => {
+    const before = fake.commands.length;
+    const called = fake.called.length;
+    expect(await fake.call(CALLS.add, { name: "web" })).toEqual({ choices: [] });
+    expect(fake.commands.slice(before)).toEqual([{ id: "lume.tab.new", args: null }]);
+    expect(fake.called.slice(called)).toEqual([]);
+  });
+
   it("lists the agents once Coding agents answers, and reads them again when it says they changed", async () => {
     fake.panes = [{ pane: "chat", workspace: "acme" }];
     fake.agents = [{ key: "c1", pane: "chat", kind: "chat", agent: "claude", label: "Claude Code", title: "Fix it", state: "work", since: 5, subs: [] }];
@@ -171,6 +179,47 @@ describe("the sidebar's code", () => {
     await fake.call(CALLS.newSession, { name: "acme" });
     expect(fake.commands.slice(before)).toEqual([{ id: "lume.workspace.switch", args: { name: "acme" } }]);
     expect(fake.called.at(-1)).toEqual({ plugin: "addons.coding-agents", name: "start", args: { job: "sessions" } });
+  });
+
+  it("still opens a terminal at a press on the \"+\" where no agent could open", async () => {
+    fake.starts = [];
+    const before = fake.commands.length;
+    expect(await fake.call(CALLS.add, { name: "acme" })).toEqual({ choices: [] });
+    expect(fake.called.at(-1)).toEqual({ plugin: "addons.coding-agents", name: "starts", args: { workspace: "acme" } });
+    expect(fake.commands.slice(before).at(-1)).toEqual({ id: "lume.tab.new", args: null });
+  });
+
+  it("offers the agents that could open beside the terminal, and opens nothing itself", async () => {
+    const mark = '<svg xmlns="http://www.w3.org/2000/svg" fill="currentColor"><path d="M0 0h1v1z"/></svg>';
+    fake.starts = [
+      { agent: "claude", profile: "opus", label: "Claude Code", form: "chat", icon: mark },
+      { agent: "claude", profile: "opus", label: "Claude Code", form: "terminal", icon: "<script>no</script>" },
+      { agent: "codex", label: "Codex", form: "sideways" },
+      "nonsense",
+    ];
+    const before = fake.commands.length;
+    // A mark that is no drawing is left out; the choice stays, with the sidebar's own.
+    expect(await fake.call(CALLS.add, { name: "acme" })).toEqual({
+      choices: [
+        { agent: "claude", profile: "opus", label: "Claude Code", form: "chat", tile: "claude", icon: mark },
+        { agent: "claude", profile: "opus", label: "Claude Code", form: "terminal", tile: "claude" },
+      ],
+    });
+    expect(fake.commands.slice(before).filter((one) => one.id === "lume.tab.new")).toEqual([]);
+  });
+
+  it("starts the agent that was picked, in the form it was picked in", async () => {
+    await fake.call(CALLS.newSession, { name: "acme", agent: "claude", form: "terminal" });
+    expect(fake.called.at(-1)).toEqual({
+      plugin: "addons.coding-agents",
+      name: "start",
+      args: { job: "sessions", agent: "claude", form: "terminal" },
+    });
+    await fake.call(CALLS.newSession, { name: "acme", agent: "claude", profile: "opus", form: "chat" });
+    expect(fake.called.at(-1)?.args).toEqual({ job: "sessions", profile: "opus", form: "chat" });
+    await expect(fake.call(CALLS.newSession, { name: "acme", agent: "claude", form: "sideways" })).rejects.toMatchObject({
+      code: "invalid",
+    });
   });
 
   it("stops sending once the view closes", async () => {

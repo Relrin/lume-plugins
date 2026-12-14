@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { Chats } from "../src/host/chats.ts";
-import { jobsOf, pickStart, shownText, startsOf } from "../src/host/services.ts";
+import { choicesOf, jobsOf, pickStart, shownText, startsOf } from "../src/host/services.ts";
 import { type AgentDef, type ChatEvent, type Config, EMPTY_CONFIG, ERRORS, type Found, type Profile } from "../src/shared.ts";
 import { type FakeLume, installLume } from "./support/lume.ts";
 
@@ -126,12 +126,57 @@ describe("what a new session is started with", () => {
     expect(pick({}, config({ defaults: { agent: "standin" } }))).toEqual({ agent: "standin", profile: undefined });
   });
 
+  it("is an agent whose own program is there, in a terminal, with or without a chat", () => {
+    expect(pick({ agent: "plain", form: "terminal" })).toEqual({ agent: "plain", profile: undefined });
+    expect(pick({ profile: "plain", form: "terminal" })).toEqual({ agent: "plain", profile: "plain" });
+    expect(pick({ agent: "missing", form: "terminal" })).toEqual({ agent: "missing", profile: undefined });
+    const gone = (one: AgentDef): Found => (one.id === "plain" ? { tui: false, acp: false } : found(one));
+    expect(() => pickStart(config(), "ws", gone, { agent: "plain", form: "terminal" })).toThrowError(
+      expect.objectContaining({ code: ERRORS.notInstalled, message: expect.stringContaining("in a terminal") }),
+    );
+  });
+
   it("is never an agent that has only a terminal, is turned off, or is not there", () => {
     expect(() => pick({ profile: "plain" })).toThrowError(expect.objectContaining({ code: ERRORS.notInstalled }));
     expect(() => pick({ agent: "missing" })).toThrowError(expect.objectContaining({ code: ERRORS.notInstalled }));
     expect(() => pick({ profile: "off" })).toThrowError(expect.objectContaining({ code: ERRORS.noProfile }));
     expect(() => pick({ profile: "nobody" })).toThrowError(expect.objectContaining({ code: ERRORS.noProfile }));
     expect(() => pick({ agent: "nobody" })).toThrowError(expect.objectContaining({ code: ERRORS.unknown }));
+  });
+});
+
+describe("what a menu of new sessions in a folder offers", () => {
+  const ours = (choices: ReturnType<typeof choicesOf>) => choices.filter((one) => ["standin", "plain", "sleeper", "missing"].includes(one.agent));
+
+  it("is each agent there in each form it can open in, the one new sessions use first", () => {
+    expect(ours(choicesOf(config(), "ws", found))).toEqual([
+      { agent: "standin", label: "Standin", form: "chat" },
+      { agent: "standin", label: "Standin", form: "terminal" },
+      { agent: "plain", label: "Plain", form: "terminal" },
+      { agent: "missing", label: "Missing", form: "terminal" },
+    ]);
+    const plainFirst = ours(choicesOf(config({ defaults: { agent: "plain" } }), "ws", found));
+    expect(plainFirst.map((one) => `${one.agent}:${one.form}`)).toEqual([
+      "plain:terminal",
+      "standin:chat",
+      "standin:terminal",
+      "missing:terminal",
+    ]);
+  });
+
+  it("starts the agent new sessions use with the profile chosen for them", () => {
+    const withProfile = ours(choicesOf(config({ uses: { sessions: "review" } }), "ws", found));
+    expect(withProfile.slice(0, 2)).toEqual([
+      { agent: "standin", profile: "review", label: "Standin", form: "chat" },
+      { agent: "standin", profile: "review", label: "Standin", form: "terminal" },
+    ]);
+    expect(withProfile.slice(2).every((one) => one.profile === undefined)).toBe(true);
+  });
+
+  it("leaves out an agent that is not there or may not be, and one that is turned off", () => {
+    const unsure = (one: AgentDef): Found =>
+      one.id === "missing" ? { tui: false, acp: false, unknown: true } : one.id === "plain" ? { tui: false, acp: false } : found(one);
+    expect(ours(choicesOf(config(), "ws", unsure)).map((one) => `${one.agent}:${one.form}`)).toEqual(["standin:chat", "standin:terminal"]);
   });
 });
 

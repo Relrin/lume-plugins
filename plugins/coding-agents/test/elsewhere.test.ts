@@ -44,6 +44,8 @@ interface Fake {
   readonly layout: { type: string }[];
   readonly confirms: string[];
   readonly opened: unknown[];
+  /** The terminals that were opened, as Lume was asked for them. */
+  readonly spawned: Record<string, unknown>[];
   /** The things put in panes' headers, as `<pane> <name>`. */
   readonly headers: Set<string>;
   /** The programs looked for, as `<machine> <program>`, and those that are there. */
@@ -67,6 +69,7 @@ function installLume(sessions: Session[]): Fake {
     layout: [],
     confirms: [],
     opened: [],
+    spawned: [],
     headers: new Set(),
     looked: [],
     there: () => true,
@@ -90,6 +93,10 @@ function installLume(sessions: Session[]): Fake {
     workspace: { current: async () => ({ name: "proj", root: "C:\\code\\proj" }), list: async () => [] },
     sessions: {
       list: async () => fake.sessions,
+      spawn: async (_session: unknown, options: Record<string, unknown>) => {
+        fake.spawned.push(options);
+        return { session: "s9", pane: "t9" };
+      },
       onEvent: (handler: (report: Report) => void) => {
         onReport = handler;
         return { dispose: () => {} };
@@ -318,5 +325,63 @@ describe("an agent in a distribution of WSL", () => {
     await fake.service("start", { cwd: "/home/me/proj", machine: "wsl:Ubuntu", label: "Ubuntu" });
     const [, options] = fake.opened[0] as [string, { state: { cwd: string; machine: string } }];
     expect(options.state).toMatchObject({ cwd: "/home/me/proj", machine: "wsl:Ubuntu" });
+  });
+});
+
+describe("a new session in a folder of another machine", () => {
+  const PROJ = { cwd: "/home/me/proj", machine: "wsl:Ubuntu", label: "Ubuntu" };
+
+  it("can be Claude Code in a terminal alone where only its own program is in the distribution", async () => {
+    fake.there = (program, machine) => machine === undefined || program === "claude";
+    await start();
+    expect(await fake.service("starts", PROJ)).toEqual({
+      starts: [{ agent: "claude", label: "Claude Code", form: "terminal", icon: expect.stringMatching(/^<svg[\s>]/) }],
+    });
+    // Every program was looked for in the distribution, and none on this machine.
+    expect(fake.looked.length).toBeGreaterThan(1);
+    expect(fake.looked.every((one) => one.startsWith("wsl:Ubuntu "))).toBe(true);
+  });
+
+  it("can be Claude Code as a chat too, once what speaks for it is there", async () => {
+    fake.there = (program, machine) => machine === undefined || program.startsWith("claude");
+    await start();
+    const { starts } = (await fake.service("starts", PROJ)) as { starts: { icon?: string }[] };
+    expect(starts).toMatchObject([
+      { agent: "claude", label: "Claude Code", form: "chat" },
+      { agent: "claude", label: "Claude Code", form: "terminal" },
+    ]);
+    // Both are drawn with Claude Code's own mark.
+    expect(new Set(starts.map((one) => one.icon)).size).toBe(1);
+  });
+
+  it("can be nothing over SSH, and nothing is looked for there", async () => {
+    await start();
+    expect(await fake.service("starts", { cwd: "/home/me/proj", machine: "ssh:devbox", label: "devbox" })).toEqual({ starts: [] });
+    expect(fake.looked).toEqual([]);
+  });
+
+  it("opens in a terminal in the distribution's folder when one is asked for, with no chat", async () => {
+    fake.there = (program, machine) => machine === undefined || program === "claude";
+    await start();
+    expect(await fake.service("start", { ...PROJ, agent: "claude", form: "terminal" })).toEqual({ pane: "t9" });
+    expect(fake.spawned).toHaveLength(1);
+    expect(fake.spawned[0]).toMatchObject({ program: "claude", cwd: "/home/me/proj", machine: "wsl:Ubuntu", place: "tab" });
+    expect(fake.opened).toEqual([]);
+  });
+
+  it("is never a terminal told some text, nor shown in a form there is none of", async () => {
+    await start();
+    await expect(fake.service("start", { ...PROJ, agent: "claude", form: "terminal", text: "Fix it." })).rejects.toMatchObject({
+      code: "invalid",
+    });
+    await expect(fake.service("start", { ...PROJ, agent: "claude", form: "sideways" })).rejects.toMatchObject({ code: "invalid" });
+    expect(fake.spawned).toEqual([]);
+  });
+
+  it("is still never a chat where nothing speaks for its agent there", async () => {
+    fake.there = (program, machine) => machine === undefined || program === "claude";
+    await start();
+    await expect(fake.service("start", PROJ)).rejects.toMatchObject({ code: ERRORS.notInstalled });
+    expect(fake.opened).toEqual([]);
   });
 });

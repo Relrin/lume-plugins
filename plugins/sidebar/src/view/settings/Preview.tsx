@@ -58,7 +58,12 @@ export function Preview({ settings }: { settings: Settings }) {
   }, []);
 
   const side: Side = useMemo(
-    () => ({ snapshot: sampleSnapshot(hosts, focus, pinned, settings), run, problem: null }),
+    () => ({
+      snapshot: sampleSnapshot(hosts, focus, pinned, settings),
+      run,
+      ask: async () => null,
+      problem: null,
+    }),
     [hosts, focus, pinned, settings, run],
   );
 

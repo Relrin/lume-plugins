@@ -179,28 +179,32 @@ export function optionsOf(kind: HostKind): OptionKind[] {
 /** What a workspace's menu can do. */
 export type SpaceAction = "switch" | "new" | "rename" | "close" | "delete";
 
-/** An entry of a workspace's menu. */
-export interface SpaceMenuItem {
-  readonly id: SpaceAction;
-  readonly label: string;
-  readonly danger?: boolean;
-  readonly disabled?: boolean;
-  /** Why it cannot be chosen, where it cannot. */
-  readonly hint?: string;
-}
+/** An entry of a workspace's menu, or the line that sets deleting it apart. */
+export type SpaceMenuItem =
+  | {
+      readonly id: SpaceAction;
+      readonly label: string;
+      readonly danger?: boolean;
+      readonly disabled?: boolean;
+      /** Why it cannot be chosen, where it cannot. */
+      readonly hint?: string;
+    }
+  | { readonly separator: true };
 
 /**
  * The menu of one of this machine's workspaces. A server's sessions have none: they are the
  * server's to rename and end. The workspace whose file holds the windows is closed with them, so
- * it is neither closed nor deleted from here.
+ * it is neither closed nor deleted from here. Its new tab is a terminal, as the "+" opens
+ * by itself; the agents are offered under the "+".
  */
-export function spaceMenu(space: Space, agents: boolean): SpaceMenuItem[] {
+export function spaceMenu(space: Space): SpaceMenuItem[] {
   if (space.rex !== undefined) return [];
   const items: SpaceMenuItem[] = [];
   if (!space.current) items.push({ id: "switch", label: space.open ? "Switch to" : "Open" });
-  items.push({ id: "new", label: agents ? "New session" : "New terminal" });
+  items.push({ id: "new", label: "New terminal" });
   items.push({ id: "rename", label: "Rename…" });
   if (space.open && space.holds !== true) items.push({ id: "close", label: "Close" });
+  items.push({ separator: true });
   items.push(
     space.holds === true
       ? { id: "delete", label: "Delete…", danger: true, disabled: true, hint: "Holds the windows" }

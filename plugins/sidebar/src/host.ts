@@ -18,6 +18,7 @@ import {
   type RepoIn,
   type SessionIn,
   settingsOf,
+  tileOf,
   type Told,
   type WorkspaceIn,
 } from "./model.ts";
@@ -26,6 +27,7 @@ import {
   CALLS,
   EVENTS,
   type Focus,
+  type NewChoice,
   GIT,
   GIT_HIDDEN_MS,
   GIT_OPEN_MS,
@@ -529,23 +531,80 @@ lume.views.handle(CALLS.newTerminal, async (args) => {
   await newTerminal(text(args, "name"));
 });
 
+/**
+ * Where an agent of a workspace runs, as Coding agents is told it: the workspace's folder,
+ * with the distribution of WSL it is in, since the agent runs there too.
+ */
+function agentPlace(name: string): { cwd?: string; machine?: string; label?: string } {
+  const workspace = told.workspaces.find((one) => one.name === name);
+  const root = typeof workspace?.root === "string" && workspace.root !== "" ? workspace.root : undefined;
+  const machine = root !== undefined && workspace?.host?.startsWith("wsl:") ? workspace.host : undefined;
+  const label = told.hosts.find((one) => one.id === machine)?.label ?? machine ?? "";
+  return { ...(root !== undefined ? { cwd: root } : {}), ...(machine !== undefined ? { machine, label } : {}) };
+}
+
+/** The most of an agent's mark that is drawn: a mark is a small drawing. */
+const ICON_MAX = 32 * 1024;
+
+/** One of the agents Coding agents says a new session can be, as it said it. */
+function choiceOf(value: unknown): NewChoice | null {
+  const one = value as Record<string, unknown> | null;
+  if (typeof one !== "object" || one === null) return null;
+  const { agent, profile, label, form, icon } = one;
+  if (typeof agent !== "string" || typeof label !== "string" || (form !== "chat" && form !== "terminal")) return null;
+  // A mark is only ever drawn as a picture, never put into the page as markup.
+  const drawn = typeof icon === "string" && icon.length <= ICON_MAX && /^<svg[\s>]/.test(icon) ? { icon } : {};
+  return { agent, label, form, tile: tileOf({ agent, label }).tile, ...(typeof profile === "string" ? { profile } : {}), ...drawn };
+}
+
+/** What a new session in a workspace can be besides a terminal: none where Coding agents can't say. */
+async function choicesIn(name: string): Promise<NewChoice[]> {
+  if (told.agents === null) return [];
+  let answer: unknown;
+  try {
+    answer = await lume.services.call(AGENTS.plugin, AGENTS.starts, { workspace: name, ...agentPlace(name) });
+  } catch (error) {
+    // An older Coding agents, or one that could not look: the "+" opens a terminal.
+    lume.log.warn("what a new session can be could not be read", error);
+    return [];
+  }
+  const starts = (answer as { starts?: unknown } | null)?.starts;
+  const choices: NewChoice[] = [];
+  for (const one of Array.isArray(starts) ? starts : []) {
+    const choice = choiceOf(one);
+    if (choice !== null) choices.push(choice);
+  }
+  return choices;
+}
+
+// A workspace's "+" opens a terminal, as it always has, unless an agent could open there
+// as well: then the view is told what, and offers it beside the terminal.
+lume.views.handle(CALLS.add, async (args) => {
+  const name = text(args, "name");
+  const choices = await choicesIn(name);
+  if (choices.length === 0) await newTerminal(name);
+  return { choices } as unknown as Json;
+});
+
 lume.views.handle(CALLS.newSession, async (args) => {
   const name = text(args, "name");
   if (told.agents === null) {
-    // Without the agents' add-on a workspace's "+" opens a terminal, as it says it will.
+    // Without the agents' add-on a new session in a workspace is a terminal.
     await newTerminal(name);
     return;
   }
+  const asked = (args as Record<string, Json> | null) ?? {};
+  const { agent, profile, form } = asked;
+  if (form !== undefined && form !== "chat" && form !== "terminal") {
+    throw new lume.LumeError("invalid", "a new session is shown as a chat or in a terminal");
+  }
   const workspace = told.workspaces.find((one) => one.name === name);
   if (!workspace?.current) await lume.commands.execute("lume.workspace.switch", { name });
-  const root = typeof workspace?.root === "string" && workspace.root !== "" ? workspace.root : undefined;
-  // A workspace of a distribution of WSL has its folder there: the agent runs there too.
-  const machine = root !== undefined && workspace?.host?.startsWith("wsl:") ? workspace.host : undefined;
-  const label = told.hosts.find((one) => one.id === machine)?.label ?? machine ?? "";
   await lume.services.call(AGENTS.plugin, AGENTS.start, {
     job: "sessions",
-    ...(root !== undefined ? { cwd: root } : {}),
-    ...(machine !== undefined ? { machine, label } : {}),
+    ...(typeof profile === "string" ? { profile } : typeof agent === "string" ? { agent } : {}),
+    ...(form !== undefined ? { form } : {}),
+    ...agentPlace(name),
   });
 });
 

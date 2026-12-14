@@ -665,8 +665,79 @@ body {
   text-align: left;
 }
 
-.sb-menu {
-  min-width: 120px;
+/*
+ * The sidebar's menus: a workspace's, a session's, and what a "+" offers. They are drawn as
+ * the window's own menus are, from the theme's tokens alone, so that a theme that rounds,
+ * tints or shades its menus does the same to these. Tight, as a list's context menu is: the
+ * box hugs its rows, and a row is as tall as a compact row of the list.
+ */
+.lk-popover.sb-menu {
+  gap: 0;
+  min-width: 168px;
+  padding: 5px;
+  border: var(--lume-size-border, 1px) solid var(--lume-color-border);
+  border-radius: var(--lume-radius-card, 10px);
+  background: var(--lume-color-popover);
+  color: var(--lume-color-text);
+  box-shadow: var(--lume-shadow-popover);
+  animation-duration: var(--lume-motion-duration-slow, 220ms);
+  animation-timing-function: var(--lume-motion-easing-standard, var(--sb-ease));
+}
+
+.sb-menu .lk-menu-item {
+  gap: 24px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: max(2px, calc(var(--lume-radius-control, 8px) - 2px));
+  font-size: 12.5px;
+}
+
+.sb-menu .lk-menu-item:hover:not(:disabled),
+.sb-menu .lk-menu-item:focus-visible {
+  background-color: var(--lume-color-control-hover);
+}
+
+.sb-menu .lk-menu-item.lk-danger:hover:not(:disabled),
+.sb-menu .lk-menu-item.lk-danger:focus-visible {
+  background-color: color-mix(in srgb, var(--lume-color-status-danger) 12%, transparent);
+}
+
+/* As the window's menus have it: the row as it is, faded. */
+.sb-menu .lk-menu-item:disabled {
+  color: inherit;
+  opacity: var(--lume-opacity-disabled, 0.5);
+}
+
+.sb-menu .lk-menu-hint {
+  color: var(--lume-color-text-muted);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.sb-menu .lk-menu-separator {
+  height: var(--lume-size-border, 1px);
+  margin: 4px 6px;
+  background: var(--lume-color-border);
+}
+
+/* An agent's own mark, as large as the menu's other pictures. */
+.sb-brand img {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+.sb-menu-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* The "+" says it heard the press while it asks what it can offer. */
+.sb-add[aria-busy="true"] {
+  opacity: 1;
+  cursor: progress;
 }
 
 .sb-retry {
