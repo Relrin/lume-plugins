@@ -99,7 +99,7 @@ export async function openSession(client: AcpClient, want: Wanted, host: OpenHos
     let session = want.session;
 
     if (!session && want.fromTerminal && client.canList && client.canLoad) {
-      session = (await ask(() => client.listSessions(cwd)))[0]?.sessionId;
+      session = (await ask(() => client.listSessions(cwd))).sessions[0]?.sessionId;
       if (!session) note = "No earlier conversation of this agent was found in this folder, so this one is new.";
     } else if (!session && want.fromTerminal) {
       note = `${want.label} cannot hand a conversation over from its terminal, so this one is new.`;
@@ -129,6 +129,7 @@ export async function openSession(client: AcpClient, want: Wanted, host: OpenHos
       host.session(id);
       const copy = host.conv.blocks.slice();
       host.conv.reset();
+      host.conv.givenAgain = true;
       try {
         const given = await ask(() => client.loadSession(id, cwd));
         if (host.live()) host.conv.endTurn(host.now(), false);
@@ -141,6 +142,8 @@ export async function openSession(client: AcpClient, want: Wanted, host: OpenHos
         if (error instanceof SignIn) throw error;
         failed = messageOf(error);
         return null;
+      } finally {
+        host.conv.givenAgain = false;
       }
     };
 
@@ -157,8 +160,14 @@ export async function openSession(client: AcpClient, want: Wanted, host: OpenHos
         setup = await resume(session);
         if (setup) how = "resume";
       }
+      if (setup !== null && how === "resume" && !had) {
+        note = `${want.label} goes on with the conversation, but cannot give what was said in it before.`;
+      }
       if (setup === null) {
-        if (failed !== "") {
+        if (failed !== "" && want.fromTerminal && !had) {
+          // A terminal that was begun under an id of its own has nothing kept until something is said.
+          note = `${want.label} did not give the terminal's conversation (${failed}), so this one is new. Nothing may have been said in it yet.`;
+        } else if (failed !== "") {
           note = `The earlier conversation could not be opened again (${failed}), so this one is new.`;
         } else if (had) {
           note = `${want.label} cannot go on with an earlier conversation. What is shown above is Lume's copy; the agent starts from here.`;

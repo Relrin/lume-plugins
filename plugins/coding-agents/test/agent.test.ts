@@ -220,7 +220,7 @@ describe("a conversation with an agent", () => {
     const second = link();
     await second.client.initialize({ name: "test", title: "Test", version: "0" });
     const listed = await second.client.listSessions(cwd);
-    expect(listed.map((one) => one.sessionId)).toContain(session);
+    expect(listed.sessions.map((one) => one.sessionId)).toContain(session);
     second.conv.setup(await second.client.loadSession(session, cwd));
     second.conv.endTurn(Date.now(), false);
     expect(second.conv.blocks.map((block) => block.t)).toEqual(["user", "text"]);

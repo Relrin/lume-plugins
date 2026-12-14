@@ -12,7 +12,7 @@
 schema = 1
 id = "addons.coding-agents"
 name = "Coding agents"
-version = "1.7.0"
+version = "1.8.0"
 description = "Your coding agents as terminals or as chats: Markdown, diffs, diagrams and approvals, with a switch between the two."
 icon = "icons/agents.svg"
 license = "Apache-2.0"
@@ -31,6 +31,7 @@ activation = [
   "onCommand:settings",
   "onCommand:new-conversation",
   "onCommand:restart-agent",
+  "onCommand:sessions",
   "onService:list",
   "onService:send",
   "onService:outcome",
@@ -98,8 +99,11 @@ activation = [
   "qwen",
 ]
 # The names of the workspace's files, to mention one in a message, and the plugin's
-# own folder, where conversations are kept.
-"fs.read" = ["${workspace}/**", "${plugin-data}/**"]
+# own folder, where conversations are kept. Also the small files Claude Code keeps of
+# its programs that run, each saying which session it is on: a terminal that went to
+# another session is known to have that one, and it is not opened twice. Only those:
+# the keys Claude Code keeps beside them are not the plugin's to read.
+"fs.read" = ["${workspace}/**", "${plugin-data}/**", "${home}/.claude/sessions/*.json"]
 "fs.write" = ["${plugin-data}/**"]
 
 [permissions.optional]
@@ -129,6 +133,11 @@ tint = true
 [[contributes.images]]
 id = "gear"
 file = "icons/gear.svg"
+tint = true
+
+[[contributes.images]]
+id = "history"
+file = "icons/history.svg"
 tint = true
 
 # The marks of the agents the application has no tile for, which their panes are known
@@ -236,6 +245,13 @@ id = "settings"
 title = "Agents, Profiles and Defaults"
 category = "Agents"
 
+# The button in a chat's header: it is pressed there, for that chat, and not from the palette.
+[[contributes.commands]]
+id = "sessions"
+title = "Show This Chat's Sessions"
+category = "Agents"
+palette = false
+
 # The commands behind the plugin's words on the command line. They are not for the
 # palette: they are given what was typed and answer with what to print.
 [[contributes.commands]]
@@ -288,8 +304,20 @@ choices = [
   { value = "ui", label = "UI", icon = "window" },
 ]
 
-# Beside it, in a terminal and in a chat alike: the agents' settings. A rule after it
-# sets the agent's things apart from the pane's own buttons.
+# Beside it, in a chat whose agent can list its sessions: those sessions, to search and
+# open one in the chat, or go to the tab that has it.
+[[contributes.status]]
+id = "sessions"
+slot = "pane.header"
+kind = "icon"
+icon = "history"
+label = "Sessions"
+tooltip = "Sessions"
+command = "sessions"
+after = "view"
+
+# Then, in a terminal and in a chat alike: the agents' settings. A rule after it sets
+# the agent's things apart from the pane's own buttons.
 [[contributes.status]]
 id = "agent-settings"
 slot = "pane.header"
@@ -298,7 +326,7 @@ icon = "gear"
 label = "Agents"
 tooltip = "Agents, profiles and defaults"
 command = "settings"
-after = "view"
+after = "sessions"
 separator = true
 
 # A pane's menu: everything that can be done with the agent in it.

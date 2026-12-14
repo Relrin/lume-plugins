@@ -66,6 +66,18 @@ terminal, once.
   form the agent is in and switches to the other. The gear beside it opens the settings. Both
   are there in a terminal and in a chat alike, and stay through every switch. The pane's menu has
   the rest under **Agent**: a new conversation, starting the agent again.
+- **Sessions**, the clock between the two in a chat whose agent can list its sessions, searches
+  them by title, in the chat's folder or in all, newest first, and opens one in the chat with what
+  was said in it. A session that another tab has open is never opened a second time, since two
+  copies of one session write over each other: one in another chat is shown from that chat, both
+  tabs alike, questions and all; one in a terminal can be gone to, or followed in the chat as it
+  goes on there, tool calls included. A followed session is read-only: **Take over** closes the
+  terminal and goes on in the chat, and once the terminal ends **Continue here** does.
+- The chat a terminal becomes goes on with that terminal's own session, and not with the newest
+  in the folder. A Claude Code terminal on this machine is known to be on its session, also after
+  it went to another with `/resume`, from the small file Claude Code keeps of each of its programs;
+  where that session is open in another tab too, you are asked whether to go there. A terminal
+  opened for a new Pi session begins it under an id the plugin chose.
 - An agent's pane is called by the agent's name and shows its picture, in its header, its tab
   and the corner it is put away in.
 - Agents run on this machine and in WSL. An agent in a terminal of a distribution of WSL is known
@@ -191,7 +203,7 @@ An agent's thinking is folded to one line in a chat, "Thought for 4s"; press it 
 | `sessions.spawn`  | Opening a terminal that runs an agent's own program.                                 |
 | `layout.write`    | Opening chats, and putting a chat where a terminal was and the other way round.      |
 | `workspace.read`  | Which terminals there are, what runs in each, and the workspace's folder.            |
-| `fs.read`         | The names of the workspace's files, for `@`; and the plugin's own folder.            |
+| `fs.read`         | The names of the workspace's files, for `@`; the plugin's own folder; and the files Claude Code keeps of its programs that run (`~/.claude/sessions/*.json`, and nothing else in that folder), each naming the session it is on. |
 | `fs.write`        | The plugin's own folder, where conversations are kept.                               |
 | `clipboard.write` | The copy buttons.                                                                    |
 | `panes.write`     | Typing into an agent's terminal for another plugin, asked about every time.          |

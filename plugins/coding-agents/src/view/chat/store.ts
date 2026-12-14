@@ -16,8 +16,12 @@ import {
   type Choices,
   EVENTS,
   type Meta,
+  type OpenHow,
   type Prefs,
   type SendArgs,
+  type SessionPage,
+  type SessionRow,
+  type SessionScope,
 } from "../../shared.ts";
 import { said } from "../common.tsx";
 
@@ -47,6 +51,19 @@ export interface ChatActions {
   reload(): void;
   /** Says something went wrong, for a moment. */
   tell(message: string): void;
+  /** One page of the agent's sessions; a failure is the caller's to show. */
+  sessions(scope: SessionScope, cursor?: string): Promise<SessionPage>;
+  /**
+   * Opens one of the agent's sessions in this view: in its chat's place, from the chat
+   * that has it, or followed. `stop` lets a turn under way be stopped for it.
+   */
+  openPast(row: SessionRow, how: OpenHow, stop: boolean): Promise<void>;
+  /** Brings the pane that has a session to the front. */
+  goTo(pane: string): void;
+  /** Ends the terminal whose session the chat follows, and goes on with it here. */
+  takeOver(): void;
+  /** Goes on here with a followed session that no terminal has any more. */
+  continueHere(): void;
 }
 
 export function useChat(): {
@@ -57,12 +74,15 @@ export function useChat(): {
   toast: string | null;
   draft: string;
   setDraft(text: string): void;
+  /** Counts the presses of the button in the pane's header that shows the sessions. */
+  sessionsAsked: number;
 } {
   const view = useView();
   const [chat, setChat] = useState<Chat | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [sessionsAsked, setSessionsAsked] = useState(0);
   const kept = useRef<ChatState>((view.state.get() as ChatState | null) ?? {});
   const [draft, setDraftText] = useState(kept.current.draft ?? "");
   const id = useRef<string | null>(null);
@@ -125,6 +145,8 @@ export function useChat(): {
       return { ...current, blocks, meta };
     });
   });
+
+  useHostEvent(EVENTS.sessions, () => setSessionsAsked((count) => count + 1));
 
   // What the view would need to find its conversation again is kept as it changes.
   const agent = chat?.meta.agent?.id;
@@ -190,10 +212,27 @@ export function useChat(): {
       settings: () => quiet(CALLS.openSettings),
       reload: load,
       tell,
+      sessions: (scope, cursor) =>
+        view.host.call<SessionPage>(CALLS.sessions, { scope, ...(cursor !== undefined ? { cursor } : {}) } as never),
+      openPast: async (row, how, stop) => {
+        const opened = await view.host.call<{ chat?: string }>(CALLS.openPast, {
+          session: row.id,
+          cwd: row.cwd,
+          how,
+          stop,
+        } as never);
+        if (opened?.chat === undefined || opened.chat === id.current) return;
+        // Another chat shows the session: the view goes to it, and keeps it from now on.
+        keep({ chat: opened.chat, session: row.id, cwd: row.cwd, fromTerminal: false });
+        load();
+      },
+      goTo: (pane) => quiet(CALLS.goTo, { pane }),
+      takeOver: () => quiet(CALLS.takeOver),
+      continueHere: () => quiet(CALLS.continueHere),
     };
   }, [view, keep, load, tell]);
 
-  return { chat, failed, actions, copied, toast, draft, setDraft };
+  return { chat, failed, actions, copied, toast, draft, setDraft, sessionsAsked };
 }
 
 /** How many of something, in the short form a narrow header takes: 61.4k, 1.2M. */

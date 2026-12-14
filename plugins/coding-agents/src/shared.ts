@@ -27,6 +27,16 @@ export const CALLS = {
   /** Starts the conversation again from nothing. */
   restart: "chat.restart",
   toTerminal: "chat.to-terminal",
+  /** One page of the sessions the chat's agent knows of, with where each is open now. */
+  sessions: "chat.sessions",
+  /** Opens one of those sessions in the chat: in its place, shared with the chat that has it, or followed. */
+  openPast: "chat.open-past",
+  /** Brings forward the pane that has a session: the terminal a chat follows, or another. */
+  goTo: "chat.go-to",
+  /** Ends the terminal a chat follows, and goes on with its session in the chat. */
+  takeOver: "chat.take-over",
+  /** Goes on with a followed session in the chat, once nothing else has it. */
+  continueHere: "chat.continue",
   files: "files.search",
   copy: "copy",
   openPath: "open",
@@ -45,6 +55,8 @@ export const EVENTS = {
   chat: "chat",
   /** The settings changed, or which agents were found. */
   settings: "settings",
+  /** The button in the pane's header was pressed: the chat shows its agent's sessions. */
+  sessions: "sessions",
 } as const;
 
 /** The plugin's own kinds of failure, as a view finds them on the error it catches. */
@@ -73,6 +85,11 @@ export const ERRORS = {
    * server, where agents run on this machine and in WSL only; `data` is `{ machine, label }`.
    */
   elsewhere: "agents.elsewhere",
+  /**
+   * The session is open in another pane, whose agent's program has it: `data` is
+   * `{ pane, kind }`, `kind` being `terminal` or `chat`.
+   */
+  inUse: "agents.in-use",
 } as const;
 
 // ---------------------------------------------------------------------------------
@@ -487,7 +504,67 @@ export interface Meta {
   };
   /** When the turn under way began, as a time in milliseconds. */
   readonly since?: number;
+  /** Whether the running agent can list its sessions, for the button that shows them. */
+  readonly canList?: boolean;
+  /**
+   * The chat shows a session that a terminal has, as it goes on there, and takes no
+   * message of its own until it is let have it.
+   */
+  readonly follow?: Follow;
 }
+
+/** How a session that a chat follows stands in the terminal that has it. */
+export interface Follow {
+  /** The terminal's pane, while one has the session. */
+  readonly pane?: string;
+  /** What the terminal is called, to say where the session is. */
+  readonly title?: string;
+  /** The agent there is at work, as far as can be told. */
+  readonly busy: boolean;
+  /** The agent there waits on the user, as its terminal said. */
+  readonly waiting?: boolean;
+  /** No terminal has the session any more: the chat can go on with it. */
+  readonly ended: boolean;
+  /** Why the session cannot be shown as it goes on, where it cannot. */
+  readonly problem?: string;
+}
+
+/** Which folders the sessions are listed from. */
+export type SessionScope = "folder" | "all";
+
+/** Where a session is open now, other than in the chat that asks. */
+export interface SessionHolder {
+  readonly kind: "chat" | "terminal";
+  /** The pane it is in, where that is known. */
+  readonly pane?: string;
+  /** What that pane is called. */
+  readonly title?: string;
+  /** The chat's id, for one that a chat has. */
+  readonly chat?: string;
+}
+
+/** A session an agent keeps, as the list of them shows it. */
+export interface SessionRow {
+  readonly id: string;
+  readonly cwd: string;
+  readonly title?: string;
+  /** When something last happened in it, as an ISO 8601 time. */
+  readonly updatedAt?: string;
+  /** It is the session the chat shows. */
+  readonly current?: boolean;
+  readonly holder?: SessionHolder;
+}
+
+export interface SessionPage {
+  readonly rows: readonly SessionRow[];
+  /** The cursor of the next page, where there is one. */
+  readonly next?: string;
+  /** The folder the sessions are of, where they are of one. */
+  readonly folder?: string;
+}
+
+/** How a session from the list is opened: in the chat's place, with the chat that has it, or followed. */
+export type OpenHow = "load" | "share" | "follow";
 
 /** A conversation whole, as a view is given it when it starts. */
 export interface ChatSnapshot {

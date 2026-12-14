@@ -186,6 +186,11 @@ export class Conversation {
   sources: Sources = {};
   /** Whether what the agent offers changed since it was last asked. */
   offerChanged = false;
+  /**
+   * Whether the agent is giving the conversation again from its start: what it gives
+   * comes all at once, so how long a tool or a thought took is not known.
+   */
+  givenAgain = false;
 
   private ops: Op[] = [];
   private serial = 0;
@@ -442,6 +447,66 @@ export class Conversation {
       .map((block) => block.id);
   }
 
+  /** Ends the block that is being written, and nothing else: what still runs is left so. */
+  finishWriting(now: number): void {
+    this.finish(now);
+  }
+
+  /**
+   * Takes these blocks as the conversation now stands, from the agent giving it again: a
+   * block that is as it was stays as it is, and only what changed or was added is sent
+   * on. They are numbered as this conversation numbers them, so that a conversation given
+   * again ends as the earlier giving did, plus what came after; one whose blocks are not
+   * so, as after the agent shortened it, is shown again whole.
+   *
+   * How long something took is not in what is given again: it is counted from when a
+   * tool was first seen running here. Says whether anything changed.
+   */
+  adopt(given: readonly Block[], now: number): boolean {
+    const prefix = this.blocks.every((block, index) => given[index]?.id === block.id);
+    let changed = !prefix;
+    if (!prefix) this.reset();
+    this.writing = null;
+    for (const block of given) {
+      const before = this.find(block.id);
+      const next = this.timed(block, before, now);
+      if (before !== undefined && sameBlock(before, next)) continue;
+      this.put(next);
+      changed = true;
+    }
+    for (const block of given) {
+      const number = Number(/^b(\d+)$/.exec(block.id)?.[1] ?? 0);
+      if (number > this.serial) this.serial = number;
+    }
+    return changed;
+  }
+
+  /** A block given again, with the times this conversation counted in place of the given ones. */
+  private timed(block: Block, before: Block | undefined, now: number): Block {
+    if (block.t === "think") {
+      const { ms: _ms, ...rest } = block;
+      const kept = before?.t === "think" ? before.ms : undefined;
+      return kept !== undefined ? { ...rest, ms: kept } : rest;
+    }
+    if (block.t !== "tool") return block;
+    const { ms: _ms, sub, ...rest } = block;
+    const old = before?.t === "tool" ? before : undefined;
+    const running = block.status === "run" || block.status === "pending";
+    if (running && !this.started.has(block.id)) this.started.set(block.id, now);
+    let ms = old?.ms;
+    if (!running && old !== undefined && (old.status === "run" || old.status === "pending")) {
+      const since = this.started.get(block.id);
+      if (since !== undefined) ms = Math.max(0, now - since);
+    }
+    if (!running) this.started.delete(block.id);
+    const at = old?.sub?.at ?? (sub !== undefined ? now : undefined);
+    return {
+      ...rest,
+      ...(ms !== undefined ? { ms } : {}),
+      ...(sub !== undefined && at !== undefined ? { sub: { ...sub, at } } : {}),
+    };
+  }
+
   /** The turn is over: nothing is being written any more, and nothing still runs. */
   endTurn(now: number, stopped: boolean): void {
     this.finish(now);
@@ -484,7 +549,8 @@ export class Conversation {
     if (!block) return;
     if (block.t === "text") this.put({ id: block.id, t: "text", md: block.md });
     else if (block.t === "think") {
-      this.put({ id: block.id, t: "think", text: block.text, ms: Math.max(0, now - writing.since) });
+      const ms = this.givenAgain ? undefined : Math.max(0, now - writing.since);
+      this.put({ id: block.id, t: "think", text: block.text, ...(ms !== undefined ? { ms } : {}) });
     }
   }
 
@@ -519,7 +585,7 @@ export class Conversation {
     const done = status === "ok" || status === "fail";
     const since = this.started.get(id);
     const input = fields.rawInput !== undefined ? inputOf(fields.rawInput) : known?.input;
-    const ms = done && since !== undefined ? Math.max(0, now - since) : known?.ms;
+    const ms = done && since !== undefined && !this.givenAgain ? Math.max(0, now - since) : known?.ms;
     const sub = known?.sub ?? (startsSubagent(fields) ? { at: since ?? now } : undefined);
     const parent = known?.parent ?? parentOf(fields);
     this.put({
@@ -537,6 +603,11 @@ export class Conversation {
     });
     if (done) this.started.delete(id);
   }
+}
+
+/** Whether two blocks show the same. */
+function sameBlock(one: Block, other: Block): boolean {
+  return one === other || JSON.stringify(one) === JSON.stringify(other);
 }
 
 /** A block as it is once nothing is happening any more: kept, or read back. */

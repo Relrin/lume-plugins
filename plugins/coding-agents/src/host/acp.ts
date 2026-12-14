@@ -168,7 +168,8 @@ export interface CloseSessionParams {
 }
 
 export interface ListSessionsParams {
-  cwd: string;
+  cwd?: string;
+  cursor?: string;
 }
 
 export interface PromptParams {
@@ -198,6 +199,12 @@ export interface SessionInfo {
   cwd: string;
   title?: string | null;
   updatedAt?: string | null;
+}
+
+/** One page of the sessions an agent knows of, and the cursor of the next where there is one. */
+export interface SessionPage {
+  sessions: SessionInfo[];
+  next?: string;
 }
 
 export type StopReason = "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled";
@@ -338,12 +345,28 @@ export class AcpClient {
     }
   }
 
-  /** The sessions the agent knows of in a folder, latest first. */
-  async listSessions(cwd: string): Promise<SessionInfo[]> {
-    const params: ListSessionsParams = { cwd };
-    const answer = await this.rpc.request<{ sessions?: SessionInfo[] }>("session/list", params);
-    const sessions = Array.isArray(answer?.sessions) ? answer.sessions : [];
-    return [...sessions].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+  /**
+   * One page of the sessions the agent knows of, latest first: in a folder, or in every
+   * folder where none is named. `cursor` is the `next` of the page before.
+   */
+  async listSessions(cwd?: string, cursor?: string): Promise<SessionPage> {
+    const params: ListSessionsParams = {
+      ...(cwd !== undefined ? { cwd } : {}),
+      ...(cursor !== undefined ? { cursor } : {}),
+    };
+    const answer = await this.rpc.request<{ sessions?: unknown; nextCursor?: unknown }>("session/list", params);
+    const sessions = (Array.isArray(answer?.sessions) ? (answer.sessions as unknown[]) : []).filter(
+      (one): one is SessionInfo =>
+        typeof one === "object" &&
+        one !== null &&
+        typeof (one as SessionInfo).sessionId === "string" &&
+        typeof (one as SessionInfo).cwd === "string",
+    );
+    const next = answer?.nextCursor;
+    return {
+      sessions: [...sessions].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")),
+      ...(typeof next === "string" && next !== "" ? { next } : {}),
+    };
   }
 
   async prompt(session: string, prompt: ContentBlock[]): Promise<StopReason> {

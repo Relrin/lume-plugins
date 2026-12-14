@@ -3,7 +3,9 @@
 // scripted turn that shows everything a chat draws: thinking, tools, a change to a
 // file that it asks about first, Markdown with code, a table, a diagram and a notebook.
 // Run with `--tui` it is a small terminal program instead, standing in for an agent's
-// own interface. It changes no file and reaches nothing.
+// own interface: what is typed in it is kept in the session it goes on with
+// (`--resume <id>`) or begins (`--session-id <id>`), where a chat can follow it. It
+// changes no file but its own and reaches nothing.
 //
 // What a message holds chooses the turn: "short" answers in one line, "slow" takes its
 // time (to try stopping it), "fail" ends the program mid-turn; anything else plays the
@@ -14,7 +16,9 @@
 // one it does itself, and one done in a terminal by running it with `--login`.
 // `--logout` signs out again. `--auth-pick` names a second way it does itself, so that
 // there is a choice to make. `--no-resume` and `--no-load` leave those abilities out.
-// What it keeps goes in the folder `STAND_IN_HOME` names, or one in the temporary folder.
+// What it keeps goes in the folder `STAND_IN_HOME` names, or one in the temporary folder;
+// two of it with the same folder see each other's sessions, as an agent's programs do.
+// It lists its sessions newest first, `STAND_IN_PAGE` of them at a time (50 unless set).
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,12 +53,15 @@ if (args.includes("--login")) {
 
 if (args.includes("--tui")) {
   const at = args.indexOf("--resume");
-  const session = at >= 0 ? args[at + 1] : undefined;
+  const named = args.indexOf("--session-id");
+  const session = at >= 0 ? args[at + 1] : named >= 0 ? args[named + 1] : undefined;
+  const file = session && /^[A-Za-z0-9-]+$/.test(session) ? join(KEPT, `${session}.json`) : undefined;
+  let kept = { cwd: process.cwd(), turns: [] };
   console.log("\x1b[1mStand-in agent\x1b[0m (terminal)");
-  console.log(session ? `Going on with conversation ${session}.` : "A new conversation.");
-  if (session) {
+  console.log(at >= 0 ? `Going on with conversation ${session}.` : "A new conversation.");
+  if (at >= 0) {
     try {
-      const kept = JSON.parse(readFileSync(join(KEPT, `${session}.json`), "utf8"));
+      kept = JSON.parse(readFileSync(file, "utf8"));
       for (const turn of kept.turns) console.log(`\x1b[2m> ${turn.user}\x1b[0m`);
     } catch {
       console.log("(nothing was kept of it)");
@@ -64,6 +71,11 @@ if (args.includes("--tui")) {
   lines.prompt();
   lines.on("line", (line) => {
     console.log(`You said: ${line}`);
+    if (file && line.trim()) {
+      kept.turns.push({ user: line.trim(), agent: `In the terminal you said: ${line.trim()}` });
+      mkdirSync(KEPT, { recursive: true });
+      writeFileSync(file, JSON.stringify({ ...kept, updatedAt: new Date().toISOString() }));
+    }
     lines.prompt();
   });
   lines.on("close", () => process.exit(0));
@@ -593,8 +605,13 @@ function serve() {
             const kept = JSON.parse(readFileSync(join(KEPT, name), "utf8"));
             return { sessionId: name.slice(0, -5), cwd: kept.cwd, updatedAt: kept.updatedAt, title: kept.turns[0]?.user };
           })
-          .filter((one) => !params?.cwd || one.cwd === params.cwd);
-        return { sessions: listed };
+          .filter((one) => !params?.cwd || one.cwd === params.cwd)
+          .sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
+        // A page at a time: the cursor is where the next page starts.
+        const size = Math.max(1, Number(process.env.STAND_IN_PAGE) || 50);
+        const from = typeof params?.cursor === "string" ? Number(params.cursor) || 0 : 0;
+        const page = listed.slice(from, from + size);
+        return { sessions: page, ...(from + size < listed.length ? { nextCursor: String(from + size) } : {}) };
       }
       case "session/set_mode": {
         const session = sessions.get(params.sessionId);

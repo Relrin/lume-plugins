@@ -17,21 +17,27 @@ import {
   type Config,
   ERRORS,
   EVENTS,
+  type Follow,
   type Found,
   type Meta,
   type Op,
+  type OpenHow,
   type Phase,
   type Prefs,
   type Profile,
   type AgentDef,
   type SendArgs,
+  type SessionPage,
+  type SessionScope,
   type SignInMethod,
+  VIEWS,
 } from "../shared.ts";
 import type { AuthMethod, ContentBlock, PermissionOutcome } from "./acp.ts";
 import { agentsOf, canResume, enabled, profileOf } from "./agents.ts";
 import { applyProfile, setOne } from "./apply.ts";
 import { modeKind } from "./catalogue.ts";
 import { Conversation, settled } from "./conversation.ts";
+import { type ChatHold, holdersOf, type TerminalHold } from "./holders.ts";
 import { chatLaunch, type Skipped, skippedNote } from "./launch.ts";
 import { type Link, LinkFailure, openLink } from "./link.ts";
 import { openSession } from "./opening.ts";
@@ -59,6 +65,10 @@ export interface Env {
    * for a conversation they opened there; whether they did.
    */
   allowOn?(machine: string): Promise<boolean>;
+  /** The terminals that run an agent on a session now, where the session is known. */
+  terminals?(agent: string): Promise<readonly TerminalHold[]>;
+  /** A conversation's agent opened its session: what it can do is known now. */
+  opened?(chat: string): void;
 }
 
 /** What a running agent offers, as it is kept for choosing from when none runs. */
@@ -76,6 +86,14 @@ const LINGER_MS = 20_000;
 const SAVE_MS = 1_500;
 /** The most of a conversation that is kept, as JSON. */
 const KEPT_MAX = 1_500_000;
+/** How often a followed session is looked at for changes. */
+const FOLLOW_MS = 1_500;
+/** The least time between two readings of a followed session: some agents start a program for each. */
+const READ_GAP_MS = 2_000;
+/** How long after a followed session last changed its agent is taken to be at work. */
+const BUSY_MS = 8_000;
+/** How long a turn that is stopped for another session is given to end by itself. */
+const STOP_WAIT_MS = 3_000;
 
 /** What signing in from a terminal runs, for whoever opens the terminal. */
 export interface TerminalSignIn {
@@ -127,6 +145,51 @@ interface Chat {
   lingerTimer: number | null;
   saveTimer: number | null;
   loaded: boolean;
+  /** Its running agent can list its sessions. */
+  canList: boolean;
+  /** It follows a session that a terminal has, and has none of its own. */
+  follow: Following | null;
+  /**
+   * Where what the agent says of the session goes while it is read again: a copy, which
+   * the conversation then takes what changed from.
+   */
+  sink: Conversation | null;
+}
+
+/** A session followed as a terminal has it. */
+interface Following {
+  pane: string | undefined;
+  title: string | undefined;
+  busy: boolean;
+  waiting: boolean;
+  ended: boolean;
+  problem: string | undefined;
+  /** When the session last changed as its agent lists it, when that was last looked at. */
+  seen: string | undefined;
+  /** When it was last read, and when it was last seen to change. */
+  readAt: number;
+  changedAt: number;
+  timer: number | null;
+  reading: boolean;
+  /** It changed while it was read, or too soon after: it is read again at the next look. */
+  due: boolean;
+}
+
+function following(pane: string | undefined, title: string | undefined): Following {
+  return {
+    pane,
+    title,
+    busy: false,
+    waiting: false,
+    ended: false,
+    problem: undefined,
+    seen: undefined,
+    readAt: 0,
+    changedAt: 0,
+    timer: null,
+    reading: false,
+    due: false,
+  };
 }
 
 /** A first message held for a conversation that is being opened for it. */
@@ -217,6 +280,13 @@ export class Chats {
     const wanted = typeof state?.chat === "string" && /^[a-z0-9]{6,24}$/.test(state.chat) ? state.chat : this.newId();
     let chat = this.chats.get(wanted);
     if (!chat) {
+      // A session that another chat has open is shown from that chat: its agent's program
+      // is the one that has it, and a second one would not see what the first does.
+      const shared = state?.fromTerminal === true ? undefined : this.liveWith(state?.agent, state?.session);
+      if (shared) {
+        this.attach(shared, instance);
+        return this.snapshot(shared);
+      }
       chat = this.make(wanted);
       this.chats.set(wanted, chat);
       await this.restore(chat, state ?? {});
@@ -226,6 +296,19 @@ export class Chats {
         this.kicks.delete(state.kick);
         chat.kick = kick;
       }
+      // One that a terminal has is followed as it goes on there, and not opened again.
+      // A chat that a terminal turns into takes the terminal's place, which ends.
+      if (state?.fromTerminal !== true && chat.agent && chat.session) {
+        const hold = await this.terminalWith(chat.agent.id, chat.session);
+        if (hold) {
+          chat.follow = following(hold.pane, hold.title);
+          chat.kick = null;
+        }
+      }
+    } else if (state?.fromTerminal === true && chat.follow) {
+      // The terminal it followed turns back into it: it goes on with the session itself,
+      // in the program it has, and its other views with it.
+      void this.goOn(chat, state.session);
     } else if (state?.fromTerminal === true && !chat.running) {
       // It was let go of for the agent's terminal, and comes back from there.
       chat.fromTerminal = true;
@@ -299,8 +382,9 @@ export class Chats {
       ...(chat.agent ? { agent: chat.agent.id, label: chat.agent.label } : {}),
       ...(chat.conv.offer.title ? { title: chat.conv.offer.title } : {}),
       ...(chat.cwd ? { cwd: chat.cwd } : {}),
-      busy: chat.phase === "working" || chat.phase === "starting",
-      ready: chat.phase === "ready" && chat.running !== null,
+      busy: chat.phase === "working" || chat.phase === "starting" || chat.follow?.busy === true,
+      // One that follows a terminal's session takes nothing: the terminal does.
+      ready: chat.phase === "ready" && chat.running !== null && chat.follow === null,
     };
   }
 
@@ -309,12 +393,18 @@ export class Chats {
     const chat = this.chats.get(id);
     if (!chat) return null;
     return {
-      phase: chat.phase,
+      phase: chat.follow && chat.phase === "ready" ? (chat.follow.busy ? "working" : "ready") : chat.phase,
       questions: chat.answers.size,
       ...(chat.turnEndedAt === undefined ? {} : { turnEndedAt: chat.turnEndedAt }),
       ...(chat.profile?.provider ? { provider: chat.profile.provider } : {}),
       blocks: chat.conv.blocks,
     };
+  }
+
+  /** Whether a conversation's running agent can list its sessions. */
+  lists(id: string): boolean {
+    const chat = this.chats.get(id);
+    return chat !== undefined && chat.running !== null && chat.canList;
   }
 
   /** Says something in a conversation, by its id. */
@@ -333,6 +423,12 @@ export class Chats {
   /** Says something in a conversation, whichever of its views, or none, it came from. */
   private sendIn(chat: Chat, args: SendArgs): void {
     const running = chat.running;
+    if (chat.follow) {
+      fail(ERRORS.inUse, "A terminal has this session: say it there, or take the session over first.", {
+        ...(chat.follow.pane !== undefined ? { pane: chat.follow.pane } : {}),
+        kind: "terminal",
+      });
+    }
     if (chat.phase === "working") fail(ERRORS.busy, "The agent is still working on the last message.");
     if (!running || chat.phase !== "ready" || !chat.session) {
       fail(ERRORS.notRunning, "The agent is not running.");
@@ -392,7 +488,10 @@ export class Chats {
   }
 
   cancel(instance: string): void {
-    const chat = this.of(instance);
+    this.cancelIn(this.of(instance));
+  }
+
+  private cancelIn(chat: Chat): void {
     if (chat.phase !== "working" || !chat.running || !chat.session) return;
     // The questions the agent is waiting on are answered first, as the protocol asks.
     for (const [id, answer] of chat.answers) {
@@ -434,6 +533,7 @@ export class Chats {
     const def = agentsOf(config).find((one) => one.id === wanted);
     if (!def) fail(ERRORS.unknown, "There is no such agent.");
     this.stop(chat, "another agent was chosen");
+    this.stopFollow(chat);
     chat.agent = def;
     chat.profile = picked;
     chat.signIn = null;
@@ -556,6 +656,12 @@ export class Chats {
   ): Promise<{ chat: string; agent: AgentDef; profile: Profile | null; cwd: string; session?: string; machine?: string }> {
     const chat = this.of(instance);
     if (!chat.agent || !chat.cwd) fail(ERRORS.notRunning, "There is no agent to show in a terminal.");
+    if (chat.follow) {
+      fail(ERRORS.inUse, "A terminal has this session already.", {
+        ...(chat.follow.pane !== undefined ? { pane: chat.follow.pane } : {}),
+        kind: "terminal",
+      });
+    }
     if (chat.phase === "working") fail(ERRORS.busy, "The agent is working. Stop it first, or wait.");
     await this.save(chat);
     this.stop(chat, "the conversation moved to a terminal");
@@ -575,6 +681,186 @@ export class Chats {
     };
   }
 
+  // ---- sessions: listing them, opening one, following one ------------------------
+
+  /** One page of the sessions the chat's agent keeps, each with where it is open now. */
+  async sessions(instance: string, scope: SessionScope, cursor?: string): Promise<SessionPage> {
+    const chat = this.of(instance);
+    const agent = chat.agent;
+    const running = chat.running;
+    if (!agent || !running) fail(ERRORS.notRunning, "The agent is not running.");
+    if (!running.client.canList) fail(ERRORS.unknown, `${agent.label} cannot list its sessions.`);
+    const folder = scope === "folder" ? chat.cwd : undefined;
+    let page: Awaited<ReturnType<typeof running.client.listSessions>>;
+    try {
+      page = await running.client.listSessions(folder, cursor);
+    } catch (error) {
+      fail(ERRORS.protocol, `${agent.label} did not list its sessions: ${messageOf(error)}`);
+    }
+    const held = holdersOf(agent.id, await this.holds(), await this.terminalsOf(agent.id), chat.id);
+    return {
+      rows: page.sessions.map((one) => {
+        const holder = held.get(one.sessionId);
+        return {
+          id: one.sessionId,
+          cwd: one.cwd,
+          ...(typeof one.title === "string" && one.title.trim() !== "" ? { title: one.title.trim().slice(0, 200) } : {}),
+          ...(typeof one.updatedAt === "string" ? { updatedAt: one.updatedAt } : {}),
+          ...(one.sessionId === chat.session ? { current: true } : {}),
+          ...(holder ? { holder } : {}),
+        };
+      }),
+      ...(page.next !== undefined ? { next: page.next } : {}),
+      ...(folder !== undefined ? { folder } : {}),
+    };
+  }
+
+  /**
+   * Opens one of the agent's sessions in the chat. One that another chat has is shown
+   * from that chat: its id is given back for the view to go to. One that a terminal has is
+   * only followed. Any other is opened in the chat's place, its agent giving it again.
+   * `stop` lets a turn that is under way be stopped for it.
+   *
+   * A chat that other views show as well stays as it is for them: the view is given a
+   * chat of its own for the other session, whose id it goes to.
+   */
+  async openPast(instance: string, session: string, cwd: string, how: OpenHow, stop: boolean): Promise<{ chat?: string }> {
+    const chat = this.of(instance);
+    const agent = chat.agent;
+    if (!agent) fail(ERRORS.notRunning, "No agent was chosen.");
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(session) || cwd === "") fail("invalid", "That is not a session of the agent's.");
+    if (session === chat.session && (chat.follow === null) === (how !== "follow")) return {};
+    const alone = [...chat.views].every((view) => view === instance);
+    const held = holdersOf(agent.id, await this.holds(), await this.terminalsOf(agent.id), chat.id).get(session);
+    if (held?.kind === "chat") {
+      if (held.chat === undefined) return {};
+      if (alone) await this.stopTurn(chat, stop);
+      return { chat: held.chat };
+    }
+    if (how === "share") fail(ERRORS.unknown, "That session is not open in another chat any more.");
+    if (held?.kind === "terminal" && how !== "follow") {
+      fail(ERRORS.inUse, "A terminal has that session: go to it, or follow it here.", {
+        ...(held.pane !== undefined ? { pane: held.pane } : {}),
+        kind: "terminal",
+      });
+    }
+    if (!alone) {
+      const own = this.make(this.newId());
+      own.agent = agent;
+      own.profile = chat.profile;
+      own.machine = chat.machine;
+      own.loaded = true;
+      this.takeSession(own, session, cwd);
+      if (held?.kind === "terminal") own.follow = following(held.pane, held.title);
+      this.chats.set(own.id, own);
+      this.attach(own, instance);
+      void this.start(own);
+      return { chat: own.id };
+    }
+    await this.stopTurn(chat, stop);
+    if (held?.kind === "terminal") this.enterFollow(chat, session, cwd, held.pane, held.title);
+    else this.switchTo(chat, session, cwd);
+    return {};
+  }
+
+  /** The pane of the terminal whose session a view's chat follows, while one has it. */
+  followed(instance: string): string | undefined {
+    const id = this.shown.get(instance);
+    const chat = id === undefined ? undefined : this.chats.get(id);
+    return chat?.follow?.pane;
+  }
+
+  /**
+   * Goes on with a followed session in the chat. While a terminal still has it that is
+   * refused, unless `force` says the terminal was ended for it. The agent opens the
+   * session again from what was kept of it, since its program read it only when it
+   * first did.
+   */
+  async continueHere(instance: string, force = false): Promise<void> {
+    const chat = this.of(instance);
+    const follow = chat.follow;
+    if (!follow) return;
+    if (!force && !follow.ended && follow.pane !== undefined) {
+      fail(ERRORS.inUse, "A terminal still has this session.", { pane: follow.pane, kind: "terminal" });
+    }
+    await this.goOn(chat);
+  }
+
+  /** The chat that follows a session of the agent in a terminal, if one does. */
+  followerOf(agent: string, session: string): string | undefined {
+    for (const chat of this.chats.values()) {
+      if (chat.follow && chat.agent?.id === agent && chat.session === session) return chat.id;
+    }
+    return undefined;
+  }
+
+  /**
+   * A chat that followed a session goes on with it: the agent gives it again, in the
+   * program the chat has where it can. `session` is the one to go on with, where the
+   * terminal went to another.
+   */
+  private async goOn(chat: Chat, session?: string): Promise<void> {
+    if (!chat.follow) return;
+    const running = chat.running;
+    const before = chat.session;
+    const keep = running !== null && chat.phase === "ready";
+    this.stopFollow(chat);
+    if (session !== undefined && session !== before && chat.cwd !== undefined) this.takeSession(chat, session, chat.cwd);
+    // What the agent gives again is the conversation, and not what was read of it.
+    chat.fromTerminal = true;
+    if (!keep) {
+      this.again(chat, false, "the session is gone on with here");
+      return;
+    }
+    // Nothing is said in it until the agent has given it again.
+    const run = chat.run;
+    chat.phase = "starting";
+    this.touch(chat);
+    if (before !== undefined && running.client.canClose) await running.client.closeSession(before).catch(() => {});
+    if (chat.run === run) await this.openOn(chat, run, []);
+  }
+
+  /**
+   * The chat a view showed went to a terminal: its other views follow the session there.
+   * `except` is the view that went, which its pane takes away.
+   */
+  followTerminal(id: string, session: string | undefined, pane: string, title: string | undefined, except: string): void {
+    const chat = this.chats.get(id);
+    if (!chat || !chat.agent || !session || ![...chat.views].some((view) => view !== except)) return;
+    this.stop(chat, "the session went to a terminal");
+    this.stopFollow(chat);
+    chat.follow = following(pane, title);
+    chat.session = session;
+    chat.kick = null;
+    chat.phase = "choose";
+    chat.problem = undefined;
+    this.touch(chat);
+    void this.start(chat);
+  }
+
+  /** The chats whose agent has a session open, or is opening it, with the panes that show them. */
+  async holds(): Promise<ChatHold[]> {
+    const live = [...this.chats.values()].filter(
+      (chat) => chat.agent && chat.session && (chat.running !== null || chat.phase === "starting"),
+    );
+    if (live.length === 0) return [];
+    const panes = new Map<string, string>();
+    for (const one of await lume.views.instances(VIEWS.chat).catch(() => [])) {
+      if (typeof one.pane === "string") panes.set(one.instance, one.pane);
+    }
+    return live.map((chat) => ({
+      chat: chat.id,
+      agent: (chat.agent as AgentDef).id,
+      session: chat.session as string,
+      panes: [...chat.views].flatMap((view) => {
+        const pane = panes.get(view);
+        return pane === undefined ? [] : [pane];
+      }),
+      ...(chat.conv.offer.title ? { title: chat.conv.offer.title } : {}),
+      follows: chat.follow !== null,
+    }));
+  }
+
   /** Tells every chat view that what it may choose from changed. */
   async choicesChanged(): Promise<void> {
     for (const chat of this.chats.values()) {
@@ -588,6 +874,237 @@ export class Chats {
   private newId(): string {
     this.serial += 1;
     return `c${Date.now().toString(36)}${this.serial.toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+  }
+
+  /** A chat with that agent whose program has the session open, is opening it, or follows it. */
+  private liveWith(agent: string | undefined, session: string | undefined): Chat | undefined {
+    if (agent === undefined || session === undefined) return undefined;
+    for (const chat of this.chats.values()) {
+      if (chat.agent?.id === agent && chat.session === session && (chat.running !== null || chat.phase === "starting")) {
+        return chat;
+      }
+    }
+    return undefined;
+  }
+
+  private async terminalsOf(agent: string): Promise<readonly TerminalHold[]> {
+    return (await this.env.terminals?.(agent).catch(() => [])) ?? [];
+  }
+
+  /** The terminal that runs the agent on the session, if one does. */
+  private async terminalWith(agent: string, session: string): Promise<TerminalHold | undefined> {
+    return (await this.terminalsOf(agent)).find((one) => one.session === session);
+  }
+
+  /** A turn that is under way is stopped for what was asked, where that was let; refused otherwise. */
+  private async stopTurn(chat: Chat, stop: boolean): Promise<void> {
+    if (chat.phase !== "working") return;
+    if (!stop) fail(ERRORS.busy, "The agent is working. Stop it first, or wait.");
+    this.cancelIn(chat);
+    const until = Date.now() + STOP_WAIT_MS;
+    while (chat.phase === "working" && Date.now() < until) {
+      await new Promise<void>((resolve) => lume.timers.setTimeout(() => resolve(), 100));
+    }
+    // One that does not stop is ended with its program, which is started again after.
+    if (chat.phase === "working") this.stop(chat, "its turn did not stop");
+  }
+
+  /** The chat takes another session: nothing of what it showed stays. */
+  private takeSession(chat: Chat, session: string, cwd: string): void {
+    chat.session = session;
+    chat.cwd = cwd;
+    chat.fromTerminal = false;
+    chat.notesDue = false;
+    chat.turnEndedAt = undefined;
+    chat.problem = undefined;
+    const kick = chat.kick;
+    chat.kick = null;
+    if (kick && !kick.gone) kick.done(false, "Another session was opened in the chat.");
+    chat.conv = new Conversation();
+    chat.conv.reset();
+  }
+
+  /**
+   * Opens another of the agent's sessions in the chat, its agent giving it again. The
+   * agent that runs is kept, and let go of the session it had.
+   */
+  private switchTo(chat: Chat, session: string, cwd: string): void {
+    const running = chat.running;
+    const before = chat.session;
+    const keep = running !== null && chat.phase === "ready";
+    this.stopFollow(chat);
+    this.takeSession(chat, session, cwd);
+    if (!keep) {
+      this.again(chat, false, "another session was opened");
+      return;
+    }
+    const run = chat.run;
+    chat.phase = "starting";
+    this.touch(chat);
+    void (async () => {
+      // The session it had is let go of first: a session it still had would be given
+      // again as its program last read it.
+      if (before !== undefined && running.client.canClose) await running.client.closeSession(before).catch(() => {});
+      if (chat.run === run) await this.openOn(chat, run, []);
+    })();
+  }
+
+  /** Follows a session that a terminal has: it is read, and read again as it changes. */
+  private enterFollow(chat: Chat, session: string, cwd: string, pane: string | undefined, title: string | undefined): void {
+    const running = chat.running;
+    const before = chat.session;
+    const keep = running !== null && chat.phase === "ready";
+    this.stopFollow(chat);
+    this.takeSession(chat, session, cwd);
+    chat.follow = following(pane, title);
+    if (!keep) {
+      this.again(chat, false, "a session is followed");
+      return;
+    }
+    const run = chat.run;
+    chat.phase = "starting";
+    this.touch(chat);
+    void (async () => {
+      if (before !== undefined && running.client.canClose) await running.client.closeSession(before).catch(() => {});
+      if (chat.run === run) await this.readFollowed(chat, run, true);
+    })();
+  }
+
+  private stopFollow(chat: Chat): void {
+    const follow = chat.follow;
+    if (follow && follow.timer !== null) lume.timers.clearTimeout(follow.timer);
+    chat.follow = null;
+    chat.sink = null;
+  }
+
+  /**
+   * Reads a followed session as it stands: the agent gives it whole into a copy, and the
+   * conversation takes what changed from that, so that what is shown does not flicker.
+   */
+  private async readFollowed(chat: Chat, run: number, first: boolean): Promise<void> {
+    const follow = chat.follow;
+    const running = chat.running;
+    const agent = chat.agent;
+    const session = chat.session;
+    const cwd = chat.cwd;
+    if (!follow || !running || !agent || session === undefined || cwd === undefined || follow.reading) return;
+    if (!running.client.canLoad) {
+      follow.problem = `${agent.label} cannot give a session again as it goes on, so it cannot be followed here.`;
+      if (first) chat.phase = "ready";
+      this.touch(chat);
+      return;
+    }
+    follow.reading = true;
+    follow.due = false;
+    // When it last changed is taken before it is read: a change made while it is read is
+    // a change still to be read.
+    const stamp = await this.stampOf(chat, running, session);
+    if (chat.run !== run || chat.follow !== follow) return;
+    if (stamp !== undefined) follow.seen = stamp;
+    const sink = new Conversation();
+    chat.sink = sink;
+    try {
+      const setup = await running.client.loadSession(session, cwd);
+      if (chat.run !== run || chat.follow !== follow) return;
+      const now = Date.now();
+      sink.finishWriting(now);
+      // It is at work while what it shows changes: a session the agent only says changed,
+      // as when it was opened to be read, is not.
+      if (chat.conv.adopt(sink.blocks, now) && !first) follow.changedAt = now;
+      const title = sink.offer.title;
+      if (title && title !== chat.conv.offer.title) {
+        chat.conv.offer.title = title;
+        chat.conv.offerChanged = true;
+      }
+      if (first) {
+        chat.conv.setup(setup);
+        chat.phase = "ready";
+        this.env.opened?.(chat.id);
+      }
+      follow.problem = undefined;
+    } catch (error) {
+      if (chat.run !== run || chat.follow !== follow) return;
+      follow.problem = `The session could not be read: ${messageOf(error)}`;
+      if (first) chat.phase = "ready";
+    } finally {
+      if (chat.sink === sink) chat.sink = null;
+      if (chat.run === run) follow.reading = false;
+      follow.readAt = Date.now();
+    }
+    this.touch(chat);
+    if (first) this.watch(chat, run);
+  }
+
+  /** When the agent says a session last changed, where it lists it among its newest. */
+  private async stampOf(chat: Chat, running: Link, session: string): Promise<string | undefined> {
+    if (!running.client.canList) return undefined;
+    try {
+      const row = (await running.client.listSessions(chat.cwd)).sessions.find((one) => one.sessionId === session);
+      return typeof row?.updatedAt === "string" ? row.updatedAt : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Looks at a followed session again in a while, and so on while it is followed. */
+  private watch(chat: Chat, run: number): void {
+    const follow = chat.follow;
+    if (!follow) return;
+    if (follow.timer !== null) lume.timers.clearTimeout(follow.timer);
+    follow.timer = lume.timers.setTimeout(() => {
+      follow.timer = null;
+      void this.look(chat, run)
+        .catch(() => {})
+        .finally(() => {
+          if (chat.follow === follow && chat.run === run && !follow.ended) this.watch(chat, run);
+        });
+    }, FOLLOW_MS);
+  }
+
+  /**
+   * Whether a followed session changed, and how its terminal stands: it is read again
+   * when it changed, and once more when no terminal has it any more.
+   */
+  private async look(chat: Chat, run: number): Promise<void> {
+    const follow = chat.follow;
+    const running = chat.running;
+    const agent = chat.agent;
+    const session = chat.session;
+    // Nobody looks at it now: it is looked at again once a view shows it.
+    if (!follow || !running || !agent || session === undefined || chat.run !== run || follow.reading || chat.views.size === 0) {
+      return;
+    }
+    const before = JSON.stringify(this.followMeta(follow));
+    const hold = await this.terminalWith(agent.id, session);
+    if (chat.follow !== follow || chat.run !== run) return;
+    let due = follow.due;
+    if (hold) {
+      follow.pane = hold.pane;
+      if (hold.title !== undefined) follow.title = hold.title;
+    } else if (!follow.ended) {
+      // The terminal ended, or went to another session: what it left is read once more.
+      follow.ended = true;
+      follow.pane = undefined;
+      due = true;
+    }
+    const stamp = await this.stampOf(chat, running, session);
+    if (chat.follow !== follow || chat.run !== run) return;
+    const now = Date.now();
+    if (stamp !== undefined) {
+      if (stamp !== follow.seen) due = true;
+    } else if (hold?.busy === true && now - follow.readAt >= READ_GAP_MS) {
+      // An agent that does not say when a session changed is read while it works.
+      due = true;
+    }
+    if (follow.problem !== undefined && now - follow.readAt >= READ_GAP_MS) due = true;
+    follow.busy = !follow.ended && (hold?.busy === true || now - follow.changedAt < BUSY_MS);
+    follow.waiting = !follow.ended && hold?.waiting === true;
+    if (due && (follow.ended || now - follow.readAt >= READ_GAP_MS)) {
+      await this.readFollowed(chat, run, false);
+    } else if (due) {
+      follow.due = true;
+    }
+    if (JSON.stringify(this.followMeta(follow)) !== before) this.touch(chat);
   }
 
   private make(id: string): Chat {
@@ -619,6 +1136,9 @@ export class Chats {
       lingerTimer: null,
       saveTimer: null,
       loaded: false,
+      canList: false,
+      follow: null,
+      sink: null,
     };
   }
 
@@ -738,6 +1258,19 @@ export class Chats {
       images: chat.images,
       ...(chat.problem ? { problem: chat.problem } : {}),
       ...(chat.phase === "working" && chat.since !== undefined ? { since: chat.since } : {}),
+      ...(chat.running && chat.canList ? { canList: true } : {}),
+      ...(chat.follow ? { follow: this.followMeta(chat.follow) } : {}),
+    };
+  }
+
+  private followMeta(follow: Following): Follow {
+    return {
+      ...(follow.pane !== undefined ? { pane: follow.pane } : {}),
+      ...(follow.title !== undefined ? { title: follow.title } : {}),
+      busy: follow.busy,
+      ...(follow.waiting ? { waiting: true } : {}),
+      ended: follow.ended,
+      ...(follow.problem !== undefined ? { problem: follow.problem } : {}),
     };
   }
 
@@ -808,6 +1341,14 @@ export class Chats {
     chat.answers.clear();
     if (chat.phase === "working") chat.conv.endTurn(Date.now(), true);
     chat.since = undefined;
+    // A followed session is looked at again once a program reads it again.
+    const follow = chat.follow;
+    if (follow) {
+      if (follow.timer !== null) lume.timers.clearTimeout(follow.timer);
+      follow.timer = null;
+      follow.reading = false;
+    }
+    chat.sink = null;
     // A program that was started and has not answered yet is ended as it is.
     starting?.();
     // The agent is asked to let go of the session first, where it can be asked.
@@ -842,6 +1383,7 @@ export class Chats {
   private again(chat: Chat, fresh: boolean, why: string): void {
     this.stop(chat, why);
     if (fresh) {
+      this.stopFollow(chat);
       chat.session = undefined;
       chat.notesDue = false;
       chat.fromTerminal = false;
@@ -893,6 +1435,11 @@ export class Chats {
       link = await openLink({ ...agent, acp: command }, cwd, launch.env, chat.machine, {
         update: (session, update) => {
           if (chat.run !== run || (chat.session !== undefined && session !== chat.session)) return;
+          // A session that is being read again goes to its copy first.
+          if (chat.sink) {
+            chat.sink.apply(update, Date.now());
+            return;
+          }
           chat.conv.apply(update, Date.now());
           this.touch(chat);
         },
@@ -964,10 +1511,28 @@ export class Chats {
     }
     chat.starting = null;
     chat.running = link;
+    chat.images = link.client.takesImages;
+    chat.canList = link.client.canList;
+    await this.openOn(chat, run, launch.skipped, signInWith);
+  }
+
+  /**
+   * Opens the conversation's session on its agent, which runs: the one it had, where the
+   * agent can go on with it, or a new one. One that follows a terminal's session reads it.
+   */
+  private async openOn(chat: Chat, run: number, skipped: readonly Skipped[], signInWith?: string): Promise<void> {
+    const link = chat.running;
+    const agent = chat.agent;
+    const cwd = chat.cwd;
+    if (!link || !agent || cwd === undefined || chat.run !== run) return;
+    if (chat.follow) {
+      await this.readFollowed(chat, run, true);
+      return;
+    }
     const client = link.client;
+    const command = chatLaunch(agent, chat.profile).command;
 
     try {
-      chat.images = client.takesImages;
       const opened = await openSession(
         client,
         {
@@ -993,7 +1558,7 @@ export class Chats {
       }
       chat.session = opened.session;
       // An agent's sign-in can run out while it runs: the ways to sign in stay at hand.
-      const ways = shownMethods(link.program, command.args, client.authMethods);
+      const ways = shownMethods(link.program, command?.args ?? [], client.authMethods);
       chat.signIn = ways.length > 0 ? { program: link.program, methods: client.authMethods, shown: ways } : null;
       chat.fromTerminal = false;
       chat.conv.setup(opened.setup);
@@ -1003,7 +1568,8 @@ export class Chats {
       if (opened.how === "new") chat.notesDue = Boolean(chat.profile?.notes);
       chat.phase = "ready";
       this.touch(chat);
-      await this.applyProfile(chat, launch.skipped, opened.how === "new");
+      this.env.opened?.(chat.id);
+      await this.applyProfile(chat, skipped, opened.how === "new");
       if (chat.run !== run) return;
       this.tellOffer(chat);
       this.deliverKick(chat);

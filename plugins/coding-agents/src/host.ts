@@ -24,9 +24,11 @@ import {
 } from "./host/agents.ts";
 import { catalogueOf, pictureOf, PROVIDERS } from "./host/catalogue.ts";
 import { Chats, type Offer } from "./host/chats.ts";
+import { sessionOfProcess } from "./host/claude-registry.ts";
+import { type TerminalHold, twiceOpen } from "./host/holders.ts";
 import { markOf } from "./host/marks.ts";
 import { folderOf, type ListRow, listLines, runVerb } from "./host/cli.ts";
-import { OFFER_MODELS_MAX, type Offers, onWindows, profileLists, skippedNote, terminalLaunch } from "./host/launch.ts";
+import { freshSession, OFFER_MODELS_MAX, type Offers, onWindows, profileLists, skippedNote, terminalLaunch } from "./host/launch.ts";
 import { type RunArgs, Runs } from "./host/runs.ts";
 import {
   chatState,
@@ -65,9 +67,11 @@ import {
   EVENTS,
   type FileHit,
   type Found,
+  type OpenHow,
   type Prefs,
   type Profile,
   type SendArgs,
+  type SessionScope,
   type SettingsSnapshot,
   type ViewKind,
   VIEWS,
@@ -346,6 +350,9 @@ const chats = new Chats({
     },
   },
   changed: () => sessionsChanged(),
+  terminals: (agent) => terminalHolds(agent),
+  // What the agent can do is known now: the header shows what goes with it.
+  opened: () => offerSoon(),
 });
 
 /** The runs that have no pane: a profile, one message, and the text of the answer. */
@@ -385,6 +392,127 @@ const front = new Map<string, string>();
  * is how an agent there is known.
  */
 const lines = new Map<string, string>();
+
+/**
+ * The process of Claude Code in front of each session that runs one here, by session:
+ * the file it keeps of itself says which of its sessions it is on.
+ */
+const livePids = new Map<string, number>();
+
+/** The agent's session each terminal is on, as the agent itself last said, by the terminal's session. */
+const onSession = new Map<string, string>();
+
+/** When each terminal came to the agent's session it is on, by pane: the later of two on one session is the second. */
+const cameAt = new Map<string, number>();
+
+/** The programs whose process may be Claude Code's own: its program, or what runs it as a script. */
+const CLAUDE_HOSTS = new Set(["claude", "node", "bun"]);
+/** How often the sessions of the programs of Claude Code that run are looked at again. */
+const LIVE_MS = 3_000;
+let liveTimer: number | null = null;
+
+/** Takes the process in front of a session from a report, where it may be Claude Code's. */
+function notePid(session: string, kind: string, details: unknown): void {
+  const told = record(details);
+  const ahead = kind === "state" ? record(record(told["state"])["foreground"]) : told;
+  const pid = ahead["pid"];
+  const name = ahead["name"];
+  if (typeof pid !== "number" || typeof name !== "string" || !CLAUDE_HOSTS.has(plain(name))) return;
+  if (livePids.get(session) === pid) return;
+  void readLive(session, pid);
+}
+
+/** Reads which session the program of Claude Code with that process is on, for a terminal's session. */
+async function readLive(session: string, pid: number): Promise<void> {
+  const id = await sessionOfProcess(pid);
+  if (id === undefined) {
+    // Another process, or one of it that ended: the one known before, if any, is kept.
+    if (livePids.get(session) === pid) {
+      livePids.delete(session);
+      if (onSession.delete(session)) sessionsChanged();
+    }
+    return;
+  }
+  livePids.set(session, pid);
+  if (liveTimer === null) watchLive();
+  if (onSession.get(session) === id) return;
+  onSession.set(session, id);
+  await liveMoved(session, id);
+}
+
+/** Looks at the sessions of the programs of Claude Code that run again in a while, while there are any. */
+function watchLive(): void {
+  liveTimer = lume.timers.setTimeout(() => {
+    liveTimer = null;
+    void Promise.all([...livePids].map(([session, pid]) => readLive(session, pid))).finally(() => {
+      if (livePids.size > 0 && liveTimer === null) watchLive();
+    });
+  }, LIVE_MS);
+}
+
+/** A terminal's agent went to another of its sessions: its pane is known to have it now. */
+async function liveMoved(session: string, id: string): Promise<void> {
+  const entry = (await lume.sessions.list().catch(() => [])).find((one) => one.session === session);
+  const pane = entry?.pane;
+  if (pane === undefined) return;
+  cameAt.set(pane, Date.now());
+  const known = (await paneRecords()).get(pane);
+  if (known?.form === "terminal" && known.session !== id) await setRecord(pane, { ...known, session: id });
+  sessionsChanged();
+  await checkTwice();
+}
+
+/**
+ * The terminals that run an agent on a session that is known: by what the plugin opened
+ * them with, or by what the agent itself said since.
+ */
+async function terminalHolds(agent?: string): Promise<TerminalHold[]> {
+  const all = await paneRecords();
+  const defs = agentsOf(await readConfig());
+  const holds: TerminalHold[] = [];
+  for (const one of await terminalAgents().catch(() => [])) {
+    if (one.agent === undefined || (agent !== undefined && one.agent !== agent)) continue;
+    const known = all.get(one.pane);
+    const session = onSession.get(one.session) ?? (known?.form === "terminal" ? known.session : undefined);
+    if (session === undefined) continue;
+    // Named as its tab is: a terminal opened here is called after its agent, and one the
+    // user started the agent in by what its program calls it.
+    const label = known?.form === "terminal" ? defs.find((def) => def.id === known.agent)?.label : undefined;
+    holds.push({
+      pane: one.pane,
+      agent: one.agent,
+      session,
+      title: label ?? one.title,
+      ...(one.status?.state === "working" ? { busy: true } : {}),
+      ...(one.status?.state === "blocked" ? { waiting: true } : {}),
+    });
+  }
+  return holds;
+}
+
+/** The second copies the user was asked about, by pane and session: each is asked about once. */
+const warned = new Set<string>();
+
+/**
+ * A terminal went to a session that another pane has: two programs that write the one
+ * session write over each other, so the user is asked whether to go to the other pane.
+ */
+async function checkTwice(): Promise<void> {
+  const twice = twiceOpen(await chats.holds(), await terminalHolds(), (pane) => cameAt.get(pane) ?? 0);
+  for (const one of twice) {
+    const key = `${one.pane}\n${one.session}`;
+    if (warned.has(key)) continue;
+    warned.add(key);
+    void (async () => {
+      const go = await lume.ui.confirm(
+        "This session is open in another tab",
+        `The ${one.otherKind === "chat" ? "chat" : "terminal"} in another tab has this session too. Two copies of one session write over each other's history, and each misses what the other does. Cancel keeps both.`,
+        { confirm: "Go to the other tab" },
+      );
+      if (go) await lume.layout.apply({ type: "focus", target: { type: "pane", pane: one.other } }).catch(() => {});
+    })().catch(() => {});
+  }
+}
 
 /** Takes what a session's shell said it runs, from a report of a command or of its whole state. */
 function noteLine(session: string, kind: string, details: unknown): boolean {
@@ -545,15 +673,19 @@ let headers: Map<string, string> | null = null;
 
 /**
  * Shows the plugin's things in the header of an agent's pane: the switch between its
- * two forms with the one in use lit, where the agent has both, and the settings.
+ * two forms with the one in use lit, where the agent has both; in a chat whose agent can
+ * list its sessions, the button that shows them; and the settings.
  */
-async function showHeader(pane: string, form: "terminal" | "ui", both: boolean): Promise<void> {
+async function showHeader(pane: string, form: "terminal" | "ui", both: boolean, sessions = false): Promise<void> {
   headers ??= new Map();
-  const shown = `${form}:${both}`;
+  const listed = form === "ui" && sessions;
+  const shown = `${form}:${both}:${listed}`;
   if (headers.get(pane) === shown) return;
   headers.set(pane, shown);
   if (both) await lume.status.set("view", { selected: form }, pane).catch(() => {});
   else await lume.status.clear("view", pane).catch(() => {});
+  if (listed) await lume.status.set("sessions", { tooltip: "Sessions" }, pane).catch(() => {});
+  else await lume.status.clear("sessions", pane).catch(() => {});
   await lume.status.set("agent-settings", { tooltip: "Agents, profiles and defaults" }, pane).catch(() => {});
 }
 
@@ -574,7 +706,7 @@ async function syncHeadersNow(): Promise<void> {
   const before = [...headers.keys()].sort().join(" ");
   const defs = agentsOf(await readConfig());
   const running = await terminalAgents().catch(() => []);
-  const want = new Map<string, { form: "terminal" | "ui"; both: boolean }>();
+  const want = new Map<string, { form: "terminal" | "ui"; both: boolean; sessions?: boolean }>();
   for (const agent of running) {
     const def = defs.find((one) => one.id === agent.agent);
     if (!def) continue;
@@ -589,18 +721,19 @@ async function syncHeadersNow(): Promise<void> {
   }
   for (const [pane, known] of await paneRecords()) {
     if (known.form === "ui") {
-      want.set(pane, { form: "ui", both: known.agent !== undefined });
+      want.set(pane, { form: "ui", both: known.agent !== undefined, sessions: known.chat !== undefined && chats.lists(known.chat) });
     } else if (!want.has(pane)) {
       // A terminal the plugin opened, whose program has yet to start.
       const def = defs.find((one) => one.id === known.agent);
       if (def) want.set(pane, { form: "terminal", both: def.acp !== null });
     }
   }
-  for (const [pane, shown] of want) await showHeader(pane, shown.form, shown.both);
+  for (const [pane, shown] of want) await showHeader(pane, shown.form, shown.both, shown.sessions === true);
   for (const pane of [...headers.keys()]) {
     if (want.has(pane)) continue;
     headers.delete(pane);
     await lume.status.clear("view", pane).catch(() => {});
+    await lume.status.clear("sessions", pane).catch(() => {});
     await lume.status.clear("agent-settings", pane).catch(() => {});
   }
   const after = [...headers.keys()].sort();
@@ -648,6 +781,7 @@ lume.sessions.onEvent((report) => {
   if (report.kind === "command_started" || report.kind === "command_finished" || report.kind === "state") {
     if (noteLine(report.session, report.kind, report.details)) offerSoon();
   }
+  if (report.kind === "foreground" || report.kind === "state") notePid(report.session, report.kind, report.details);
   if (report.kind === "foreground") {
     const details = report.details as { name?: string } | null;
     if (typeof details?.name === "string" && details.name !== "") {
@@ -659,6 +793,9 @@ lume.sessions.onEvent((report) => {
   } else if (report.kind === "exit") {
     front.delete(report.session);
     lines.delete(report.session);
+    livePids.delete(report.session);
+    onSession.delete(report.session);
+    if (report.pane !== undefined) cameAt.delete(report.pane);
     offerSoon();
     const signedIn = signIns.get(report.session);
     if (signedIn !== undefined) {
@@ -773,8 +910,11 @@ async function targets(): Promise<Targets> {
     ...(one.cwd ? { cwd: one.cwd } : {}),
     ...(one.place ? { place: one.place } : {}),
   }));
+  // A chat that several panes show is one session, told once.
+  const told = new Set<string>();
   for (const [pane, known] of await paneRecords()) {
-    if (known.form !== "ui" || known.chat === undefined || known.agent === undefined) continue;
+    if (known.form !== "ui" || known.chat === undefined || known.agent === undefined || told.has(known.chat)) continue;
+    told.add(known.chat);
     const about = chats.about(known.chat);
     const label = about?.label ?? defs.find((agent) => agent.id === known.agent)?.label ?? known.agent;
     const cwd = about?.cwd ?? known.cwd;
@@ -874,8 +1014,14 @@ async function agentSessions(): Promise<AgentSession[]> {
       touched: [],
     });
   }
+  // A chat that several panes show is one session: told once, with the pane in front if it is one.
+  const shownIn = new Map<string, string>();
   for (const [pane, known] of await paneRecords()) {
-    if (known.form !== "ui" || known.chat === undefined || known.agent === undefined) continue;
+    if (known.form !== "ui" || known.chat === undefined) continue;
+    if (!shownIn.has(known.chat) || pane === focused) shownIn.set(known.chat, pane);
+  }
+  for (const [pane, known] of await paneRecords()) {
+    if (known.form !== "ui" || known.chat === undefined || known.agent === undefined || shownIn.get(known.chat) !== pane) continue;
     const about = chats.about(known.chat);
     const status = chats.status(known.chat);
     const label = about?.label ?? defs.find((agent) => agent.id === known.agent)?.label ?? known.agent;
@@ -1215,7 +1361,11 @@ async function openTerminal(
 ): Promise<string> {
   const profile = with_.profile ?? null;
   const machine = with_.machine;
-  const launch = terminalLaunch(agent, profile, with_.session, machine === undefined && onWindows(cwd));
+  // A new session is begun under an id the plugin chose, where the agent takes one: the
+  // terminal is then known to be on it.
+  const fresh = with_.session === undefined ? freshSession(agent) : undefined;
+  const launch = terminalLaunch(agent, profile, with_.session, machine === undefined && onWindows(cwd), fresh);
+  const session = with_.session ?? fresh;
   const spawn = () =>
     lume.sessions.spawn(undefined, {
       program: agent.tui.program,
@@ -1253,10 +1403,11 @@ async function openTerminal(
     cwd,
     ...(profile ? { profile: profile.id } : {}),
     ...(with_.chat ? { chat: with_.chat } : {}),
-    ...(with_.session ? { session: with_.session } : {}),
+    ...(session ? { session } : {}),
     ...(typeof opened.session === "string" ? { term: opened.session } : {}),
     ...(machine === undefined ? {} : { machine }),
   });
+  cameAt.set(opened.pane, Date.now());
   await showHeader(opened.pane, "terminal", agent.acp !== null);
   lume.layout.apply({ type: "pane_rename", pane: opened.pane, title: agent.label }).catch(() => {});
   showPicture(opened.pane, agent.id).catch(() => {});
@@ -1372,20 +1523,25 @@ async function toUi(pane: string): Promise<void> {
     fail(ERRORS.noFolder, `The terminal on ${there.label} has not said which folder it is in.`);
   }
   const cwd = folder ?? running?.cwd ?? known?.cwd ?? (await folderHere());
+  // The session the agent itself last said it is on, or the one it was opened with.
+  const session = (running ? onSession.get(running.session) : undefined) ?? known?.session;
   const ok = await lume.ui.confirm(
     `Show ${agent.label} as a chat?`,
-    known?.session || canResume(agent)
+    session || canResume(agent)
       ? "The agent's program in this terminal is ended, and the chat goes on with its conversation where the agent can hand it over."
       : "The agent's program in this terminal is ended. This agent cannot hand its conversation over, so the chat starts a new one.",
     { confirm: "Show as chat" },
   );
   if (!ok) return;
+  // A chat that follows the session there becomes the one that goes on with it, so that
+  // the session is open once, and shown in that chat's tabs too.
+  const chat = (session ? chats.followerOf(agent.id, session) : undefined) ?? known?.chat;
   const state: ChatState = {
-    ...(known?.chat ? { chat: known.chat } : {}),
+    ...(chat ? { chat } : {}),
     agent: agent.id,
     ...(known?.profile ? { profile: known.profile } : {}),
     cwd,
-    ...(known?.session ? { session: known.session } : {}),
+    ...(session ? { session } : {}),
     ...(there ? { machine: there.machine } : {}),
     fromTerminal: true,
   };
@@ -1405,7 +1561,7 @@ async function toUi(pane: string): Promise<void> {
     form: "ui",
     agent: agent.id,
     cwd,
-    ...(known?.chat ? { chat: known.chat } : {}),
+    ...(chat ? { chat } : {}),
     ...(known?.profile ? { profile: known.profile } : {}),
     ...(there ? { machine: there.machine } : {}),
   });
@@ -1417,9 +1573,32 @@ async function toUi(pane: string): Promise<void> {
   offerSoon();
 }
 
-/** A chat becomes the agent's own terminal, where the chat was. */
+/** Brings a pane to the front, in whichever tab it is. */
+async function goToPane(pane: string): Promise<void> {
+  await lume.layout.apply({ type: "focus", target: { type: "pane", pane } });
+}
+
+/**
+ * A chat becomes the agent's own terminal, where the chat was. A chat that follows a
+ * terminal's session, or whose session a terminal has, goes to that terminal instead:
+ * the session is not opened a second time. The chat's other views follow the session in
+ * the new terminal.
+ */
 async function toTerminal(instance: string, pane: string | undefined): Promise<void> {
   if (pane === undefined) fail("invalid", "Only a chat in a pane can become a terminal.");
+  const followed = chats.followed(instance);
+  if (followed !== undefined) {
+    await goToPane(followed);
+    return;
+  }
+  const chat = chats.of(instance);
+  if (chat.agent && chat.session) {
+    const other = (await terminalHolds(chat.agent.id)).find((one) => one.session === chat.session);
+    if (other) {
+      await goToPane(other.pane);
+      return;
+    }
+  }
   const released = await chats.release(instance);
   let made: string;
   try {
@@ -1437,6 +1616,8 @@ async function toTerminal(instance: string, pane: string | undefined): Promise<v
   }
   await swapIn(pane, made);
   await setRecord(pane, null);
+  const session = released.session ?? (await paneRecords()).get(made)?.session;
+  chats.followTerminal(released.chat, session, made, released.agent.label, instance);
   offerSoon();
 }
 
@@ -1566,7 +1747,7 @@ async function chatShown(instance: string, pane: string | undefined): Promise<vo
     ...(chat.profile ? { profile: chat.profile.id } : {}),
     ...(chat.cwd ? { cwd: chat.cwd } : {}),
   });
-  await showHeader(pane, "ui", chat.agent !== null);
+  await showHeader(pane, "ui", chat.agent !== null, chats.lists(chat.id));
   // Only as the agent changes: the user may have called the pane something since.
   if (chat.agent && before?.agent !== chat.agent.id) {
     lume.layout.apply({ type: "pane_rename", pane, title: chat.agent.label }).catch(() => {});
@@ -1603,6 +1784,72 @@ lume.commands.register("new-conversation", async (args) => {
 
 lume.commands.register("restart-agent", async (args) => {
   await chats.restart(await chatIn(args), false);
+  return null;
+});
+
+// The button in a chat's header: its view shows the agent's sessions to pick from.
+lume.commands.register("sessions", async (args) => {
+  const instance = await chatIn(args);
+  const pane = paneArg(args);
+  if (pane !== undefined) await goToPane(pane).catch(() => {});
+  await lume.views.post(instance, EVENTS.sessions, {} as never);
+  return null;
+});
+
+lume.views.handle(CALLS.sessions, async (args, from) => {
+  const asked = record(args);
+  const scope: SessionScope = asked["scope"] === "all" ? "all" : "folder";
+  const cursor = typeof asked["cursor"] === "string" && asked["cursor"].length <= 4096 ? asked["cursor"] : undefined;
+  return (await chats.sessions(from.instance, scope, cursor)) as unknown as never;
+});
+
+lume.views.handle(CALLS.openPast, async (args, from) => {
+  const asked = record(args);
+  const session = asked["session"];
+  const cwd = asked["cwd"];
+  const how: OpenHow = asked["how"] === "share" ? "share" : asked["how"] === "follow" ? "follow" : "load";
+  if (typeof session !== "string" || typeof cwd !== "string") fail("invalid", "A session and its folder are needed.");
+  return (await chats.openPast(from.instance, session, cwd, how, asked["stop"] === true)) as unknown as never;
+});
+
+lume.views.handle(CALLS.goTo, async (args) => {
+  const pane = paneArg(args);
+  if (pane === undefined) fail("invalid", "A pane is needed.");
+  await goToPane(pane);
+  return null;
+});
+
+/** How long a terminal that was closed for its session to be taken over is waited for. */
+const TAKE_OVER_MS = 6_000;
+
+// The terminal whose session a chat follows is closed, and the chat goes on with it.
+lume.views.handle(CALLS.takeOver, async (_args, from) => {
+  const pane = chats.followed(from.instance);
+  if (pane === undefined) {
+    await chats.continueHere(from.instance, true);
+    return null;
+  }
+  const chat = chats.of(from.instance);
+  const ok = await lume.ui.confirm(
+    "Take the session over?",
+    "The agent's terminal is closed, ending what it is doing, and the chat goes on with the session.",
+    { confirm: "Take over", danger: true },
+  );
+  if (!ok) return null;
+  await lume.layout.apply({ type: "close", pane });
+  // The terminal's program is given a moment to end and write the session down.
+  const until = Date.now() + TAKE_OVER_MS;
+  while (Date.now() < until) {
+    const still = chat.agent ? (await terminalHolds(chat.agent.id)).some((one) => one.pane === pane) : false;
+    if (!still) break;
+    await pause(200);
+  }
+  await chats.continueHere(from.instance, true);
+  return null;
+});
+
+lume.views.handle(CALLS.continueHere, async (_args, from) => {
+  await chats.continueHere(from.instance, false);
   return null;
 });
 

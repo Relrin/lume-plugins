@@ -30,6 +30,16 @@
 		/** Starts the conversation again from nothing. */
 		restart: "chat.restart",
 		toTerminal: "chat.to-terminal",
+		/** One page of the sessions the chat's agent knows of, with where each is open now. */
+		sessions: "chat.sessions",
+		/** Opens one of those sessions in the chat: in its place, shared with the chat that has it, or followed. */
+		openPast: "chat.open-past",
+		/** Brings forward the pane that has a session: the terminal a chat follows, or another. */
+		goTo: "chat.go-to",
+		/** Ends the terminal a chat follows, and goes on with its session in the chat. */
+		takeOver: "chat.take-over",
+		/** Goes on with a followed session in the chat, once nothing else has it. */
+		continueHere: "chat.continue",
 		files: "files.search",
 		copy: "copy",
 		openPath: "open",
@@ -46,7 +56,9 @@
 		/** Changes to one conversation, in order. */
 		chat: "chat",
 		/** The settings changed, or which agents were found. */
-		settings: "settings"
+		settings: "settings",
+		/** The button in the pane's header was pressed: the chat shows its agent's sessions. */
+		sessions: "sessions"
 	};
 	/** The plugin's own kinds of failure, as a view finds them on the error it catches. */
 	var ERRORS = {
@@ -73,7 +85,12 @@
 		* What was asked for is on a machine agents cannot run on: over SSH or on a Rex
 		* server, where agents run on this machine and in WSL only; `data` is `{ machine, label }`.
 		*/
-		elsewhere: "agents.elsewhere"
+		elsewhere: "agents.elsewhere",
+		/**
+		* The session is open in another pane, whose agent's program has it: `data` is
+		* `{ pane, kind }`, `kind` being `terminal` or `chat`.
+		*/
+		inUse: "agents.in-use"
 	};
 	var EFFORTS = [
 		"low",
@@ -297,6 +314,7 @@
 				args: []
 			},
 			resume: ["--session", "{session}"],
+			newId: ["--session-id", "{session}"],
 			adapter: {
 				package: "pi-acp",
 				bin: "pi-acp"
@@ -1018,12 +1036,36 @@
 			why: NO_WORD
 		}];
 	}
+	/** The arguments the user gave a terminal program that already say which session it opens. */
+	var SESSION_FLAGS = /* @__PURE__ */ new Set([
+		"-c",
+		"--continue",
+		"-r",
+		"--resume",
+		"--session",
+		"--session-id",
+		"--fork-session"
+	]);
+	/**
+	* The id a new session of an agent's terminal is begun under, where the agent can be
+	* given one: a random UUID, as the agents take. Nothing where it cannot.
+	*/
+	function freshSession(agent) {
+		if (catalogueOf(agent.id)?.newId === void 0) return void 0;
+		if (agent.tui.args.some((arg) => SESSION_FLAGS.has(arg.split("=")[0] ?? arg))) return void 0;
+		const hex = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16));
+		hex[12] = "4";
+		hex[16] = (8 + Math.floor(Math.random() * 4)).toString(16);
+		const text = hex.join("");
+		return `${text.slice(0, 8)}-${text.slice(8, 12)}-${text.slice(12, 16)}-${text.slice(16, 20)}-${text.slice(20)}`;
+	}
 	/**
 	* The arguments and variables of an agent's terminal program for a profile, going on
 	* with a conversation or not. With `batch`, an argument the profile adds that a batch
-	* file cannot be given is left out, with the rest of its flag.
+	* file cannot be given is left out, with the rest of its flag. `fresh` is the id a new
+	* session is begun under, from `freshSession`, where it is not going on with one.
 	*/
-	function terminalLaunch(agent, profile, session, batch) {
+	function terminalLaunch(agent, profile, session, batch, fresh) {
 		const args = [...agent.tui.args];
 		const skipped = [];
 		if (profile) {
@@ -1067,6 +1109,8 @@
 				args: []
 			}
 		}, session));
+		const newId = catalogueOf(agent.id)?.newId;
+		if (!session && fresh !== void 0 && newId !== void 0 && /^[A-Za-z0-9-]{1,64}$/.test(fresh)) args.push(...newId.map((part) => part.replace("{session}", fresh)));
 		return {
 			args,
 			env: envOf(agent, profile),
@@ -1491,11 +1535,22 @@
 				if (!(error instanceof RpcFailure && error.code === -32002)) throw error;
 			}
 		}
-		/** The sessions the agent knows of in a folder, latest first. */
-		async listSessions(cwd) {
-			const params = { cwd };
+		/**
+		* One page of the sessions the agent knows of, latest first: in a folder, or in every
+		* folder where none is named. `cursor` is the `next` of the page before.
+		*/
+		async listSessions(cwd, cursor) {
+			const params = {
+				...cwd !== void 0 ? { cwd } : {},
+				...cursor !== void 0 ? { cursor } : {}
+			};
 			const answer = await this.rpc.request("session/list", params);
-			return [...Array.isArray(answer?.sessions) ? answer.sessions : []].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+			const sessions = (Array.isArray(answer?.sessions) ? answer.sessions : []).filter((one) => typeof one === "object" && one !== null && typeof one.sessionId === "string" && typeof one.cwd === "string");
+			const next = answer?.nextCursor;
+			return {
+				sessions: [...sessions].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")),
+				...typeof next === "string" && next !== "" ? { next } : {}
+			};
 		}
 		async prompt(session, prompt) {
 			const params = {
@@ -1670,6 +1725,11 @@
 		sources = {};
 		/** Whether what the agent offers changed since it was last asked. */
 		offerChanged = false;
+		/**
+		* Whether the agent is giving the conversation again from its start: what it gives
+		* comes all at once, so how long a tool or a thought took is not known.
+		*/
+		givenAgain = false;
 		ops = [];
 		serial = 0;
 		/** The block still being written, of each kind that is written in pieces. */
@@ -1928,6 +1988,69 @@
 		open() {
 			return this.blocks.filter((block) => block.t === "perm" && block.chosen === void 0 && !block.cancelled).map((block) => block.id);
 		}
+		/** Ends the block that is being written, and nothing else: what still runs is left so. */
+		finishWriting(now) {
+			this.finish(now);
+		}
+		/**
+		* Takes these blocks as the conversation now stands, from the agent giving it again: a
+		* block that is as it was stays as it is, and only what changed or was added is sent
+		* on. They are numbered as this conversation numbers them, so that a conversation given
+		* again ends as the earlier giving did, plus what came after; one whose blocks are not
+		* so, as after the agent shortened it, is shown again whole.
+		*
+		* How long something took is not in what is given again: it is counted from when a
+		* tool was first seen running here. Says whether anything changed.
+		*/
+		adopt(given, now) {
+			const prefix = this.blocks.every((block, index) => given[index]?.id === block.id);
+			let changed = !prefix;
+			if (!prefix) this.reset();
+			this.writing = null;
+			for (const block of given) {
+				const before = this.find(block.id);
+				const next = this.timed(block, before, now);
+				if (before !== void 0 && sameBlock(before, next)) continue;
+				this.put(next);
+				changed = true;
+			}
+			for (const block of given) {
+				const number = Number(/^b(\d+)$/.exec(block.id)?.[1] ?? 0);
+				if (number > this.serial) this.serial = number;
+			}
+			return changed;
+		}
+		/** A block given again, with the times this conversation counted in place of the given ones. */
+		timed(block, before, now) {
+			if (block.t === "think") {
+				const { ms: _ms, ...rest } = block;
+				const kept = before?.t === "think" ? before.ms : void 0;
+				return kept !== void 0 ? {
+					...rest,
+					ms: kept
+				} : rest;
+			}
+			if (block.t !== "tool") return block;
+			const { ms: _ms, sub, ...rest } = block;
+			const old = before?.t === "tool" ? before : void 0;
+			const running = block.status === "run" || block.status === "pending";
+			if (running && !this.started.has(block.id)) this.started.set(block.id, now);
+			let ms = old?.ms;
+			if (!running && old !== void 0 && (old.status === "run" || old.status === "pending")) {
+				const since = this.started.get(block.id);
+				if (since !== void 0) ms = Math.max(0, now - since);
+			}
+			if (!running) this.started.delete(block.id);
+			const at = old?.sub?.at ?? (sub !== void 0 ? now : void 0);
+			return {
+				...rest,
+				...ms !== void 0 ? { ms } : {},
+				...sub !== void 0 && at !== void 0 ? { sub: {
+					...sub,
+					at
+				} } : {}
+			};
+		}
 		/** The turn is over: nothing is being written any more, and nothing still runs. */
 		endTurn(now, stopped) {
 			this.finish(now);
@@ -1970,12 +2093,15 @@
 				t: "text",
 				md: block.md
 			});
-			else if (block.t === "think") this.put({
-				id: block.id,
-				t: "think",
-				text: block.text,
-				ms: Math.max(0, now - writing.since)
-			});
+			else if (block.t === "think") {
+				const ms = this.givenAgain ? void 0 : Math.max(0, now - writing.since);
+				this.put({
+					id: block.id,
+					t: "think",
+					text: block.text,
+					...ms !== void 0 ? { ms } : {}
+				});
+			}
 		}
 		write(t, text, now) {
 			if (text === "") return;
@@ -2038,7 +2164,7 @@
 			const done = status === "ok" || status === "fail";
 			const since = this.started.get(id);
 			const input = fields.rawInput !== void 0 ? inputOf(fields.rawInput) : known?.input;
-			const ms = done && since !== void 0 ? Math.max(0, now - since) : known?.ms;
+			const ms = done && since !== void 0 && !this.givenAgain ? Math.max(0, now - since) : known?.ms;
 			const sub = known?.sub ?? (startsSubagent(fields) ? { at: since ?? now } : void 0);
 			const parent = known?.parent ?? parentOf(fields);
 			this.put({
@@ -2057,6 +2183,10 @@
 			if (done) this.started.delete(id);
 		}
 	};
+	/** Whether two blocks show the same. */
+	function sameBlock(one, other) {
+		return one === other || JSON.stringify(one) === JSON.stringify(other);
+	}
 	/** A block as it is once nothing is happening any more: kept, or read back. */
 	function settled(block) {
 		if (block.t === "text" && block.streaming) return {
@@ -2079,6 +2209,65 @@
 			cancelled: true
 		};
 		return block;
+	}
+	// src/host/holders.ts
+	/**
+	* The pane that has each of an agent's sessions, by the session. A terminal comes before
+	* a chat: the chat is then the second copy. A chat that follows a session has nothing,
+	* and `self` (the chat that asks) is left out.
+	*/
+	function holdersOf(agent, chats, terminals, self) {
+		const held = /* @__PURE__ */ new Map();
+		for (const one of chats) {
+			if (one.agent !== agent || one.follows || one.chat === self || held.has(one.session)) continue;
+			held.set(one.session, {
+				kind: "chat",
+				chat: one.chat,
+				...one.panes[0] !== void 0 ? { pane: one.panes[0] } : {},
+				...one.title ? { title: one.title } : {}
+			});
+		}
+		for (const one of terminals) {
+			if (one.agent !== agent) continue;
+			if (held.get(one.session)?.kind === "terminal") continue;
+			held.set(one.session, {
+				kind: "terminal",
+				pane: one.pane,
+				...one.title ? { title: one.title } : {}
+			});
+		}
+		return held;
+	}
+	/**
+	* The terminals that came to a session another pane already has: another terminal, or
+	* a chat that has it itself. `since` says when each terminal came to its session; the
+	* later of two is the second copy.
+	*/
+	function twiceOpen(chats, terminals, since) {
+		const found = [];
+		for (const one of terminals) {
+			const otherTerminal = terminals.find((other) => other.pane !== one.pane && other.agent === one.agent && other.session === one.session && (since(other.pane) < since(one.pane) || since(other.pane) === since(one.pane) && other.pane < one.pane));
+			if (otherTerminal) {
+				found.push({
+					agent: one.agent,
+					session: one.session,
+					pane: one.pane,
+					other: otherTerminal.pane,
+					otherKind: "terminal"
+				});
+				continue;
+			}
+			const chat = chats.find((other) => !other.follows && other.agent === one.agent && other.session === one.session);
+			const pane = chat?.panes[0];
+			if (chat && pane !== void 0) found.push({
+				agent: one.agent,
+				session: one.session,
+				pane: one.pane,
+				other: pane,
+				otherKind: "chat"
+			});
+		}
+		return found;
 	}
 	// src/host/bytes.ts
 	/**
@@ -2474,7 +2663,7 @@
 			let note;
 			let session = want.session;
 			if (!session && want.fromTerminal && client.canList && client.canLoad) {
-				session = (await ask(() => client.listSessions(cwd)))[0]?.sessionId;
+				session = (await ask(() => client.listSessions(cwd))).sessions[0]?.sessionId;
 				if (!session) note = "No earlier conversation of this agent was found in this folder, so this one is new.";
 			} else if (!session && want.fromTerminal) note = `${want.label} cannot hand a conversation over from its terminal, so this one is new.`;
 			const resumeFirst = had && !want.fromTerminal;
@@ -2495,6 +2684,7 @@
 				host.session(id);
 				const copy = host.conv.blocks.slice();
 				host.conv.reset();
+				host.conv.givenAgain = true;
 				try {
 					const given = await ask(() => client.loadSession(id, cwd));
 					if (host.live()) host.conv.endTurn(host.now(), false);
@@ -2506,6 +2696,8 @@
 					if (error instanceof SignIn) throw error;
 					failed = messageOf$4(error);
 					return null;
+				} finally {
+					host.conv.givenAgain = false;
 				}
 			};
 			if (session) {
@@ -2521,8 +2713,10 @@
 					setup = await resume(session);
 					if (setup) how = "resume";
 				}
+				if (setup !== null && how === "resume" && !had) note = `${want.label} goes on with the conversation, but cannot give what was said in it before.`;
 				if (setup === null) {
-					if (failed !== "") note = `The earlier conversation could not be opened again (${failed}), so this one is new.`;
+					if (failed !== "" && want.fromTerminal && !had) note = `${want.label} did not give the terminal's conversation (${failed}), so this one is new. Nothing may have been said in it yet.`;
+					else if (failed !== "") note = `The earlier conversation could not be opened again (${failed}), so this one is new.`;
 					else if (had) note = `${want.label} cannot go on with an earlier conversation. What is shown above is Lume's copy; the agent starts from here.`;
 				}
 			}
@@ -2567,6 +2761,30 @@
 	var SAVE_MS = 1500;
 	/** The most of a conversation that is kept, as JSON. */
 	var KEPT_MAX = 15e5;
+	/** How often a followed session is looked at for changes. */
+	var FOLLOW_MS = 1500;
+	/** The least time between two readings of a followed session: some agents start a program for each. */
+	var READ_GAP_MS = 2e3;
+	/** How long after a followed session last changed its agent is taken to be at work. */
+	var BUSY_MS = 8e3;
+	/** How long a turn that is stopped for another session is given to end by itself. */
+	var STOP_WAIT_MS = 3e3;
+	function following(pane, title) {
+		return {
+			pane,
+			title,
+			busy: false,
+			waiting: false,
+			ended: false,
+			problem: void 0,
+			seen: void 0,
+			readAt: 0,
+			changedAt: 0,
+			timer: null,
+			reading: false,
+			due: false
+		};
+	}
 	/** A distribution's name, from its machine's id: `wsl:me@Ubuntu` is Ubuntu. */
 	function machineName(machine) {
 		return machine.replace(/^wsl:/, "").replace(/^[^@]*@/, "");
@@ -2604,6 +2822,11 @@
 			const wanted = typeof state?.chat === "string" && /^[a-z0-9]{6,24}$/.test(state.chat) ? state.chat : this.newId();
 			let chat = this.chats.get(wanted);
 			if (!chat) {
+				const shared = state?.fromTerminal === true ? void 0 : this.liveWith(state?.agent, state?.session);
+				if (shared) {
+					this.attach(shared, instance);
+					return this.snapshot(shared);
+				}
 				chat = this.make(wanted);
 				this.chats.set(wanted, chat);
 				await this.restore(chat, state ?? {});
@@ -2612,7 +2835,15 @@
 					this.kicks.delete(state.kick);
 					chat.kick = kick;
 				}
-			} else if (state?.fromTerminal === true && !chat.running) {
+				if (state?.fromTerminal !== true && chat.agent && chat.session) {
+					const hold = await this.terminalWith(chat.agent.id, chat.session);
+					if (hold) {
+						chat.follow = following(hold.pane, hold.title);
+						chat.kick = null;
+					}
+				}
+			} else if (state?.fromTerminal === true && chat.follow) this.goOn(chat, state.session);
+			else if (state?.fromTerminal === true && !chat.running) {
 				chat.fromTerminal = true;
 				if (state.session) chat.session = state.session;
 			}
@@ -2681,8 +2912,8 @@
 				} : {},
 				...chat.conv.offer.title ? { title: chat.conv.offer.title } : {},
 				...chat.cwd ? { cwd: chat.cwd } : {},
-				busy: chat.phase === "working" || chat.phase === "starting",
-				ready: chat.phase === "ready" && chat.running !== null
+				busy: chat.phase === "working" || chat.phase === "starting" || chat.follow?.busy === true,
+				ready: chat.phase === "ready" && chat.running !== null && chat.follow === null
 			};
 		}
 		/** How a conversation stands, for the sessions other plugins are told of; null where it is not open. */
@@ -2690,12 +2921,17 @@
 			const chat = this.chats.get(id);
 			if (!chat) return null;
 			return {
-				phase: chat.phase,
+				phase: chat.follow && chat.phase === "ready" ? chat.follow.busy ? "working" : "ready" : chat.phase,
 				questions: chat.answers.size,
 				...chat.turnEndedAt === void 0 ? {} : { turnEndedAt: chat.turnEndedAt },
 				...chat.profile?.provider ? { provider: chat.profile.provider } : {},
 				blocks: chat.conv.blocks
 			};
+		}
+		/** Whether a conversation's running agent can list its sessions. */
+		lists(id) {
+			const chat = this.chats.get(id);
+			return chat !== void 0 && chat.running !== null && chat.canList;
 		}
 		/** Says something in a conversation, by its id. */
 		sendTo(id, text) {
@@ -2709,6 +2945,10 @@
 		/** Says something in a conversation, whichever of its views, or none, it came from. */
 		sendIn(chat, args) {
 			const running = chat.running;
+			if (chat.follow) fail$3(ERRORS.inUse, "A terminal has this session: say it there, or take the session over first.", {
+				...chat.follow.pane !== void 0 ? { pane: chat.follow.pane } : {},
+				kind: "terminal"
+			});
 			if (chat.phase === "working") fail$3(ERRORS.busy, "The agent is still working on the last message.");
 			if (!running || chat.phase !== "ready" || !chat.session) fail$3(ERRORS.notRunning, "The agent is not running.");
 			const text = typeof args.text === "string" ? args.text : "";
@@ -2768,7 +3008,9 @@
 			});
 		}
 		cancel(instance) {
-			const chat = this.of(instance);
+			this.cancelIn(this.of(instance));
+		}
+		cancelIn(chat) {
 			if (chat.phase !== "working" || !chat.running || !chat.session) return;
 			for (const [id, answer] of chat.answers) {
 				answer({ outcome: "cancelled" });
@@ -2808,6 +3050,7 @@
 			const def = agentsOf(config).find((one) => one.id === wanted);
 			if (!def) fail$3(ERRORS.unknown, "There is no such agent.");
 			this.stop(chat, "another agent was chosen");
+			this.stopFollow(chat);
 			chat.agent = def;
 			chat.profile = picked;
 			chat.signIn = null;
@@ -2921,6 +3164,10 @@
 		async release(instance) {
 			const chat = this.of(instance);
 			if (!chat.agent || !chat.cwd) fail$3(ERRORS.notRunning, "There is no agent to show in a terminal.");
+			if (chat.follow) fail$3(ERRORS.inUse, "A terminal has this session already.", {
+				...chat.follow.pane !== void 0 ? { pane: chat.follow.pane } : {},
+				kind: "terminal"
+			});
 			if (chat.phase === "working") fail$3(ERRORS.busy, "The agent is working. Stop it first, or wait.");
 			await this.save(chat);
 			this.stop(chat, "the conversation moved to a terminal");
@@ -2934,6 +3181,165 @@
 				...chat.session && canResume(chat.agent) && chat.conv.blocks.some((block) => block.t === "user") ? { session: chat.session } : {}
 			};
 		}
+		/** One page of the sessions the chat's agent keeps, each with where it is open now. */
+		async sessions(instance, scope, cursor) {
+			const chat = this.of(instance);
+			const agent = chat.agent;
+			const running = chat.running;
+			if (!agent || !running) fail$3(ERRORS.notRunning, "The agent is not running.");
+			if (!running.client.canList) fail$3(ERRORS.unknown, `${agent.label} cannot list its sessions.`);
+			const folder = scope === "folder" ? chat.cwd : void 0;
+			let page;
+			try {
+				page = await running.client.listSessions(folder, cursor);
+			} catch (error) {
+				fail$3(ERRORS.protocol, `${agent.label} did not list its sessions: ${messageOf$3(error)}`);
+			}
+			const held = holdersOf(agent.id, await this.holds(), await this.terminalsOf(agent.id), chat.id);
+			return {
+				rows: page.sessions.map((one) => {
+					const holder = held.get(one.sessionId);
+					return {
+						id: one.sessionId,
+						cwd: one.cwd,
+						...typeof one.title === "string" && one.title.trim() !== "" ? { title: one.title.trim().slice(0, 200) } : {},
+						...typeof one.updatedAt === "string" ? { updatedAt: one.updatedAt } : {},
+						...one.sessionId === chat.session ? { current: true } : {},
+						...holder ? { holder } : {}
+					};
+				}),
+				...page.next !== void 0 ? { next: page.next } : {},
+				...folder !== void 0 ? { folder } : {}
+			};
+		}
+		/**
+		* Opens one of the agent's sessions in the chat. One that another chat has is shown
+		* from that chat: its id is given back for the view to go to. One that a terminal has is
+		* only followed. Any other is opened in the chat's place, its agent giving it again.
+		* `stop` lets a turn that is under way be stopped for it.
+		*
+		* A chat that other views show as well stays as it is for them: the view is given a
+		* chat of its own for the other session, whose id it goes to.
+		*/
+		async openPast(instance, session, cwd, how, stop) {
+			const chat = this.of(instance);
+			const agent = chat.agent;
+			if (!agent) fail$3(ERRORS.notRunning, "No agent was chosen.");
+			if (!/^[A-Za-z0-9._:-]{1,128}$/.test(session) || cwd === "") fail$3("invalid", "That is not a session of the agent's.");
+			if (session === chat.session && chat.follow === null === (how !== "follow")) return {};
+			const alone = [...chat.views].every((view) => view === instance);
+			const held = holdersOf(agent.id, await this.holds(), await this.terminalsOf(agent.id), chat.id).get(session);
+			if (held?.kind === "chat") {
+				if (held.chat === void 0) return {};
+				if (alone) await this.stopTurn(chat, stop);
+				return { chat: held.chat };
+			}
+			if (how === "share") fail$3(ERRORS.unknown, "That session is not open in another chat any more.");
+			if (held?.kind === "terminal" && how !== "follow") fail$3(ERRORS.inUse, "A terminal has that session: go to it, or follow it here.", {
+				...held.pane !== void 0 ? { pane: held.pane } : {},
+				kind: "terminal"
+			});
+			if (!alone) {
+				const own = this.make(this.newId());
+				own.agent = agent;
+				own.profile = chat.profile;
+				own.machine = chat.machine;
+				own.loaded = true;
+				this.takeSession(own, session, cwd);
+				if (held?.kind === "terminal") own.follow = following(held.pane, held.title);
+				this.chats.set(own.id, own);
+				this.attach(own, instance);
+				this.start(own);
+				return { chat: own.id };
+			}
+			await this.stopTurn(chat, stop);
+			if (held?.kind === "terminal") this.enterFollow(chat, session, cwd, held.pane, held.title);
+			else this.switchTo(chat, session, cwd);
+			return {};
+		}
+		/** The pane of the terminal whose session a view's chat follows, while one has it. */
+		followed(instance) {
+			const id = this.shown.get(instance);
+			return (id === void 0 ? void 0 : this.chats.get(id))?.follow?.pane;
+		}
+		/**
+		* Goes on with a followed session in the chat. While a terminal still has it that is
+		* refused, unless `force` says the terminal was ended for it. The agent opens the
+		* session again from what was kept of it, since its program read it only when it
+		* first did.
+		*/
+		async continueHere(instance, force = false) {
+			const chat = this.of(instance);
+			const follow = chat.follow;
+			if (!follow) return;
+			if (!force && !follow.ended && follow.pane !== void 0) fail$3(ERRORS.inUse, "A terminal still has this session.", {
+				pane: follow.pane,
+				kind: "terminal"
+			});
+			await this.goOn(chat);
+		}
+		/** The chat that follows a session of the agent in a terminal, if one does. */
+		followerOf(agent, session) {
+			for (const chat of this.chats.values()) if (chat.follow && chat.agent?.id === agent && chat.session === session) return chat.id;
+		}
+		/**
+		* A chat that followed a session goes on with it: the agent gives it again, in the
+		* program the chat has where it can. `session` is the one to go on with, where the
+		* terminal went to another.
+		*/
+		async goOn(chat, session) {
+			if (!chat.follow) return;
+			const running = chat.running;
+			const before = chat.session;
+			const keep = running !== null && chat.phase === "ready";
+			this.stopFollow(chat);
+			if (session !== void 0 && session !== before && chat.cwd !== void 0) this.takeSession(chat, session, chat.cwd);
+			chat.fromTerminal = true;
+			if (!keep) {
+				this.again(chat, false, "the session is gone on with here");
+				return;
+			}
+			const run = chat.run;
+			chat.phase = "starting";
+			this.touch(chat);
+			if (before !== void 0 && running.client.canClose) await running.client.closeSession(before).catch(() => {});
+			if (chat.run === run) await this.openOn(chat, run, []);
+		}
+		/**
+		* The chat a view showed went to a terminal: its other views follow the session there.
+		* `except` is the view that went, which its pane takes away.
+		*/
+		followTerminal(id, session, pane, title, except) {
+			const chat = this.chats.get(id);
+			if (!chat || !chat.agent || !session || ![...chat.views].some((view) => view !== except)) return;
+			this.stop(chat, "the session went to a terminal");
+			this.stopFollow(chat);
+			chat.follow = following(pane, title);
+			chat.session = session;
+			chat.kick = null;
+			chat.phase = "choose";
+			chat.problem = void 0;
+			this.touch(chat);
+			this.start(chat);
+		}
+		/** The chats whose agent has a session open, or is opening it, with the panes that show them. */
+		async holds() {
+			const live = [...this.chats.values()].filter((chat) => chat.agent && chat.session && (chat.running !== null || chat.phase === "starting"));
+			if (live.length === 0) return [];
+			const panes = /* @__PURE__ */ new Map();
+			for (const one of await lume.views.instances(VIEWS.chat).catch(() => [])) if (typeof one.pane === "string") panes.set(one.instance, one.pane);
+			return live.map((chat) => ({
+				chat: chat.id,
+				agent: chat.agent.id,
+				session: chat.session,
+				panes: [...chat.views].flatMap((view) => {
+					const pane = panes.get(view);
+					return pane === void 0 ? [] : [pane];
+				}),
+				...chat.conv.offer.title ? { title: chat.conv.offer.title } : {},
+				follows: chat.follow !== null
+			}));
+		}
 		/** Tells every chat view that what it may choose from changed. */
 		async choicesChanged() {
 			for (const chat of this.chats.values()) {
@@ -2944,6 +3350,199 @@
 		newId() {
 			this.serial += 1;
 			return `c${Date.now().toString(36)}${this.serial.toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+		}
+		/** A chat with that agent whose program has the session open, is opening it, or follows it. */
+		liveWith(agent, session) {
+			if (agent === void 0 || session === void 0) return void 0;
+			for (const chat of this.chats.values()) if (chat.agent?.id === agent && chat.session === session && (chat.running !== null || chat.phase === "starting")) return chat;
+		}
+		async terminalsOf(agent) {
+			return await this.env.terminals?.(agent).catch(() => []) ?? [];
+		}
+		/** The terminal that runs the agent on the session, if one does. */
+		async terminalWith(agent, session) {
+			return (await this.terminalsOf(agent)).find((one) => one.session === session);
+		}
+		/** A turn that is under way is stopped for what was asked, where that was let; refused otherwise. */
+		async stopTurn(chat, stop) {
+			if (chat.phase !== "working") return;
+			if (!stop) fail$3(ERRORS.busy, "The agent is working. Stop it first, or wait.");
+			this.cancelIn(chat);
+			const until = Date.now() + STOP_WAIT_MS;
+			while (chat.phase === "working" && Date.now() < until) await new Promise((resolve) => lume.timers.setTimeout(() => resolve(), 100));
+			if (chat.phase === "working") this.stop(chat, "its turn did not stop");
+		}
+		/** The chat takes another session: nothing of what it showed stays. */
+		takeSession(chat, session, cwd) {
+			chat.session = session;
+			chat.cwd = cwd;
+			chat.fromTerminal = false;
+			chat.notesDue = false;
+			chat.turnEndedAt = void 0;
+			chat.problem = void 0;
+			const kick = chat.kick;
+			chat.kick = null;
+			if (kick && !kick.gone) kick.done(false, "Another session was opened in the chat.");
+			chat.conv = new Conversation();
+			chat.conv.reset();
+		}
+		/**
+		* Opens another of the agent's sessions in the chat, its agent giving it again. The
+		* agent that runs is kept, and let go of the session it had.
+		*/
+		switchTo(chat, session, cwd) {
+			const running = chat.running;
+			const before = chat.session;
+			const keep = running !== null && chat.phase === "ready";
+			this.stopFollow(chat);
+			this.takeSession(chat, session, cwd);
+			if (!keep) {
+				this.again(chat, false, "another session was opened");
+				return;
+			}
+			const run = chat.run;
+			chat.phase = "starting";
+			this.touch(chat);
+			(async () => {
+				if (before !== void 0 && running.client.canClose) await running.client.closeSession(before).catch(() => {});
+				if (chat.run === run) await this.openOn(chat, run, []);
+			})();
+		}
+		/** Follows a session that a terminal has: it is read, and read again as it changes. */
+		enterFollow(chat, session, cwd, pane, title) {
+			const running = chat.running;
+			const before = chat.session;
+			const keep = running !== null && chat.phase === "ready";
+			this.stopFollow(chat);
+			this.takeSession(chat, session, cwd);
+			chat.follow = following(pane, title);
+			if (!keep) {
+				this.again(chat, false, "a session is followed");
+				return;
+			}
+			const run = chat.run;
+			chat.phase = "starting";
+			this.touch(chat);
+			(async () => {
+				if (before !== void 0 && running.client.canClose) await running.client.closeSession(before).catch(() => {});
+				if (chat.run === run) await this.readFollowed(chat, run, true);
+			})();
+		}
+		stopFollow(chat) {
+			const follow = chat.follow;
+			if (follow && follow.timer !== null) lume.timers.clearTimeout(follow.timer);
+			chat.follow = null;
+			chat.sink = null;
+		}
+		/**
+		* Reads a followed session as it stands: the agent gives it whole into a copy, and the
+		* conversation takes what changed from that, so that what is shown does not flicker.
+		*/
+		async readFollowed(chat, run, first) {
+			const follow = chat.follow;
+			const running = chat.running;
+			const agent = chat.agent;
+			const session = chat.session;
+			const cwd = chat.cwd;
+			if (!follow || !running || !agent || session === void 0 || cwd === void 0 || follow.reading) return;
+			if (!running.client.canLoad) {
+				follow.problem = `${agent.label} cannot give a session again as it goes on, so it cannot be followed here.`;
+				if (first) chat.phase = "ready";
+				this.touch(chat);
+				return;
+			}
+			follow.reading = true;
+			follow.due = false;
+			const stamp = await this.stampOf(chat, running, session);
+			if (chat.run !== run || chat.follow !== follow) return;
+			if (stamp !== void 0) follow.seen = stamp;
+			const sink = new Conversation();
+			chat.sink = sink;
+			try {
+				const setup = await running.client.loadSession(session, cwd);
+				if (chat.run !== run || chat.follow !== follow) return;
+				const now = Date.now();
+				sink.finishWriting(now);
+				if (chat.conv.adopt(sink.blocks, now) && !first) follow.changedAt = now;
+				const title = sink.offer.title;
+				if (title && title !== chat.conv.offer.title) {
+					chat.conv.offer.title = title;
+					chat.conv.offerChanged = true;
+				}
+				if (first) {
+					chat.conv.setup(setup);
+					chat.phase = "ready";
+					this.env.opened?.(chat.id);
+				}
+				follow.problem = void 0;
+			} catch (error) {
+				if (chat.run !== run || chat.follow !== follow) return;
+				follow.problem = `The session could not be read: ${messageOf$3(error)}`;
+				if (first) chat.phase = "ready";
+			} finally {
+				if (chat.sink === sink) chat.sink = null;
+				if (chat.run === run) follow.reading = false;
+				follow.readAt = Date.now();
+			}
+			this.touch(chat);
+			if (first) this.watch(chat, run);
+		}
+		/** When the agent says a session last changed, where it lists it among its newest. */
+		async stampOf(chat, running, session) {
+			if (!running.client.canList) return void 0;
+			try {
+				const row = (await running.client.listSessions(chat.cwd)).sessions.find((one) => one.sessionId === session);
+				return typeof row?.updatedAt === "string" ? row.updatedAt : void 0;
+			} catch {
+				return;
+			}
+		}
+		/** Looks at a followed session again in a while, and so on while it is followed. */
+		watch(chat, run) {
+			const follow = chat.follow;
+			if (!follow) return;
+			if (follow.timer !== null) lume.timers.clearTimeout(follow.timer);
+			follow.timer = lume.timers.setTimeout(() => {
+				follow.timer = null;
+				this.look(chat, run).catch(() => {}).finally(() => {
+					if (chat.follow === follow && chat.run === run && !follow.ended) this.watch(chat, run);
+				});
+			}, FOLLOW_MS);
+		}
+		/**
+		* Whether a followed session changed, and how its terminal stands: it is read again
+		* when it changed, and once more when no terminal has it any more.
+		*/
+		async look(chat, run) {
+			const follow = chat.follow;
+			const running = chat.running;
+			const agent = chat.agent;
+			const session = chat.session;
+			if (!follow || !running || !agent || session === void 0 || chat.run !== run || follow.reading || chat.views.size === 0) return;
+			const before = JSON.stringify(this.followMeta(follow));
+			const hold = await this.terminalWith(agent.id, session);
+			if (chat.follow !== follow || chat.run !== run) return;
+			let due = follow.due;
+			if (hold) {
+				follow.pane = hold.pane;
+				if (hold.title !== void 0) follow.title = hold.title;
+			} else if (!follow.ended) {
+				follow.ended = true;
+				follow.pane = void 0;
+				due = true;
+			}
+			const stamp = await this.stampOf(chat, running, session);
+			if (chat.follow !== follow || chat.run !== run) return;
+			const now = Date.now();
+			if (stamp !== void 0) {
+				if (stamp !== follow.seen) due = true;
+			} else if (hold?.busy === true && now - follow.readAt >= READ_GAP_MS) due = true;
+			if (follow.problem !== void 0 && now - follow.readAt >= READ_GAP_MS) due = true;
+			follow.busy = !follow.ended && (hold?.busy === true || now - follow.changedAt < BUSY_MS);
+			follow.waiting = !follow.ended && hold?.waiting === true;
+			if (due && (follow.ended || now - follow.readAt >= READ_GAP_MS)) await this.readFollowed(chat, run, false);
+			else if (due) follow.due = true;
+			if (JSON.stringify(this.followMeta(follow)) !== before) this.touch(chat);
 		}
 		make(id) {
 			return {
@@ -2973,7 +3572,10 @@
 				flushTimer: null,
 				lingerTimer: null,
 				saveTimer: null,
-				loaded: false
+				loaded: false,
+				canList: false,
+				follow: null,
+				sink: null
 			};
 		}
 		attach(chat, instance) {
@@ -3086,7 +3688,19 @@
 				...offer.usage ? { usage: offer.usage } : {},
 				images: chat.images,
 				...chat.problem ? { problem: chat.problem } : {},
-				...chat.phase === "working" && chat.since !== void 0 ? { since: chat.since } : {}
+				...chat.phase === "working" && chat.since !== void 0 ? { since: chat.since } : {},
+				...chat.running && chat.canList ? { canList: true } : {},
+				...chat.follow ? { follow: this.followMeta(chat.follow) } : {}
+			};
+		}
+		followMeta(follow) {
+			return {
+				...follow.pane !== void 0 ? { pane: follow.pane } : {},
+				...follow.title !== void 0 ? { title: follow.title } : {},
+				busy: follow.busy,
+				...follow.waiting ? { waiting: true } : {},
+				ended: follow.ended,
+				...follow.problem !== void 0 ? { problem: follow.problem } : {}
 			};
 		}
 		async snapshot(chat) {
@@ -3152,6 +3766,13 @@
 			chat.answers.clear();
 			if (chat.phase === "working") chat.conv.endTurn(Date.now(), true);
 			chat.since = void 0;
+			const follow = chat.follow;
+			if (follow) {
+				if (follow.timer !== null) lume.timers.clearTimeout(follow.timer);
+				follow.timer = null;
+				follow.reading = false;
+			}
+			chat.sink = null;
 			starting?.();
 			if (running) running.stop(why, chat.session);
 		}
@@ -3185,6 +3806,7 @@
 		again(chat, fresh, why) {
 			this.stop(chat, why);
 			if (fresh) {
+				this.stopFollow(chat);
 				chat.session = void 0;
 				chat.notesDue = false;
 				chat.fromTerminal = false;
@@ -3226,6 +3848,10 @@
 				}, cwd, launch.env, chat.machine, {
 					update: (session, update) => {
 						if (chat.run !== run || chat.session !== void 0 && session !== chat.session) return;
+						if (chat.sink) {
+							chat.sink.apply(update, Date.now());
+							return;
+						}
 						chat.conv.apply(update, Date.now());
 						this.touch(chat);
 					},
@@ -3270,9 +3896,26 @@
 			}
 			chat.starting = null;
 			chat.running = link;
+			chat.images = link.client.takesImages;
+			chat.canList = link.client.canList;
+			await this.openOn(chat, run, launch.skipped, signInWith);
+		}
+		/**
+		* Opens the conversation's session on its agent, which runs: the one it had, where the
+		* agent can go on with it, or a new one. One that follows a terminal's session reads it.
+		*/
+		async openOn(chat, run, skipped, signInWith) {
+			const link = chat.running;
+			const agent = chat.agent;
+			const cwd = chat.cwd;
+			if (!link || !agent || cwd === void 0 || chat.run !== run) return;
+			if (chat.follow) {
+				await this.readFollowed(chat, run, true);
+				return;
+			}
 			const client = link.client;
+			const command = chatLaunch(agent, chat.profile).command;
 			try {
-				chat.images = client.takesImages;
 				const opened = await openSession(client, {
 					cwd,
 					...chat.session !== void 0 ? { session: chat.session } : {},
@@ -3293,7 +3936,7 @@
 					return;
 				}
 				chat.session = opened.session;
-				const ways = shownMethods(link.program, command.args, client.authMethods);
+				const ways = shownMethods(link.program, command?.args ?? [], client.authMethods);
 				chat.signIn = ways.length > 0 ? {
 					program: link.program,
 					methods: client.authMethods,
@@ -3306,7 +3949,8 @@
 				if (opened.how === "new") chat.notesDue = Boolean(chat.profile?.notes);
 				chat.phase = "ready";
 				this.touch(chat);
-				await this.applyProfile(chat, launch.skipped, opened.how === "new");
+				this.env.opened?.(chat.id);
+				await this.applyProfile(chat, skipped, opened.how === "new");
 				if (chat.run !== run) return;
 				this.tellOffer(chat);
 				this.deliverKick(chat);
@@ -3378,6 +4022,39 @@
 			this.broken(chat, ERRORS.protocol, `${chat.agent?.label ?? "The agent"}'s program ended${code === null ? "" : ` with code ${code}`}.`, said !== "" ? said : void 0);
 		}
 	};
+	// src/host/claude-registry.ts
+	/** A process's file, as the plugin reads it. */
+	function recordPath(pid) {
+		return `\${home}/.claude/sessions/${pid}.json`;
+	}
+	/** What a file says, or nothing where it is not such a file or names another process. */
+	function parseRecord(text, pid) {
+		let value;
+		try {
+			value = JSON.parse(text);
+		} catch {
+			return null;
+		}
+		if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+		const record = value;
+		const session = record["sessionId"];
+		if (record["pid"] !== pid || typeof session !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(session)) return null;
+		return {
+			pid,
+			sessionId: session,
+			...typeof record["cwd"] === "string" ? { cwd: record["cwd"] } : {},
+			...typeof record["kind"] === "string" ? { kind: record["kind"] } : {}
+		};
+	}
+	/** The session the program of Claude Code with that process number is on, if it says. */
+	async function sessionOfProcess(pid) {
+		if (!Number.isInteger(pid) || pid <= 0) return void 0;
+		try {
+			return parseRecord(await lume.fs.read(recordPath(pid)), pid)?.sessionId;
+		} catch {
+			return;
+		}
+	}
 	// src/host/marks.ts
 	/**
 	* The marks of the agents, as drawings: the ones kept in `icons/brands`, drawn from
@@ -3387,16 +4064,16 @@
 	*/
 	/** Each built-in agent's mark, by its id. */
 	var AGENT_MARKS = {
-		claude: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"#D97757\" fill-rule=\"evenodd\" d=\"M525 273.7h75v77.6h-75V427h-37.2v73H450v-73h-37.2v73H375v-73H225v73h-37.8v-73H150v73h-37.8v-73H75v-75.7H0v-77.6h75V125h450zm-375 0h37.2v-71.1H150zm262.8 0H450v-71.1h-37.2z\" clip-rule=\"evenodd\"></path></svg>\r\n",
-		codex: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><g transform=\"translate(-100 -100)scale(33.33333)\"><path fill=\"url(#devicon-codex-icon-2-a)\" d=\"M9.064 3.344a4.6 4.6 0 0 1 2.285-.312q1.5.173 2.673 1.275.016.015.037.021a.1.1 0 0 0 .043 0 4.55 4.55 0 0 1 3.046.275l.047.022.116.057a4.58 4.58 0 0 1 2.188 2.399q.313.765.315 1.595a4.2 4.2 0 0 1-.134 1.223.12.12 0 0 0 .03.115q.89.91 1.183 2.17.433 2.138-.887 3.854l-.136.166a4.55 4.55 0 0 1-2.201 1.388.12.12 0 0 0-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838q-1.78-.009-3.157-1.302a.11.11 0 0 0-.105-.024c-.388.125-.78.143-1.204.138a4.44 4.44 0 0 1-1.945-.466 4.54 4.54 0 0 1-1.61-1.335c-.152-.202-.303-.392-.414-.617a6 6 0 0 1-.37-.961 4.6 4.6 0 0 1-.014-2.298.1.1 0 0 0 .006-.056.1.1 0 0 0-.027-.048 4.5 4.5 0 0 1-1.034-1.651 3.9 3.9 0 0 1-.251-1.192 5.2 5.2 0 0 1 .141-1.6Q3.659 7.92 5.086 6.97q.318-.212.601-.33a6 6 0 0 1 .646-.227.1.1 0 0 0 .065-.066 4.5 4.5 0 0 1 .829-1.615 4.54 4.54 0 0 1 1.837-1.388m3.482 10.565a.637.637 0 0 0 0 1.272h3.636a.637.637 0 1 0 0-1.272zM8.462 9.23a.637.637 0 0 0-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 1 0 1.095.649l1.454-2.455a.64.64 0 0 0 .005-.64z\"></path><defs><linearGradient id=\"devicon-codex-icon-2-a\" x1=\"12\" x2=\"12\" y1=\"3\" y2=\"21\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#B1A7FF\"></stop><stop offset=\".5\" stop-color=\"#7A9DFF\"></stop><stop offset=\"1\" stop-color=\"#3941FF\"></stop></linearGradient></defs></g></svg>\r\n",
-		gemini: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><g clip-path=\"url(#devicon-google-gemini-icon-4-a)\"><path fill=\"#3186FF\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path><path fill=\"url(#devicon-google-gemini-icon-5-b)\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path><path fill=\"url(#devicon-google-gemini-icon-6-c)\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path><path fill=\"url(#devicon-google-gemini-icon-7-d)\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path></g><defs><linearGradient id=\"devicon-google-gemini-icon-5-b\" x1=\"163.7\" x2=\"272.8\" y1=\"395.4\" y2=\"299.9\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#08B962\"></stop><stop offset=\"1\" stop-color=\"#08B962\" stop-opacity=\"0\"></stop></linearGradient><linearGradient id=\"devicon-google-gemini-icon-6-c\" x1=\"190.9\" x2=\"286.4\" y1=\"122.7\" y2=\"272.7\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#F94543\"></stop><stop offset=\"1\" stop-color=\"#F94543\" stop-opacity=\"0\"></stop></linearGradient><linearGradient id=\"devicon-google-gemini-icon-7-d\" x1=\"68.2\" x2=\"450\" y1=\"340.9\" y2=\"299.9\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#FABC12\"></stop><stop offset=\".5\" stop-color=\"#FABC12\" stop-opacity=\"0\"></stop></linearGradient><clipPath id=\"devicon-google-gemini-icon-4-a\"><path fill=\"#fff\" d=\"M0 0h600v600H0z\"></path></clipPath></defs></svg>\r\n",
-		copilot: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"currentColor\" d=\"M481.1 129.8c33 34.8 47 82.4 52.8 149.2 15.5 0 30 3.4 39.8 16.8l18.2 24.7A41 41 0 0 1 600 345v67.2a28 28 0 0 1-11.3 22.3C506 495.1 403.9 543.8 300 543.8c-115 0-230.1-66.3-288.7-109.3A28 28 0 0 1 0 412.2V345c0-8.9 2.8-17.4 8-24.5l18.3-24.7C36 282.5 50.6 279 66 279c6-66.7 19.8-114.4 53-149.2 62.3-66.1 145-73.4 180-73.5h1.1c34.5 0 118.1 6.7 181.1 73.5m-181 111q-11 0-24.1 1.3a64 64 0 0 1-14.3 28.4 105 105 0 0 1-74.8 30.3c-16 0-32.7-3.3-46.3-12-13 4.3-25.3 10.4-26.1 25.6-1.4 28.8-1.5 57.6-1.6 86.3q0 21.8-.4 43.4a22 22 0 0 0 12.8 19.6c62 28.3 120.7 42.6 174.7 42.6s112.6-14.3 174.7-42.6a22 22 0 0 0 12.7-19.6q1.2-64.9-1.9-129.7c-.8-15.3-13.2-21.3-26.1-25.5a87 87 0 0 1-46.3 11.9c-17 0-48.5-4-74.8-30.3A64 64 0 0 1 324 242q-12-1.2-24-1.3m-63.2 103a24.3 24.3 0 0 1 24.4 24.3v45a24.4 24.4 0 0 1-48.8 0v-45c0-13.4 11-24.4 24.4-24.4m125 0a24.3 24.3 0 0 1 24.4 24.3v45a24.4 24.4 0 0 1-48.8 0v-45c0-13.4 11-24.4 24.4-24.4m-171-221.2c-26.3 2.7-48.4 11.3-59.6 23.3-24.4 26.6-19.2 94.1-5.3 108.4 10.1 10 29.3 16.8 49.9 16.8a98 98 0 0 0 70.5-28.5c10.8-10.5 17.6-36.7 16.8-63.3-.7-21.4-6.7-39-15.7-46.6-9.7-8.6-31.9-12.3-56.6-10m161.6 10.2c-9 7.4-15 25-15.7 46.4-.8 26.7 6 53 16.8 63.4a98 98 0 0 0 70.5 28.5c20.6 0 39.8-6.7 49.9-16.9 13.9-14.2 19.1-81.7-5.2-108.3-11.3-12-33.4-20.7-59.7-23.3-24.7-2.2-46.9 1.5-56.6 10.2M300 187.5q-9 0-21 1.1 1 6.3 1.5 13.5.1 5-.4 10.5 11-.9 19.9-.7 8.8-.2 19.9.7-.5-5.5-.4-10.5.5-7.2 1.5-13.5-12-1-21-1.1\"></path></svg>\r\n",
-		cursor: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><mask id=\"devicon-cursor-icon-1-a\" width=\"525\" height=\"600\" x=\"37\" y=\"0\" maskUnits=\"userSpaceOnUse\" style=\"mask-type:luminance\"><path fill=\"#fff\" d=\"M37 0h525v600H37z\"></path></mask><g mask=\"url(#devicon-cursor-icon-1-a)\"><path fill=\"#72716d\" d=\"m299.5 300 260 150.1a19 19 0 0 1-6.8 6.8l-243 140.4a20 20 0 0 1-20.4 0l-243-140.4a19 19 0 0 1-6.8-6.8z\"></path><path fill=\"#55544f\" d=\"M299.5 0v300l-260 150.1A19 19 0 0 1 37 441V159a19 19 0 0 1 9.3-16l243-140.4A20 20 0 0 1 299.5 0\"></path><path fill=\"#43413c\" d=\"M559.5 149.9a19 19 0 0 0-6.8-6.8L309.7 2.7A20 20 0 0 0 299.5 0v300l260 150.1a19 19 0 0 0 2.5-9.2V159q0-5-2.5-9.2z\"></path><path fill=\"#d6d5d2\" d=\"M541.3 160.4a9 9 0 0 1 0 8.7l-236 408.8c-1.6 2.8-5.8 1.7-5.8-1.5V307a12 12 0 0 0-1.6-6z\"></path><path fill=\"#fff\" d=\"M541.3 160.4 298 300.9a12 12 0 0 0-4.4-4.4L60.2 161.8c-2.8-1.6-1.6-5.8 1.5-5.8h472c3.4 0 6.2 1.8 7.6 4.4\"></path></g></svg>\r\n",
-		qwen: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"#082DFF\" d=\"M497.8 70.6H350q0-9.6-5-18.2L325.4 18a37 37 0 0 0-31.6-18h-39.6c-13 0-25 6.9-31.5 18.2L162 123a36 36 0 0 0 0 36.3l19.8 34.3a37 37 0 0 0 31.5 18.2h284.3c13 0 25-7 31.5-18.2l19.8-34.3a36 36 0 0 0 0-36.3l-19.8-34.3a37 37 0 0 0-31.5-18.2M9.4 247.7l73.9 128Q75 380.5 70 389l-19.8 34.3a36 36 0 0 0 0 36.3L70 493.8a37 37 0 0 0 31.5 18.3h121c13 0 25-7 31.6-18.3l19.8-34.2a36 36 0 0 0 0-36.3L131.9 177a37 37 0 0 0-31.6-18.2H60.7c-13 0-25 6.9-31.5 18.2L9.4 211.4a36 36 0 0 0 0 36.3M407 582.2l73.8-128q8.3 4.8 18.2 4.9h39.6c13 0 25-6.9 31.5-18.2l19.8-34.3a36 36 0 0 0 0-36.3l-60.5-104.9a37 37 0 0 0-31.5-18.2h-39.6c-13 0-25 7-31.5 18.2L284.7 511.6a36 36 0 0 0 0 36.3l19.8 34.3a37 37 0 0 0 31.5 18.2h39.6c13 0 25-7 31.5-18.2z\"></path></svg>\r\n",
-		goose: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"currentColor\" d=\"m598 562.6-50.2-41.3a309 309 0 0 1-68.6-79.6 309 309 0 0 0-101-103L358 326.8a28 28 0 0 1-12.4-20.8q-.7-8.1 3.9-14.6c10.5-14.8 67.7-76.4 77.7-84.7 12.8-10.6 27.1-19.4 40.4-29.5l5.6-4.3.2-.2q6.6-4.9 11.5-11.1c15.5-18 15.2-33.2 15.2-33.2a44 44 0 0 0-19.7-22.6 44 44 0 0 1 28.3 9.1A803 803 0 0 0 526 86.8c1.6-2.7 2.4-7.7-.6-10.4l-.2-.2-.1-.2-.5-.4-.2-.2-.2-.2-.4-.4-.2-.2-.2-.2c-2.7-3-7.7-2.2-10.4-.6-14.6 8.6-28.8 17.8-41.7 26 0 0-15.2-.4-33.2 15.2a63 63 0 0 0-11.1 11.5l-.2.2-4.3 5.6c-10.1 13.3-19 27.6-29.5 40.4-8.3 10-69.9 67.2-84.7 77.7q-6.4 4.6-14.6 4c-8.5-.8-16-5.6-20.8-12.5l-11.7-20.2a309 309 0 0 0-103-101A309 309 0 0 1 78.5 52L37.3 2c-2-2.5-6-2-7.4.8A277 277 0 0 0 9.4 57a2 2 0 0 0 .4 1.7c8.5 10.4 28.3 33 51.8 52.3 1.6 1.3.3 4-1.7 3.4A289 289 0 0 1 5 92.4 2 2 0 0 0 2.2 94a253 253 0 0 0-.5 60 2 2 0 0 0 1.2 1.5c16.8 7.3 43.8 18 72 24.7 2.1.5 2 3.5 0 3.9-22 4.1-45.1 5-63.9 4.8a2 2 0 0 0-1.9 2.5q5.6 20 15.6 40.4 4.2 9.2 9 18a3 3 0 0 0 2.8 1.6c15.5-.8 34.2-2.4 53-5.7 3.2-.6 5 3.6 2.2 5.4a316 316 0 0 1-39 22 3 3 0 0 0-1.2 4.5 254 254 0 0 0 24.8 28.8s44.3 45.6 45.5 49.2c25.8-26.5 68.3-55.8 115.2-81.4-62.8 51-97.8 88.8-115.4 110.2l-12.3 17.3Q99.6 415 92.7 430c-15.5 33.3-41 100.7-41 100.7a13 13 0 0 0 3 14q.2 0 .3.2l.2.2a13 13 0 0 0 13.9 3s67.4-25.5 100.7-41q15-7 28.5-16.5l19-13.6c10-7.1 23.8-6 32.5 2.7l43.7 43.8q13.6 13.5 28.9 24.8a3 3 0 0 0 4.5-1.1c6-12.7 13.4-26.3 22-39 1.7-2.8 6-1 5.4 2.1-3.3 18.8-5 37.5-5.7 53a3 3 0 0 0 1.5 2.8q8.8 4.9 18 9a236 236 0 0 0 40.4 15.6 2 2 0 0 0 2.5-1.9c-.2-18.8.7-41.8 4.8-63.8.4-2.1 3.4-2.2 3.9-.1a450 450 0 0 0 24.7 72q.5 1 1.6 1.2c21.3 2.4 41.5 1.8 60-.5a2 2 0 0 0 1.4-2.8 295 295 0 0 1-22-54.8c-.5-2 2.1-3.4 3.4-1.8 19.3 23.6 42 43.4 52.3 51.9a2 2 0 0 0 1.8.4c26-6.9 45.2-15.9 54.4-20.6a4.4 4.4 0 0 0 .7-7.3\"></path></svg>\r\n",
-		opencode: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><g fill-rule=\"evenodd\"><path fill=\"#CFCECD\" d=\"M420 480H180V240h240z\"></path><path fill=\"#211E1E\" d=\"M420 120H180v360h240zm120 480H60V0h480z\"></path></g></svg>\r\n",
-		antigravity: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><mask id=\"devicon-google-antigravity-icon-12-a\" width=\"618\" height=\"579.4\" x=\"0\" y=\"23.6\" maskUnits=\"userSpaceOnUse\"><path fill=\"#fff\" d=\"M543.8 563.8c33.5 25.1 83.7 8.4 37.7-37.7-138.2-134-108.9-502.5-280.6-502.5S158.5 392.1 20.4 526.1C-30 576.4 24.6 589 58 563.8c129.8-88 121.4-242.9 242.8-242.9s113 155 242.9 242.9\"></path></mask><g mask=\"url(#devicon-google-antigravity-icon-12-a)\"><g filter=\"url(#devicon-google-antigravity-icon-13-b)\"><path fill=\"#FFE432\" d=\"M-25.5-101.2C-35.6-11.4 41.7 71.1 147.3 83.1S346.8 32 357-57.7 289.8-230 184.2-242-15.3-191-25.5-101.2\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-14-c)\"><path fill=\"#FC413D\" d=\"M381.7 192.3c26.5 114 142.3 184.4 258.7 157.3 116.5-27 189.4-141.3 163-255.2C776.8-19.6 661-90 544.5-63S355.3 78.4 381.7 192.3\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-15-d)\"><path fill=\"#00B95C\" d=\"M-311 268.7c33.4 117.6 184 177.8 336.3 134.5s248.6-173.7 215.2-291.3S56.5-66-95.8-22.6s-248.7 173.8-215.3 291.3\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-16-e)\"><path fill=\"#00B95C\" d=\"M-311 268.7c33.4 117.6 184 177.8 336.3 134.5s248.6-173.7 215.2-291.3S56.5-66-95.8-22.6s-248.7 173.8-215.3 291.3\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-17-f)\"><path fill=\"#00B95C\" d=\"M-190.2 366.2c83.8 85.6 228.2 80.2 322.4-12.1 94.3-92.3 102.7-236.5 18.9-322C67.3-53.7-77.1-48.3-171.3 44c-94.3 92.3-102.7 236.5-18.9 322\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-18-g)\"><path fill=\"#3186FF\" d=\"M248.3 689c26 112.1 134.6 182.6 242.5 157.6 108-25.1 174.3-136.3 148.3-248.3S504.5 415.7 396.6 440.8 222.3 577 248.3 689\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-19-h)\"><path fill=\"#FBBC04\" d=\"M64.3-206C9.8-84.6 69.4 60.4 197.5 117.9S473.5 123.5 528 2s-5-266.3-133.2-323.7-276-5.7-330.5 115.7\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-20-i)\"><path fill=\"#3186FF\" d=\"M-81.7 965.8C-213.6 914 12 487.8 68 345s208.4-216.6 340.3-164.8 288.4 337 232.3 479.9S50.3 1017.6-81.7 965.8\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-21-j)\"><path fill=\"#749BFF\" d=\"M717.7 435.4c-35.3 41.2-127.5 20.2-205.8-47-78.4-67.1-113.3-155-78-196.2s127.5-20.2 205.9 47c78.4 67.1 113.3 155 78 196.2\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-22-k)\"><path fill=\"#FC413D\" d=\"M454 225.5c145.3 98.3 312.6 104.8 373.7 14.5S820.6-3.2 675.3-101.5s-312.6-104.7-373.7-14.4 7.2 243.2 152.5 341.4\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-23-l)\"><path fill=\"#FFEE48\" d=\"M-22.9 65.7c-36 86.8-24.2 174.2 26.3 195.1S124 228.3 160 141.5s24.2-174.2-26.3-195.1S13.1-21.1-22.9 65.7\"></path></g></g><defs><filter id=\"devicon-google-antigravity-icon-13-b\" width=\"495.9\" height=\"439.7\" x=\"-82.2\" y=\"-299.3\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"27.9\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-14-c\" width=\"972.5\" height=\"964.1\" x=\"106.3\" y=\"-338.7\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"135\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-15-d\" width=\"1023.9\" height=\"912.9\" x=\"-547.2\" y=\"-266.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"114.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-16-e\" width=\"1023.9\" height=\"912.9\" x=\"-547.2\" y=\"-266.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"114.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-17-f\" width=\"915.8\" height=\"914.9\" x=\"-477.5\" y=\"-258.3\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"114.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-18-g\" width=\"838.3\" height=\"852.2\" x=\"24.5\" y=\"217.6\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"109.1\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-19-h\" width=\"899.5\" height=\"881.9\" x=\"-153.6\" y=\"-542.9\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"98.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-20-i\" width=\"1127.8\" height=\"1163.1\" x=\"-299\" y=\"-12.9\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"88.3\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-21-j\" width=\"627.4\" height=\"601.4\" x=\"262.1\" y=\"13.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"79\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-22-k\" width=\"837.7\" height=\"750.2\" x=\"145.8\" y=\"-313.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"66.7\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-23-l\" width=\"554.8\" height=\"653.8\" x=\"-208.9\" y=\"-223.3\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"82.6\"></feGaussianBlur></filter></defs></svg>\r\n",
-		pi: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"150 150 500 500\"><path fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/><path fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/><path fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/></svg>\r\n"
+		claude: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"#D97757\" fill-rule=\"evenodd\" d=\"M525 273.7h75v77.6h-75V427h-37.2v73H450v-73h-37.2v73H375v-73H225v73h-37.8v-73H150v73h-37.8v-73H75v-75.7H0v-77.6h75V125h450zm-375 0h37.2v-71.1H150zm262.8 0H450v-71.1h-37.2z\" clip-rule=\"evenodd\"></path></svg>\n",
+		codex: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><g transform=\"translate(-100 -100)scale(33.33333)\"><path fill=\"url(#devicon-codex-icon-2-a)\" d=\"M9.064 3.344a4.6 4.6 0 0 1 2.285-.312q1.5.173 2.673 1.275.016.015.037.021a.1.1 0 0 0 .043 0 4.55 4.55 0 0 1 3.046.275l.047.022.116.057a4.58 4.58 0 0 1 2.188 2.399q.313.765.315 1.595a4.2 4.2 0 0 1-.134 1.223.12.12 0 0 0 .03.115q.89.91 1.183 2.17.433 2.138-.887 3.854l-.136.166a4.55 4.55 0 0 1-2.201 1.388.12.12 0 0 0-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838q-1.78-.009-3.157-1.302a.11.11 0 0 0-.105-.024c-.388.125-.78.143-1.204.138a4.44 4.44 0 0 1-1.945-.466 4.54 4.54 0 0 1-1.61-1.335c-.152-.202-.303-.392-.414-.617a6 6 0 0 1-.37-.961 4.6 4.6 0 0 1-.014-2.298.1.1 0 0 0 .006-.056.1.1 0 0 0-.027-.048 4.5 4.5 0 0 1-1.034-1.651 3.9 3.9 0 0 1-.251-1.192 5.2 5.2 0 0 1 .141-1.6Q3.659 7.92 5.086 6.97q.318-.212.601-.33a6 6 0 0 1 .646-.227.1.1 0 0 0 .065-.066 4.5 4.5 0 0 1 .829-1.615 4.54 4.54 0 0 1 1.837-1.388m3.482 10.565a.637.637 0 0 0 0 1.272h3.636a.637.637 0 1 0 0-1.272zM8.462 9.23a.637.637 0 0 0-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 1 0 1.095.649l1.454-2.455a.64.64 0 0 0 .005-.64z\"></path><defs><linearGradient id=\"devicon-codex-icon-2-a\" x1=\"12\" x2=\"12\" y1=\"3\" y2=\"21\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#B1A7FF\"></stop><stop offset=\".5\" stop-color=\"#7A9DFF\"></stop><stop offset=\"1\" stop-color=\"#3941FF\"></stop></linearGradient></defs></g></svg>\n",
+		gemini: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><g clip-path=\"url(#devicon-google-gemini-icon-4-a)\"><path fill=\"#3186FF\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path><path fill=\"url(#devicon-google-gemini-icon-5-b)\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path><path fill=\"url(#devicon-google-gemini-icon-6-c)\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path><path fill=\"url(#devicon-google-gemini-icon-7-d)\" d=\"M535 268.2A385 385 0 0 1 313.3 10.4a13.7 13.7 0 0 0-26.6 0 385 385 0 0 1-100.3 176 387 387 0 0 1-176 100.3 13.7 13.7 0 0 0 0 26.6 387 387 0 0 1 176 100.3 385 385 0 0 1 100.3 176 13.7 13.7 0 0 0 26.6 0 386 386 0 0 1 100.3-176 385 385 0 0 1 176-100.3 13.7 13.7 0 0 0 0-26.6q-28-7-54.6-18.5\"></path></g><defs><linearGradient id=\"devicon-google-gemini-icon-5-b\" x1=\"163.7\" x2=\"272.8\" y1=\"395.4\" y2=\"299.9\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#08B962\"></stop><stop offset=\"1\" stop-color=\"#08B962\" stop-opacity=\"0\"></stop></linearGradient><linearGradient id=\"devicon-google-gemini-icon-6-c\" x1=\"190.9\" x2=\"286.4\" y1=\"122.7\" y2=\"272.7\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#F94543\"></stop><stop offset=\"1\" stop-color=\"#F94543\" stop-opacity=\"0\"></stop></linearGradient><linearGradient id=\"devicon-google-gemini-icon-7-d\" x1=\"68.2\" x2=\"450\" y1=\"340.9\" y2=\"299.9\" gradientUnits=\"userSpaceOnUse\"><stop stop-color=\"#FABC12\"></stop><stop offset=\".5\" stop-color=\"#FABC12\" stop-opacity=\"0\"></stop></linearGradient><clipPath id=\"devicon-google-gemini-icon-4-a\"><path fill=\"#fff\" d=\"M0 0h600v600H0z\"></path></clipPath></defs></svg>\n",
+		copilot: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"currentColor\" d=\"M481.1 129.8c33 34.8 47 82.4 52.8 149.2 15.5 0 30 3.4 39.8 16.8l18.2 24.7A41 41 0 0 1 600 345v67.2a28 28 0 0 1-11.3 22.3C506 495.1 403.9 543.8 300 543.8c-115 0-230.1-66.3-288.7-109.3A28 28 0 0 1 0 412.2V345c0-8.9 2.8-17.4 8-24.5l18.3-24.7C36 282.5 50.6 279 66 279c6-66.7 19.8-114.4 53-149.2 62.3-66.1 145-73.4 180-73.5h1.1c34.5 0 118.1 6.7 181.1 73.5m-181 111q-11 0-24.1 1.3a64 64 0 0 1-14.3 28.4 105 105 0 0 1-74.8 30.3c-16 0-32.7-3.3-46.3-12-13 4.3-25.3 10.4-26.1 25.6-1.4 28.8-1.5 57.6-1.6 86.3q0 21.8-.4 43.4a22 22 0 0 0 12.8 19.6c62 28.3 120.7 42.6 174.7 42.6s112.6-14.3 174.7-42.6a22 22 0 0 0 12.7-19.6q1.2-64.9-1.9-129.7c-.8-15.3-13.2-21.3-26.1-25.5a87 87 0 0 1-46.3 11.9c-17 0-48.5-4-74.8-30.3A64 64 0 0 1 324 242q-12-1.2-24-1.3m-63.2 103a24.3 24.3 0 0 1 24.4 24.3v45a24.4 24.4 0 0 1-48.8 0v-45c0-13.4 11-24.4 24.4-24.4m125 0a24.3 24.3 0 0 1 24.4 24.3v45a24.4 24.4 0 0 1-48.8 0v-45c0-13.4 11-24.4 24.4-24.4m-171-221.2c-26.3 2.7-48.4 11.3-59.6 23.3-24.4 26.6-19.2 94.1-5.3 108.4 10.1 10 29.3 16.8 49.9 16.8a98 98 0 0 0 70.5-28.5c10.8-10.5 17.6-36.7 16.8-63.3-.7-21.4-6.7-39-15.7-46.6-9.7-8.6-31.9-12.3-56.6-10m161.6 10.2c-9 7.4-15 25-15.7 46.4-.8 26.7 6 53 16.8 63.4a98 98 0 0 0 70.5 28.5c20.6 0 39.8-6.7 49.9-16.9 13.9-14.2 19.1-81.7-5.2-108.3-11.3-12-33.4-20.7-59.7-23.3-24.7-2.2-46.9 1.5-56.6 10.2M300 187.5q-9 0-21 1.1 1 6.3 1.5 13.5.1 5-.4 10.5 11-.9 19.9-.7 8.8-.2 19.9.7-.5-5.5-.4-10.5.5-7.2 1.5-13.5-12-1-21-1.1\"></path></svg>\n",
+		cursor: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><mask id=\"devicon-cursor-icon-1-a\" width=\"525\" height=\"600\" x=\"37\" y=\"0\" maskUnits=\"userSpaceOnUse\" style=\"mask-type:luminance\"><path fill=\"#fff\" d=\"M37 0h525v600H37z\"></path></mask><g mask=\"url(#devicon-cursor-icon-1-a)\"><path fill=\"#72716d\" d=\"m299.5 300 260 150.1a19 19 0 0 1-6.8 6.8l-243 140.4a20 20 0 0 1-20.4 0l-243-140.4a19 19 0 0 1-6.8-6.8z\"></path><path fill=\"#55544f\" d=\"M299.5 0v300l-260 150.1A19 19 0 0 1 37 441V159a19 19 0 0 1 9.3-16l243-140.4A20 20 0 0 1 299.5 0\"></path><path fill=\"#43413c\" d=\"M559.5 149.9a19 19 0 0 0-6.8-6.8L309.7 2.7A20 20 0 0 0 299.5 0v300l260 150.1a19 19 0 0 0 2.5-9.2V159q0-5-2.5-9.2z\"></path><path fill=\"#d6d5d2\" d=\"M541.3 160.4a9 9 0 0 1 0 8.7l-236 408.8c-1.6 2.8-5.8 1.7-5.8-1.5V307a12 12 0 0 0-1.6-6z\"></path><path fill=\"#fff\" d=\"M541.3 160.4 298 300.9a12 12 0 0 0-4.4-4.4L60.2 161.8c-2.8-1.6-1.6-5.8 1.5-5.8h472c3.4 0 6.2 1.8 7.6 4.4\"></path></g></svg>\n",
+		qwen: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"#082DFF\" d=\"M497.8 70.6H350q0-9.6-5-18.2L325.4 18a37 37 0 0 0-31.6-18h-39.6c-13 0-25 6.9-31.5 18.2L162 123a36 36 0 0 0 0 36.3l19.8 34.3a37 37 0 0 0 31.5 18.2h284.3c13 0 25-7 31.5-18.2l19.8-34.3a36 36 0 0 0 0-36.3l-19.8-34.3a37 37 0 0 0-31.5-18.2M9.4 247.7l73.9 128Q75 380.5 70 389l-19.8 34.3a36 36 0 0 0 0 36.3L70 493.8a37 37 0 0 0 31.5 18.3h121c13 0 25-7 31.6-18.3l19.8-34.2a36 36 0 0 0 0-36.3L131.9 177a37 37 0 0 0-31.6-18.2H60.7c-13 0-25 6.9-31.5 18.2L9.4 211.4a36 36 0 0 0 0 36.3M407 582.2l73.8-128q8.3 4.8 18.2 4.9h39.6c13 0 25-6.9 31.5-18.2l19.8-34.3a36 36 0 0 0 0-36.3l-60.5-104.9a37 37 0 0 0-31.5-18.2h-39.6c-13 0-25 7-31.5 18.2L284.7 511.6a36 36 0 0 0 0 36.3l19.8 34.3a37 37 0 0 0 31.5 18.2h39.6c13 0 25-7 31.5-18.2z\"></path></svg>\n",
+		goose: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><path fill=\"currentColor\" d=\"m598 562.6-50.2-41.3a309 309 0 0 1-68.6-79.6 309 309 0 0 0-101-103L358 326.8a28 28 0 0 1-12.4-20.8q-.7-8.1 3.9-14.6c10.5-14.8 67.7-76.4 77.7-84.7 12.8-10.6 27.1-19.4 40.4-29.5l5.6-4.3.2-.2q6.6-4.9 11.5-11.1c15.5-18 15.2-33.2 15.2-33.2a44 44 0 0 0-19.7-22.6 44 44 0 0 1 28.3 9.1A803 803 0 0 0 526 86.8c1.6-2.7 2.4-7.7-.6-10.4l-.2-.2-.1-.2-.5-.4-.2-.2-.2-.2-.4-.4-.2-.2-.2-.2c-2.7-3-7.7-2.2-10.4-.6-14.6 8.6-28.8 17.8-41.7 26 0 0-15.2-.4-33.2 15.2a63 63 0 0 0-11.1 11.5l-.2.2-4.3 5.6c-10.1 13.3-19 27.6-29.5 40.4-8.3 10-69.9 67.2-84.7 77.7q-6.4 4.6-14.6 4c-8.5-.8-16-5.6-20.8-12.5l-11.7-20.2a309 309 0 0 0-103-101A309 309 0 0 1 78.5 52L37.3 2c-2-2.5-6-2-7.4.8A277 277 0 0 0 9.4 57a2 2 0 0 0 .4 1.7c8.5 10.4 28.3 33 51.8 52.3 1.6 1.3.3 4-1.7 3.4A289 289 0 0 1 5 92.4 2 2 0 0 0 2.2 94a253 253 0 0 0-.5 60 2 2 0 0 0 1.2 1.5c16.8 7.3 43.8 18 72 24.7 2.1.5 2 3.5 0 3.9-22 4.1-45.1 5-63.9 4.8a2 2 0 0 0-1.9 2.5q5.6 20 15.6 40.4 4.2 9.2 9 18a3 3 0 0 0 2.8 1.6c15.5-.8 34.2-2.4 53-5.7 3.2-.6 5 3.6 2.2 5.4a316 316 0 0 1-39 22 3 3 0 0 0-1.2 4.5 254 254 0 0 0 24.8 28.8s44.3 45.6 45.5 49.2c25.8-26.5 68.3-55.8 115.2-81.4-62.8 51-97.8 88.8-115.4 110.2l-12.3 17.3Q99.6 415 92.7 430c-15.5 33.3-41 100.7-41 100.7a13 13 0 0 0 3 14q.2 0 .3.2l.2.2a13 13 0 0 0 13.9 3s67.4-25.5 100.7-41q15-7 28.5-16.5l19-13.6c10-7.1 23.8-6 32.5 2.7l43.7 43.8q13.6 13.5 28.9 24.8a3 3 0 0 0 4.5-1.1c6-12.7 13.4-26.3 22-39 1.7-2.8 6-1 5.4 2.1-3.3 18.8-5 37.5-5.7 53a3 3 0 0 0 1.5 2.8q8.8 4.9 18 9a236 236 0 0 0 40.4 15.6 2 2 0 0 0 2.5-1.9c-.2-18.8.7-41.8 4.8-63.8.4-2.1 3.4-2.2 3.9-.1a450 450 0 0 0 24.7 72q.5 1 1.6 1.2c21.3 2.4 41.5 1.8 60-.5a2 2 0 0 0 1.4-2.8 295 295 0 0 1-22-54.8c-.5-2 2.1-3.4 3.4-1.8 19.3 23.6 42 43.4 52.3 51.9a2 2 0 0 0 1.8.4c26-6.9 45.2-15.9 54.4-20.6a4.4 4.4 0 0 0 .7-7.3\"></path></svg>\n",
+		opencode: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><g fill-rule=\"evenodd\"><path fill=\"#CFCECD\" d=\"M420 480H180V240h240z\"></path><path fill=\"#211E1E\" d=\"M420 120H180v360h240zm120 480H60V0h480z\"></path></g></svg>\n",
+		antigravity: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" fill=\"currentColor\" viewBox=\"0 0 600 600\"><mask id=\"devicon-google-antigravity-icon-12-a\" width=\"618\" height=\"579.4\" x=\"0\" y=\"23.6\" maskUnits=\"userSpaceOnUse\"><path fill=\"#fff\" d=\"M543.8 563.8c33.5 25.1 83.7 8.4 37.7-37.7-138.2-134-108.9-502.5-280.6-502.5S158.5 392.1 20.4 526.1C-30 576.4 24.6 589 58 563.8c129.8-88 121.4-242.9 242.8-242.9s113 155 242.9 242.9\"></path></mask><g mask=\"url(#devicon-google-antigravity-icon-12-a)\"><g filter=\"url(#devicon-google-antigravity-icon-13-b)\"><path fill=\"#FFE432\" d=\"M-25.5-101.2C-35.6-11.4 41.7 71.1 147.3 83.1S346.8 32 357-57.7 289.8-230 184.2-242-15.3-191-25.5-101.2\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-14-c)\"><path fill=\"#FC413D\" d=\"M381.7 192.3c26.5 114 142.3 184.4 258.7 157.3 116.5-27 189.4-141.3 163-255.2C776.8-19.6 661-90 544.5-63S355.3 78.4 381.7 192.3\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-15-d)\"><path fill=\"#00B95C\" d=\"M-311 268.7c33.4 117.6 184 177.8 336.3 134.5s248.6-173.7 215.2-291.3S56.5-66-95.8-22.6s-248.7 173.8-215.3 291.3\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-16-e)\"><path fill=\"#00B95C\" d=\"M-311 268.7c33.4 117.6 184 177.8 336.3 134.5s248.6-173.7 215.2-291.3S56.5-66-95.8-22.6s-248.7 173.8-215.3 291.3\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-17-f)\"><path fill=\"#00B95C\" d=\"M-190.2 366.2c83.8 85.6 228.2 80.2 322.4-12.1 94.3-92.3 102.7-236.5 18.9-322C67.3-53.7-77.1-48.3-171.3 44c-94.3 92.3-102.7 236.5-18.9 322\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-18-g)\"><path fill=\"#3186FF\" d=\"M248.3 689c26 112.1 134.6 182.6 242.5 157.6 108-25.1 174.3-136.3 148.3-248.3S504.5 415.7 396.6 440.8 222.3 577 248.3 689\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-19-h)\"><path fill=\"#FBBC04\" d=\"M64.3-206C9.8-84.6 69.4 60.4 197.5 117.9S473.5 123.5 528 2s-5-266.3-133.2-323.7-276-5.7-330.5 115.7\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-20-i)\"><path fill=\"#3186FF\" d=\"M-81.7 965.8C-213.6 914 12 487.8 68 345s208.4-216.6 340.3-164.8 288.4 337 232.3 479.9S50.3 1017.6-81.7 965.8\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-21-j)\"><path fill=\"#749BFF\" d=\"M717.7 435.4c-35.3 41.2-127.5 20.2-205.8-47-78.4-67.1-113.3-155-78-196.2s127.5-20.2 205.9 47c78.4 67.1 113.3 155 78 196.2\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-22-k)\"><path fill=\"#FC413D\" d=\"M454 225.5c145.3 98.3 312.6 104.8 373.7 14.5S820.6-3.2 675.3-101.5s-312.6-104.7-373.7-14.4 7.2 243.2 152.5 341.4\"></path></g><g filter=\"url(#devicon-google-antigravity-icon-23-l)\"><path fill=\"#FFEE48\" d=\"M-22.9 65.7c-36 86.8-24.2 174.2 26.3 195.1S124 228.3 160 141.5s24.2-174.2-26.3-195.1S13.1-21.1-22.9 65.7\"></path></g></g><defs><filter id=\"devicon-google-antigravity-icon-13-b\" width=\"495.9\" height=\"439.7\" x=\"-82.2\" y=\"-299.3\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"27.9\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-14-c\" width=\"972.5\" height=\"964.1\" x=\"106.3\" y=\"-338.7\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"135\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-15-d\" width=\"1023.9\" height=\"912.9\" x=\"-547.2\" y=\"-266.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"114.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-16-e\" width=\"1023.9\" height=\"912.9\" x=\"-547.2\" y=\"-266.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"114.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-17-f\" width=\"915.8\" height=\"914.9\" x=\"-477.5\" y=\"-258.3\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"114.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-18-g\" width=\"838.3\" height=\"852.2\" x=\"24.5\" y=\"217.6\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"109.1\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-19-h\" width=\"899.5\" height=\"881.9\" x=\"-153.6\" y=\"-542.9\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"98.8\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-20-i\" width=\"1127.8\" height=\"1163.1\" x=\"-299\" y=\"-12.9\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"88.3\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-21-j\" width=\"627.4\" height=\"601.4\" x=\"262.1\" y=\"13.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"79\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-22-k\" width=\"837.7\" height=\"750.2\" x=\"145.8\" y=\"-313.1\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"66.7\"></feGaussianBlur></filter><filter id=\"devicon-google-antigravity-icon-23-l\" width=\"554.8\" height=\"653.8\" x=\"-208.9\" y=\"-223.3\" color-interpolation-filters=\"sRGB\" filterUnits=\"userSpaceOnUse\"><feFlood flood-opacity=\"0\" result=\"BackgroundImageFix\"></feFlood><feBlend in=\"SourceGraphic\" in2=\"BackgroundImageFix\" result=\"shape\"></feBlend><feGaussianBlur result=\"effect1_foregroundBlur_111_52\" stdDeviation=\"82.6\"></feGaussianBlur></filter></defs></svg>\n",
+		pi: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"150 150 500 500\"><path fill=\"#F09082\" d=\"M165.29 165.29H517.36V400H400V282.65H165.29Z\"/><path fill=\"#4D9ABF\" d=\"M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z\"/><path fill=\"#F1BE58\" d=\"M517.36 400H634.72V634.72H517.36Z\"/></svg>\n"
 	};
 	/** An agent's mark, by its id; none for an agent the user added. */
 	function markOf(id) {
@@ -4563,7 +5240,9 @@
 				lume.kv.set(RECENT_KEY, Object.fromEntries(recentModels)).catch(() => {});
 			}
 		},
-		changed: () => sessionsChanged()
+		changed: () => sessionsChanged(),
+		terminals: (agent) => terminalHolds(agent),
+		opened: () => offerSoon()
 	});
 	/** The runs that have no pane: a profile, one message, and the text of the answer. */
 	var runs = new Runs({
@@ -4584,6 +5263,120 @@
 	* is how an agent there is known.
 	*/
 	var lines = /* @__PURE__ */ new Map();
+	/**
+	* The process of Claude Code in front of each session that runs one here, by session:
+	* the file it keeps of itself says which of its sessions it is on.
+	*/
+	var livePids = /* @__PURE__ */ new Map();
+	/** The agent's session each terminal is on, as the agent itself last said, by the terminal's session. */
+	var onSession = /* @__PURE__ */ new Map();
+	/** When each terminal came to the agent's session it is on, by pane: the later of two on one session is the second. */
+	var cameAt = /* @__PURE__ */ new Map();
+	/** The programs whose process may be Claude Code's own: its program, or what runs it as a script. */
+	var CLAUDE_HOSTS = /* @__PURE__ */ new Set([
+		"claude",
+		"node",
+		"bun"
+	]);
+	/** How often the sessions of the programs of Claude Code that run are looked at again. */
+	var LIVE_MS = 3e3;
+	var liveTimer = null;
+	/** Takes the process in front of a session from a report, where it may be Claude Code's. */
+	function notePid(session, kind, details) {
+		const told = record(details);
+		const ahead = kind === "state" ? record(record(told["state"])["foreground"]) : told;
+		const pid = ahead["pid"];
+		const name = ahead["name"];
+		if (typeof pid !== "number" || typeof name !== "string" || !CLAUDE_HOSTS.has(plain(name))) return;
+		if (livePids.get(session) === pid) return;
+		readLive(session, pid);
+	}
+	/** Reads which session the program of Claude Code with that process is on, for a terminal's session. */
+	async function readLive(session, pid) {
+		const id = await sessionOfProcess(pid);
+		if (id === void 0) {
+			if (livePids.get(session) === pid) {
+				livePids.delete(session);
+				if (onSession.delete(session)) sessionsChanged();
+			}
+			return;
+		}
+		livePids.set(session, pid);
+		if (liveTimer === null) watchLive();
+		if (onSession.get(session) === id) return;
+		onSession.set(session, id);
+		await liveMoved(session, id);
+	}
+	/** Looks at the sessions of the programs of Claude Code that run again in a while, while there are any. */
+	function watchLive() {
+		liveTimer = lume.timers.setTimeout(() => {
+			liveTimer = null;
+			Promise.all([...livePids].map(([session, pid]) => readLive(session, pid))).finally(() => {
+				if (livePids.size > 0 && liveTimer === null) watchLive();
+			});
+		}, LIVE_MS);
+	}
+	/** A terminal's agent went to another of its sessions: its pane is known to have it now. */
+	async function liveMoved(session, id) {
+		const pane = (await lume.sessions.list().catch(() => [])).find((one) => one.session === session)?.pane;
+		if (pane === void 0) return;
+		cameAt.set(pane, Date.now());
+		const known = (await paneRecords()).get(pane);
+		if (known?.form === "terminal" && known.session !== id) await setRecord(pane, {
+			...known,
+			session: id
+		});
+		sessionsChanged();
+		await checkTwice();
+	}
+	/**
+	* The terminals that run an agent on a session that is known: by what the plugin opened
+	* them with, or by what the agent itself said since.
+	*/
+	async function terminalHolds(agent) {
+		const all = await paneRecords();
+		const defs = agentsOf(await readConfig());
+		const holds = [];
+		for (const one of await terminalAgents().catch(() => [])) {
+			if (one.agent === void 0 || agent !== void 0 && one.agent !== agent) continue;
+			const known = all.get(one.pane);
+			const session = onSession.get(one.session) ?? (known?.form === "terminal" ? known.session : void 0);
+			if (session === void 0) continue;
+			const label = known?.form === "terminal" ? defs.find((def) => def.id === known.agent)?.label : void 0;
+			holds.push({
+				pane: one.pane,
+				agent: one.agent,
+				session,
+				title: label ?? one.title,
+				...one.status?.state === "working" ? { busy: true } : {},
+				...one.status?.state === "blocked" ? { waiting: true } : {}
+			});
+		}
+		return holds;
+	}
+	/** The second copies the user was asked about, by pane and session: each is asked about once. */
+	var warned = /* @__PURE__ */ new Set();
+	/**
+	* A terminal went to a session that another pane has: two programs that write the one
+	* session write over each other, so the user is asked whether to go to the other pane.
+	*/
+	async function checkTwice() {
+		const twice = twiceOpen(await chats.holds(), await terminalHolds(), (pane) => cameAt.get(pane) ?? 0);
+		for (const one of twice) {
+			const key = `${one.pane}\n${one.session}`;
+			if (warned.has(key)) continue;
+			warned.add(key);
+			(async () => {
+				if (await lume.ui.confirm("This session is open in another tab", `The ${one.otherKind === "chat" ? "chat" : "terminal"} in another tab has this session too. Two copies of one session write over each other's history, and each misses what the other does. Cancel keeps both.`, { confirm: "Go to the other tab" })) await lume.layout.apply({
+					type: "focus",
+					target: {
+						type: "pane",
+						pane: one.other
+					}
+				}).catch(() => {});
+			})().catch(() => {});
+		}
+	}
 	/** Takes what a session's shell said it runs, from a report of a command or of its whole state. */
 	function noteLine(session, kind, details) {
 		const told = record(details);
@@ -4706,15 +5499,19 @@
 	var headers = null;
 	/**
 	* Shows the plugin's things in the header of an agent's pane: the switch between its
-	* two forms with the one in use lit, where the agent has both, and the settings.
+	* two forms with the one in use lit, where the agent has both; in a chat whose agent can
+	* list its sessions, the button that shows them; and the settings.
 	*/
-	async function showHeader(pane, form, both) {
+	async function showHeader(pane, form, both, sessions = false) {
 		headers ??= /* @__PURE__ */ new Map();
-		const shown = `${form}:${both}`;
+		const listed = form === "ui" && sessions;
+		const shown = `${form}:${both}:${listed}`;
 		if (headers.get(pane) === shown) return;
 		headers.set(pane, shown);
 		if (both) await lume.status.set("view", { selected: form }, pane).catch(() => {});
 		else await lume.status.clear("view", pane).catch(() => {});
+		if (listed) await lume.status.set("sessions", { tooltip: "Sessions" }, pane).catch(() => {});
+		else await lume.status.clear("sessions", pane).catch(() => {});
 		await lume.status.set("agent-settings", { tooltip: "Agents, profiles and defaults" }, pane).catch(() => {});
 	}
 	var syncing = Promise.resolve();
@@ -4748,7 +5545,8 @@
 		}
 		for (const [pane, known] of await paneRecords()) if (known.form === "ui") want.set(pane, {
 			form: "ui",
-			both: known.agent !== void 0
+			both: known.agent !== void 0,
+			sessions: known.chat !== void 0 && chats.lists(known.chat)
 		});
 		else if (!want.has(pane)) {
 			const def = defs.find((one) => one.id === known.agent);
@@ -4757,11 +5555,12 @@
 				both: def.acp !== null
 			});
 		}
-		for (const [pane, shown] of want) await showHeader(pane, shown.form, shown.both);
+		for (const [pane, shown] of want) await showHeader(pane, shown.form, shown.both, shown.sessions === true);
 		for (const pane of [...headers.keys()]) {
 			if (want.has(pane)) continue;
 			headers.delete(pane);
 			await lume.status.clear("view", pane).catch(() => {});
+			await lume.status.clear("sessions", pane).catch(() => {});
 			await lume.status.clear("agent-settings", pane).catch(() => {});
 		}
 		const after = [...headers.keys()].sort();
@@ -4804,6 +5603,7 @@
 		if (report.kind === "command_started" || report.kind === "command_finished" || report.kind === "state") {
 			if (noteLine(report.session, report.kind, report.details)) offerSoon();
 		}
+		if (report.kind === "foreground" || report.kind === "state") notePid(report.session, report.kind, report.details);
 		if (report.kind === "foreground") {
 			const details = report.details;
 			if (typeof details?.name === "string" && details.name !== "") front.set(report.session, details.name);
@@ -4812,6 +5612,9 @@
 		} else if (report.kind === "exit") {
 			front.delete(report.session);
 			lines.delete(report.session);
+			livePids.delete(report.session);
+			onSession.delete(report.session);
+			if (report.pane !== void 0) cameAt.delete(report.pane);
 			offerSoon();
 			const signedIn = signIns.get(report.session);
 			if (signedIn !== void 0) {
@@ -4907,8 +5710,10 @@
 			...one.cwd ? { cwd: one.cwd } : {},
 			...one.place ? { place: one.place } : {}
 		}));
+		const told = /* @__PURE__ */ new Set();
 		for (const [pane, known] of await paneRecords()) {
-			if (known.form !== "ui" || known.chat === void 0 || known.agent === void 0) continue;
+			if (known.form !== "ui" || known.chat === void 0 || known.agent === void 0 || told.has(known.chat)) continue;
+			told.add(known.chat);
 			const about = chats.about(known.chat);
 			const label = about?.label ?? defs.find((agent) => agent.id === known.agent)?.label ?? known.agent;
 			const cwd = about?.cwd ?? known.cwd;
@@ -4978,8 +5783,13 @@
 				touched: []
 			});
 		}
+		const shownIn = /* @__PURE__ */ new Map();
 		for (const [pane, known] of await paneRecords()) {
-			if (known.form !== "ui" || known.chat === void 0 || known.agent === void 0) continue;
+			if (known.form !== "ui" || known.chat === void 0) continue;
+			if (!shownIn.has(known.chat) || pane === focused) shownIn.set(known.chat, pane);
+		}
+		for (const [pane, known] of await paneRecords()) {
+			if (known.form !== "ui" || known.chat === void 0 || known.agent === void 0 || shownIn.get(known.chat) !== pane) continue;
 			const about = chats.about(known.chat);
 			const status = chats.status(known.chat);
 			const label = about?.label ?? defs.find((agent) => agent.id === known.agent)?.label ?? known.agent;
@@ -5252,7 +6062,9 @@
 	async function openTerminal(agent, cwd, with_) {
 		const profile = with_.profile ?? null;
 		const machine = with_.machine;
-		const launch = terminalLaunch(agent, profile, with_.session, machine === void 0 && onWindows(cwd));
+		const fresh = with_.session === void 0 ? freshSession(agent) : void 0;
+		const launch = terminalLaunch(agent, profile, with_.session, machine === void 0 && onWindows(cwd), fresh);
+		const session = with_.session ?? fresh;
 		const spawn = () => lume.sessions.spawn(void 0, {
 			program: agent.tui.program,
 			args: launch.args,
@@ -5283,10 +6095,11 @@
 			cwd,
 			...profile ? { profile: profile.id } : {},
 			...with_.chat ? { chat: with_.chat } : {},
-			...with_.session ? { session: with_.session } : {},
+			...session ? { session } : {},
 			...typeof opened.session === "string" ? { term: opened.session } : {},
 			...machine === void 0 ? {} : { machine }
 		});
+		cameAt.set(opened.pane, Date.now());
 		await showHeader(opened.pane, "terminal", agent.acp !== null);
 		lume.layout.apply({
 			type: "pane_rename",
@@ -5407,13 +6220,15 @@
 		const folder = there ? there.folder ?? (known?.machine === there.machine ? known.cwd : void 0) : void 0;
 		if (there && folder === void 0) fail(ERRORS.noFolder, `The terminal on ${there.label} has not said which folder it is in.`);
 		const cwd = folder ?? running?.cwd ?? known?.cwd ?? await folderHere();
-		if (!await lume.ui.confirm(`Show ${agent.label} as a chat?`, known?.session || canResume(agent) ? "The agent's program in this terminal is ended, and the chat goes on with its conversation where the agent can hand it over." : "The agent's program in this terminal is ended. This agent cannot hand its conversation over, so the chat starts a new one.", { confirm: "Show as chat" })) return;
+		const session = (running ? onSession.get(running.session) : void 0) ?? known?.session;
+		if (!await lume.ui.confirm(`Show ${agent.label} as a chat?`, session || canResume(agent) ? "The agent's program in this terminal is ended, and the chat goes on with its conversation where the agent can hand it over." : "The agent's program in this terminal is ended. This agent cannot hand its conversation over, so the chat starts a new one.", { confirm: "Show as chat" })) return;
+		const chat = (session ? chats.followerOf(agent.id, session) : void 0) ?? known?.chat;
 		const state = {
-			...known?.chat ? { chat: known.chat } : {},
+			...chat ? { chat } : {},
 			agent: agent.id,
 			...known?.profile ? { profile: known.profile } : {},
 			cwd,
-			...known?.session ? { session: known.session } : {},
+			...session ? { session } : {},
 			...there ? { machine: there.machine } : {},
 			fromTerminal: true
 		};
@@ -5434,7 +6249,7 @@
 			form: "ui",
 			agent: agent.id,
 			cwd,
-			...known?.chat ? { chat: known.chat } : {},
+			...chat ? { chat } : {},
 			...known?.profile ? { profile: known.profile } : {},
 			...there ? { machine: there.machine } : {}
 		});
@@ -5449,9 +6264,37 @@
 		await setRecord(pane, null);
 		offerSoon();
 	}
-	/** A chat becomes the agent's own terminal, where the chat was. */
+	/** Brings a pane to the front, in whichever tab it is. */
+	async function goToPane(pane) {
+		await lume.layout.apply({
+			type: "focus",
+			target: {
+				type: "pane",
+				pane
+			}
+		});
+	}
+	/**
+	* A chat becomes the agent's own terminal, where the chat was. A chat that follows a
+	* terminal's session, or whose session a terminal has, goes to that terminal instead:
+	* the session is not opened a second time. The chat's other views follow the session in
+	* the new terminal.
+	*/
 	async function toTerminal(instance, pane) {
 		if (pane === void 0) fail("invalid", "Only a chat in a pane can become a terminal.");
+		const followed = chats.followed(instance);
+		if (followed !== void 0) {
+			await goToPane(followed);
+			return;
+		}
+		const chat = chats.of(instance);
+		if (chat.agent && chat.session) {
+			const other = (await terminalHolds(chat.agent.id)).find((one) => one.session === chat.session);
+			if (other) {
+				await goToPane(other.pane);
+				return;
+			}
+		}
 		const released = await chats.release(instance);
 		let made;
 		try {
@@ -5468,6 +6311,8 @@
 		}
 		await swapIn(pane, made);
 		await setRecord(pane, null);
+		const session = released.session ?? (await paneRecords()).get(made)?.session;
+		chats.followTerminal(released.chat, session, made, released.agent.label, instance);
 		offerSoon();
 	}
 	function paneArg(args) {
@@ -5584,7 +6429,7 @@
 			...chat.profile ? { profile: chat.profile.id } : {},
 			...chat.cwd ? { cwd: chat.cwd } : {}
 		});
-		await showHeader(pane, "ui", chat.agent !== null);
+		await showHeader(pane, "ui", chat.agent !== null, chats.lists(chat.id));
 		if (chat.agent && before?.agent !== chat.agent.id) lume.layout.apply({
 			type: "pane_rename",
 			pane,
@@ -5616,6 +6461,62 @@
 	});
 	lume.commands.register("restart-agent", async (args) => {
 		await chats.restart(await chatIn(args), false);
+		return null;
+	});
+	lume.commands.register("sessions", async (args) => {
+		const instance = await chatIn(args);
+		const pane = paneArg(args);
+		if (pane !== void 0) await goToPane(pane).catch(() => {});
+		await lume.views.post(instance, EVENTS.sessions, {});
+		return null;
+	});
+	lume.views.handle(CALLS.sessions, async (args, from) => {
+		const asked = record(args);
+		const scope = asked["scope"] === "all" ? "all" : "folder";
+		const cursor = typeof asked["cursor"] === "string" && asked["cursor"].length <= 4096 ? asked["cursor"] : void 0;
+		return await chats.sessions(from.instance, scope, cursor);
+	});
+	lume.views.handle(CALLS.openPast, async (args, from) => {
+		const asked = record(args);
+		const session = asked["session"];
+		const cwd = asked["cwd"];
+		const how = asked["how"] === "share" ? "share" : asked["how"] === "follow" ? "follow" : "load";
+		if (typeof session !== "string" || typeof cwd !== "string") fail("invalid", "A session and its folder are needed.");
+		return await chats.openPast(from.instance, session, cwd, how, asked["stop"] === true);
+	});
+	lume.views.handle(CALLS.goTo, async (args) => {
+		const pane = paneArg(args);
+		if (pane === void 0) fail("invalid", "A pane is needed.");
+		await goToPane(pane);
+		return null;
+	});
+	/** How long a terminal that was closed for its session to be taken over is waited for. */
+	var TAKE_OVER_MS = 6e3;
+	lume.views.handle(CALLS.takeOver, async (_args, from) => {
+		const pane = chats.followed(from.instance);
+		if (pane === void 0) {
+			await chats.continueHere(from.instance, true);
+			return null;
+		}
+		const chat = chats.of(from.instance);
+		if (!await lume.ui.confirm("Take the session over?", "The agent's terminal is closed, ending what it is doing, and the chat goes on with the session.", {
+			confirm: "Take over",
+			danger: true
+		})) return null;
+		await lume.layout.apply({
+			type: "close",
+			pane
+		});
+		const until = Date.now() + TAKE_OVER_MS;
+		while (Date.now() < until) {
+			if (!(chat.agent ? (await terminalHolds(chat.agent.id)).some((one) => one.pane === pane) : false)) break;
+			await pause(200);
+		}
+		await chats.continueHere(from.instance, true);
+		return null;
+	});
+	lume.views.handle(CALLS.continueHere, async (_args, from) => {
+		await chats.continueHere(from.instance, false);
 		return null;
 	});
 	lume.views.handle(CALLS.send, async (args, from) => {

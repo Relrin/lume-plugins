@@ -74,16 +74,35 @@ function providerSkipped(agent: AgentDef, profile: Profile): Skipped[] {
   return [{ part: "provider", value: profile.provider, why: NO_WORD }];
 }
 
+/** The arguments the user gave a terminal program that already say which session it opens. */
+const SESSION_FLAGS = new Set(["-c", "--continue", "-r", "--resume", "--session", "--session-id", "--fork-session"]);
+
+/**
+ * The id a new session of an agent's terminal is begun under, where the agent can be
+ * given one: a random UUID, as the agents take. Nothing where it cannot.
+ */
+export function freshSession(agent: AgentDef): string | undefined {
+  if (catalogueOf(agent.id)?.newId === undefined) return undefined;
+  if (agent.tui.args.some((arg) => SESSION_FLAGS.has(arg.split("=")[0] ?? arg))) return undefined;
+  const hex = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16));
+  hex[12] = "4";
+  hex[16] = (8 + Math.floor(Math.random() * 4)).toString(16);
+  const text = hex.join("");
+  return `${text.slice(0, 8)}-${text.slice(8, 12)}-${text.slice(12, 16)}-${text.slice(16, 20)}-${text.slice(20)}`;
+}
+
 /**
  * The arguments and variables of an agent's terminal program for a profile, going on
  * with a conversation or not. With `batch`, an argument the profile adds that a batch
- * file cannot be given is left out, with the rest of its flag.
+ * file cannot be given is left out, with the rest of its flag. `fresh` is the id a new
+ * session is begun under, from `freshSession`, where it is not going on with one.
  */
 export function terminalLaunch(
   agent: AgentDef,
   profile: Profile | null,
   session: string | undefined,
   batch: boolean,
+  fresh?: string,
 ): Launch {
   const args = [...agent.tui.args];
   const skipped: Skipped[] = [];
@@ -114,6 +133,10 @@ export function terminalLaunch(
   }
   // Going on with a conversation comes last: for some agents it is a command of its own.
   args.push(...tuiArgs({ ...agent, tui: { program: agent.tui.program, args: [] } }, session));
+  const newId = catalogueOf(agent.id)?.newId;
+  if (!session && fresh !== undefined && newId !== undefined && /^[A-Za-z0-9-]{1,64}$/.test(fresh)) {
+    args.push(...newId.map((part) => part.replace("{session}", fresh)));
+  }
   return { args, env: envOf(agent, profile), skipped: dedupe(skipped) };
 }
 

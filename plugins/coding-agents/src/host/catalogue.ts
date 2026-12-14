@@ -58,6 +58,16 @@ export interface CatalogueAgent extends AgentDef {
   readonly flags: Flags;
   /** The models to choose from until the agent has said which it offers, by provider. */
   readonly models: Readonly<Record<string, readonly Model[]>>;
+  /**
+   * The terminal program's arguments that begin a new session under an id it is given,
+   * with `{session}` where the id goes: the plugin then knows which session the terminal
+   * is on without asking. Only where the agent's protocol program lists the session by
+   * that same id, and where the program goes on with the session when it is started
+   * again with them: a terminal is started again as it was when the app is. Claude Code
+   * refuses an id it has a session of, and is known by the file it keeps of each of its
+   * programs instead.
+   */
+  readonly newId?: readonly string[];
 }
 
 /** Where models are run, by the names profiles use. */
@@ -160,6 +170,7 @@ export const CATALOGUE: readonly CatalogueAgent[] = [
     tui: { program: "pi", args: [] },
     acp: { program: "pi-acp", args: [] },
     resume: ["--session", "{session}"],
+    newId: ["--session-id", "{session}"],
     adapter: { package: "pi-acp", bin: "pi-acp" },
     install: "npm install -g pi-acp",
     installTui: "npm install -g @earendil-works/pi-coding-agent",
