@@ -28,8 +28,9 @@ export const CALLS = {
   /** The settings page: the settings as they are, and one of them set. */
   settings: "settings",
   setSetting: "set-setting",
-  /** A workspace's menu: renamed, closed, deleted. */
+  /** A workspace's menu: renamed, given a colour, closed, deleted. */
   renameWorkspace: "rename-workspace",
+  spaceColour: "space-colour",
   closeWorkspace: "close-workspace",
   deleteWorkspace: "delete-workspace",
 } as const;
@@ -312,6 +313,31 @@ export interface Tree {
   readonly items: readonly Item[];
 }
 
+/** The theme's colours a workspace's letter can be given, by name, in the order of a rainbow. */
+export const COLOURS = ["red", "orange", "yellow", "green", "blue", "purple"] as const;
+export type ThemeColour = (typeof COLOURS)[number];
+
+/** A colour given to a workspace: one of the theme's, or the user's own as `#rrggbb`. */
+export type Colour = ThemeColour | `#${string}`;
+
+export const COLOUR_LABELS: Readonly<Record<ThemeColour, string>> = {
+  red: "Red",
+  orange: "Orange",
+  yellow: "Yellow",
+  green: "Green",
+  blue: "Blue",
+  purple: "Purple",
+};
+
+export function isThemeColour(value: unknown): value is ThemeColour {
+  return typeof value === "string" && (COLOURS as readonly string[]).includes(value);
+}
+
+/** Whether it is a colour a workspace can be given; an own colour is `#rrggbb` in small letters. */
+export function isColour(value: unknown): value is Colour {
+  return isThemeColour(value) || (typeof value === "string" && /^#[0-9a-f]{6}$/.test(value));
+}
+
 /** A workspace of a machine: a local one, or a Rex server's session. */
 export interface Space {
   /** Unique across machines. */
@@ -369,6 +395,8 @@ export interface Snapshot {
   readonly focus: Focus | null;
   /** The keys of the pinned items. */
   readonly pinned: readonly string[];
+  /** The colours the user gave workspaces, by the workspace's key; the others have their tint. */
+  readonly colours: Readonly<Record<string, Colour>>;
   readonly settings: Settings;
   /** Whether agents are listed: `missing` while the Coding agents add-on is not there to ask. */
   readonly agents: "on" | "missing";

@@ -14,6 +14,7 @@ beforeAll(async () => {
   fake.sessions = [{ session: "1", program: "zsh", exited: false, pane: "p1", workspace: "acme" }];
   fake.focus = { pane: "p1", workspace: "acme", session: "1" };
   fake.kv.set("pinned", ["1", 7]);
+  fake.kv.set("colours", { "local:acme": "green", "local:gone": "no-such-colour" });
   await import("../src/host.ts");
   await settle(5);
 });
@@ -135,6 +136,22 @@ describe("the sidebar's code", () => {
     expect(fake.kv.get("pinned")).toEqual(["2"]);
     await settle(30);
     expect(snapshots().at(-1)!.pinned).toEqual(["2"]);
+  });
+
+  it("gives a workspace a colour, takes it away, and keeps it when the workspace is renamed", async () => {
+    await settle(30);
+    expect(snapshots().at(-1)!.colours).toEqual({ "local:acme": "green" });
+    await fake.call(CALLS.spaceColour, { key: "local:web", colour: "#77aaff" });
+    expect(fake.kv.get("colours")).toEqual({ "local:acme": "green", "local:web": "#77aaff" });
+    await fake.call(CALLS.spaceColour, { key: "local:web", colour: "red" });
+    expect(fake.kv.get("colours")).toEqual({ "local:acme": "green", "local:web": "red" });
+    await fake.call(CALLS.spaceColour, { key: "local:acme", colour: null });
+    await fake.call(CALLS.spaceColour, { key: "local:x", colour: "plaid" });
+    expect(fake.kv.get("colours")).toEqual({ "local:web": "red" });
+    await fake.call(CALLS.renameWorkspace, { name: "web", to: "site" });
+    expect(fake.kv.get("colours")).toEqual({ "local:site": "red" });
+    await settle(30);
+    expect(snapshots().at(-1)!.colours).toEqual({ "local:site": "red" });
   });
 
   it("folds the side its panel is at", async () => {

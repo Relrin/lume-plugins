@@ -121,6 +121,7 @@ export function sampleSnapshot(hosts: readonly Host[], focus: string | null, pin
     hosts,
     focus: focus === null ? null : { pane: focus },
     pinned,
+    colours: {},
     settings,
     agents: "on",
     git: "on",

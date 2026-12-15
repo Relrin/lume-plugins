@@ -29,8 +29,9 @@
 		/** The settings page: the settings as they are, and one of them set. */
 		settings: "settings",
 		setSetting: "set-setting",
-		/** A workspace's menu: renamed, closed, deleted. */
+		/** A workspace's menu: renamed, given a colour, closed, deleted. */
 		renameWorkspace: "rename-workspace",
+		spaceColour: "space-colour",
 		closeWorkspace: "close-workspace",
 		deleteWorkspace: "delete-workspace"
 	};
@@ -109,6 +110,22 @@
 		"done",
 		"idle"
 	];
+	/** The theme's colours a workspace's letter can be given, by name, in the order of a rainbow. */
+	var COLOURS = [
+		"red",
+		"orange",
+		"yellow",
+		"green",
+		"blue",
+		"purple"
+	];
+	function isThemeColour(value) {
+		return typeof value === "string" && COLOURS.includes(value);
+	}
+	/** Whether it is a colour a workspace can be given; an own colour is `#rrggbb` in small letters. */
+	function isColour(value) {
+		return isThemeColour(value) || typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
+	}
 	/** A reviewer as a row says it. */
 	function reviewerItem(reviewer) {
 		const { tile, kindLabel } = tileOf({
@@ -572,6 +589,8 @@
 	*/
 	/** Where pinned rows are kept, by their keys. */
 	var PINNED_KEY = "pinned";
+	/** Where the colours the user gave workspaces are kept, by the workspace's key. */
+	var COLOURS_KEY = "colours";
 	/** How long changes that come together are gathered before the view is told once. */
 	var GATHER_MS = 50;
 	/** Session reports after which the list of sessions is read again. */
@@ -595,6 +614,7 @@
 	};
 	var settings = settingsOf(null);
 	var pinned = [];
+	var colours = {};
 	var revision = 0;
 	/** The sidebar's open views, by instance: one per window that shows the panel. */
 	var open = /* @__PURE__ */ new Set();
@@ -605,6 +625,7 @@
 			hosts: build(told),
 			focus: told.focus,
 			pinned,
+			colours,
 			settings,
 			review,
 			agents: told.agents === null ? "missing" : "on",
@@ -904,6 +925,20 @@
 		pinned = Array.isArray(stored) ? stored.filter((key) => typeof key === "string") : [];
 		publish();
 	}).catch(note("the pinned rows"));
+	lume.kv.get(COLOURS_KEY).then((stored) => {
+		colours = Object.fromEntries(Object.entries(typeof stored === "object" && stored !== null && !Array.isArray(stored) ? stored : {}).filter((entry) => isColour(entry[1])));
+		publish();
+	}).catch(note("the workspaces' colours"));
+	/** Gives a workspace a colour, by its key, or takes its colour away (`null`) for its tint. */
+	async function colourSpace(key, colour) {
+		const { [key]: _old, ...rest } = colours;
+		colours = colour === null ? rest : {
+			...rest,
+			[key]: colour
+		};
+		publish();
+		await lume.kv.set(COLOURS_KEY, colours);
+	}
 	lume.views.onOpen((view) => {
 		if (view.view === VIEWS.settings) {
 			tellSettings();
@@ -994,6 +1029,16 @@
 		if (to === "" || to === name) return null;
 		if (told.workspaces.find((one) => one.current)?.name !== name) await lume.commands.execute("lume.workspace.switch", { name });
 		await lume.commands.execute("lume.workspace.rename", { name: to });
+		const colour = colours[`local:${name}`];
+		if (colour !== void 0) {
+			await colourSpace(`local:${name}`, null);
+			await colourSpace(`local:${to}`, colour);
+		}
+		return null;
+	});
+	lume.views.handle(CALLS.spaceColour, async (args) => {
+		const colour = args?.["colour"];
+		await colourSpace(text(args, "key"), isColour(colour) ? colour : null);
 		return null;
 	});
 	lume.views.handle(CALLS.closeWorkspace, async (args) => {
@@ -1007,6 +1052,7 @@
 			if (error instanceof lume.LumeError && error.code === "denied") return null;
 			throw error;
 		}
+		if (colours[`local:${text(args, "name")}`] !== void 0) await colourSpace(`local:${text(args, "name")}`, null);
 		return null;
 	});
 	/** Opens a terminal in a workspace. The new tab is the workspace in use's: that one is put on show first. */

@@ -38,6 +38,11 @@ the panes.
   or a terminal where there is no Coding agents add-on. On a Rex server's session it opens
   a terminal there: agents run on this PC only, and the button says so.
 - Right-click a row to pin it. Pinned rows are listed first.
+- Right-click a workspace for its menu: switch to it, a new terminal, rename it, close or
+  delete it, or give its letter a color from the **Color** row: one of the theme's, or your
+  own from the last swatch, which opens a picker (a square and a hue bar, or a hex typed in).
+  The first swatch goes back to the color its name gives it. The color stays with the
+  workspace when it is renamed.
 - Right-click an agent, or press F2 on it, to **rename** it in place: Enter keeps the name,
   Escape gives it up. The name is the session's from then on, in the list and on its tab. An
   agent that keeps titles of its own (Claude Code, for one) is given the name too, and lists

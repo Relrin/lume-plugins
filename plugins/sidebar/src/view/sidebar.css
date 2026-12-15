@@ -6,6 +6,13 @@
   --sb-tint-2: var(--lume-color-status-warning);
   --sb-tint-3: var(--lume-color-tab-purple);
   --sb-tint-4: color-mix(in srgb, var(--lume-color-text-muted) 60%, var(--lume-color-text));
+  /* The colours the user can give a workspace, by name. */
+  --sb-colour-red: var(--lume-color-tab-red);
+  --sb-colour-orange: var(--lume-color-tab-orange);
+  --sb-colour-yellow: var(--lume-color-tab-yellow);
+  --sb-colour-green: var(--lume-color-tab-green);
+  --sb-colour-blue: var(--lume-color-tab-blue);
+  --sb-colour-purple: var(--lume-color-tab-purple);
   --sb-hover: color-mix(in srgb, var(--lume-color-text) 7%, transparent);
   --sb-hover-row: color-mix(in srgb, var(--lume-color-text) 4.5%, transparent);
   --sb-selected: color-mix(in srgb, var(--lume-color-text) 7.5%, transparent);
@@ -408,6 +415,329 @@ body {
 
 .sb-space[data-closed] .sb-letter {
   opacity: 0.6;
+}
+
+.sb-letter {
+  transition:
+    color 160ms ease,
+    background-color 160ms ease;
+}
+
+/* A workspace's own colour being picked: the letter as it will look, then the picker. */
+.sb-colours {
+  padding: 4px;
+  width: 232px;
+}
+
+.sb-colours-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.sb-colours-head small {
+  flex: 1;
+  color: var(--lume-color-text-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* The menu's row of colours, as the tab menu has: the label, then the swatches spread over
+   the room beside it. */
+.sb-menu-swatches {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  color: var(--lume-color-text);
+}
+
+.sb-menu-swatches > .lk-menu-label {
+  flex: none;
+}
+
+.sb-menu-swatch-row {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 4px;
+}
+
+.sb-menu-swatch {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--sb-tint);
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+.sb-menu-swatch:active {
+  transform: scale(0.9);
+}
+
+/* Automatic: the name's own tint, crossed by a line, as "no colour" is in the tab menu. */
+.sb-menu-swatch[data-auto] {
+  background:
+    linear-gradient(
+      to top right,
+      transparent calc(50% - 0.75px),
+      var(--lume-color-popover) calc(50% - 0.75px),
+      var(--lume-color-popover) calc(50% + 0.75px),
+      transparent calc(50% + 0.75px)
+    ),
+    var(--sb-tint);
+}
+
+.sb-menu-swatch[aria-checked="true"] {
+  box-shadow:
+    0 0 0 2px var(--lume-color-popover),
+    0 0 0 3.5px var(--lume-color-text);
+}
+
+.sb-menu-swatch:focus-visible {
+  outline: 2px solid var(--lume-color-border-focus);
+  outline-offset: 3px;
+}
+
+/* The user's own colour: a wheel of hues with a plus, or their colour once there is one. */
+.sb-wheel {
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: conic-gradient(from 90deg, #ff7b72, #f0b35a, #e5c07b, #8fd694, #7fdbca, #7aa7ff, #c792ea, #f48fb1, #ff7b72);
+  color: var(--lume-color-text-muted);
+}
+
+.sb-wheel::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: var(--lume-color-popover);
+}
+
+.sb-wheel svg {
+  position: relative;
+  z-index: 1;
+}
+
+.sb-wheel[data-own] {
+  background: var(--sb-tint);
+}
+
+.sb-wheel[data-own]::after {
+  display: none;
+}
+
+/* The picker, in the swatches' place: a square of saturation and brightness, a bar of hues,
+   the colour before and after, and the field that takes it typed. */
+.sb-picker {
+  padding: 0 4px 4px;
+  animation: sb-picker-in 160ms ease;
+}
+
+@keyframes sb-picker-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+.sb-picker-square {
+  position: relative;
+  height: 128px;
+  border-radius: 8px;
+  background-image:
+    linear-gradient(to top, #000, rgb(0 0 0 / 0)),
+    linear-gradient(to right, #fff, rgb(255 255 255 / 0));
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.sb-picker-hue {
+  position: relative;
+  height: 12px;
+  margin: 10px 0 12px;
+  border-radius: 999px;
+  background: linear-gradient(to right, #f00 0%, #ff0 16.6%, #0f0 33.3%, #0ff 50%, #00f 66.6%, #f0f 83.3%, #f00 100%);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.sb-picker-knob {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0 0 3px rgb(0 0 0 / 0.35),
+    0 1px 4px rgb(0 0 0 / 0.4);
+  pointer-events: none;
+}
+
+.sb-picker-hue .sb-picker-knob {
+  top: 50%;
+}
+
+.sb-picker-square:focus-visible,
+.sb-picker-hue:focus-visible {
+  outline: 2px solid var(--lume-color-border-focus);
+  outline-offset: 2px;
+}
+
+.sb-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sb-picker-compare {
+  display: flex;
+  flex-shrink: 0;
+  width: 44px;
+  height: 30px;
+  overflow: hidden;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+}
+
+.sb-picker-compare i {
+  flex: 1;
+}
+
+.sb-picker-hex {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--lume-color-control);
+  box-shadow: inset 0 0 0 1px var(--lume-color-border);
+  color: var(--lume-color-text-muted);
+  font-family: var(--lume-font-family), var(--lume-font-fallback);
+  font-size: 12.5px;
+}
+
+.sb-picker-hex:focus-within {
+  box-shadow:
+    inset 0 0 0 1px #3d6bc2,
+    0 0 0 3px rgb(122 167 255 / 0.14);
+}
+
+.sb-picker-hex[data-wrong] {
+  box-shadow:
+    inset 0 0 0 1px #b4534d,
+    0 0 0 3px rgb(255 123 114 / 0.12);
+}
+
+.sb-picker-hex input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--lume-color-text);
+  font: inherit;
+  text-transform: lowercase;
+}
+
+.sb-picker-icon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--lume-color-border);
+  color: var(--lume-color-text-muted);
+  cursor: pointer;
+}
+
+.sb-picker-error {
+  margin-top: 6px;
+  color: var(--lume-color-status-danger);
+  font-size: 11.5px;
+}
+
+.sb-picker-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.sb-picker-button {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: #2f5bb5;
+  color: #fff;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    transform 140ms ease,
+    background-color 120ms ease;
+}
+
+.sb-picker-button[data-quiet] {
+  background: none;
+  color: var(--lume-color-text-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sb-picker-button:hover {
+    background: #3566c4;
+  }
+
+  .sb-picker-button[data-quiet]:hover,
+  .sb-picker-icon:hover {
+    background: var(--sb-hover);
+    color: var(--lume-color-text);
+  }
+}
+
+.sb-picker-button:active,
+.sb-picker-icon:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-menu-swatch,
+  .sb-letter {
+    transition: none;
+  }
+
+  .sb-picker {
+    animation: none;
+  }
 }
 
 .sb-add-space {

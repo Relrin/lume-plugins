@@ -53,6 +53,7 @@ function snapshot(settings: Partial<Settings> = {}, change: Partial<Snapshot> = 
     hosts: [pc, box],
     focus: null,
     pinned: [],
+    colours: {},
     settings: { ...DEFAULT_SETTINGS, terminals: true, ...settings },
     agents: "on",
     git: "missing",
@@ -321,19 +322,19 @@ describe("a workspace's menu", () => {
   };
 
   it("closes and deletes a workspace open beside the one that holds the windows", () => {
-    expect(ids(space({}))).toEqual(["switch", "new", "rename", "close", "-", "delete"]);
+    expect(ids(space({}))).toEqual(["switch", "new", "rename", "colour", "close", "-", "delete"]);
     expect(label(space({}), 0)).toBe("Switch to");
   });
 
   it("offers no switch to the workspace in use, and opens a closed one", () => {
-    expect(ids(space({ current: true }))).toEqual(["new", "rename", "close", "-", "delete"]);
-    expect(ids(space({ open: false }))).toEqual(["switch", "new", "rename", "-", "delete"]);
+    expect(ids(space({ current: true }))).toEqual(["new", "rename", "colour", "close", "-", "delete"]);
+    expect(ids(space({ open: false }))).toEqual(["switch", "new", "rename", "colour", "-", "delete"]);
     expect(label(space({ open: false }), 0)).toBe("Open");
   });
 
   it("never closes or deletes the workspace that holds the windows", () => {
     const holding = space({ holds: true, current: true });
-    expect(ids(holding)).toEqual(["new", "rename", "-", "delete"]);
+    expect(ids(holding)).toEqual(["new", "rename", "colour", "-", "delete"]);
     expect(spaceMenu(holding).at(-1)).toMatchObject({ danger: true, disabled: true });
   });
 

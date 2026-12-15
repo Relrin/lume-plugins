@@ -177,13 +177,15 @@ export function optionsOf(kind: HostKind): OptionKind[] {
 }
 
 /** What a workspace's menu can do. */
-export type SpaceAction = "switch" | "new" | "rename" | "close" | "delete";
+export type SpaceAction = "switch" | "new" | "rename" | "colour" | "close" | "delete";
 
 /** An entry of a workspace's menu, or the line that sets deleting it apart. */
 export type SpaceMenuItem =
   | {
       readonly id: SpaceAction;
       readonly label: string;
+      /** A row of colour swatches beside the label, rather than an item to choose. */
+      readonly swatches?: boolean;
       readonly danger?: boolean;
       readonly disabled?: boolean;
       /** Why it cannot be chosen, where it cannot. */
@@ -202,7 +204,8 @@ export function spaceMenu(space: Space): SpaceMenuItem[] {
   const items: SpaceMenuItem[] = [];
   if (!space.current) items.push({ id: "switch", label: space.open ? "Switch to" : "Open" });
   items.push({ id: "new", label: "New terminal" });
-  items.push({ id: "rename", label: "Rename…" });
+  items.push({ id: "rename", label: "Rename" });
+  items.push({ id: "colour", label: "Color", swatches: true });
   if (space.open && space.holds !== true) items.push({ id: "close", label: "Close" });
   items.push({ separator: true });
   items.push(

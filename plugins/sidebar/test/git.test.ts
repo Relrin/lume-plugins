@@ -63,6 +63,7 @@ function snapshot(detail: Detail, from: Told = told()): Snapshot {
     hosts: build({ ...from, panes: [{ pane: "chat", workspace: "acme" }] }),
     focus: null,
     pinned: [],
+    colours: {},
     settings: { ...DEFAULT_SETTINGS, detail, terminals: true },
     agents: "on",
     git: from.git === null ? "missing" : "on",

@@ -31,6 +31,8 @@ import {
   GIT,
   GIT_HIDDEN_MS,
   GIT_OPEN_MS,
+  type Colour,
+  isColour,
   markOf,
   PULL_MS,
   type Review,
@@ -45,6 +47,8 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 /** Where pinned rows are kept, by their keys. */
 const PINNED_KEY = "pinned";
+/** Where the colours the user gave workspaces are kept, by the workspace's key. */
+const COLOURS_KEY = "colours";
 
 /** How long changes that come together are gathered before the view is told once. */
 const GATHER_MS = 50;
@@ -58,6 +62,7 @@ const PANEL = `${lume.self.id}.${VIEWS.sidebar}`;
 let told: Told = { hosts: [], workspaces: [], sessions: [], focus: null, panes: [], agents: null, git: null };
 let settings: Settings = settingsOf(null);
 let pinned: string[] = [];
+let colours: Record<string, Colour> = {};
 let revision = 0;
 /** The sidebar's open views, by instance: one per window that shows the panel. */
 const open = new Set<string>();
@@ -69,6 +74,7 @@ function snapshot(): Snapshot {
     hosts: build(told),
     focus: told.focus,
     pinned,
+    colours,
     settings,
     review,
     agents: told.agents === null ? "missing" : "on",
@@ -386,6 +392,23 @@ lume.kv
   })
   .catch(note("the pinned rows"));
 
+lume.kv
+  .get(COLOURS_KEY)
+  .then((stored) => {
+    const kept = typeof stored === "object" && stored !== null && !Array.isArray(stored) ? stored : {};
+    colours = Object.fromEntries(Object.entries(kept).filter((entry): entry is [string, Colour] => isColour(entry[1])));
+    publish();
+  })
+  .catch(note("the workspaces' colours"));
+
+/** Gives a workspace a colour, by its key, or takes its colour away (`null`) for its tint. */
+async function colourSpace(key: string, colour: Colour | null): Promise<void> {
+  const { [key]: _old, ...rest } = colours;
+  colours = colour === null ? rest : { ...rest, [key]: colour };
+  publish();
+  await lume.kv.set(COLOURS_KEY, colours);
+}
+
 lume.views.onOpen((view) => {
   if (view.view === VIEWS.settings) {
     tellSettings();
@@ -503,6 +526,18 @@ lume.views.handle(CALLS.renameWorkspace, async (args) => {
   const inUse = told.workspaces.find((one) => one.current)?.name;
   if (inUse !== name) await lume.commands.execute("lume.workspace.switch", { name });
   await lume.commands.execute("lume.workspace.rename", { name: to });
+  // Its colour goes with it to the new name.
+  const colour = colours[`local:${name}`];
+  if (colour !== undefined) {
+    await colourSpace(`local:${name}`, null);
+    await colourSpace(`local:${to}`, colour);
+  }
+  return null;
+});
+
+lume.views.handle(CALLS.spaceColour, async (args) => {
+  const colour = (args as Record<string, Json> | null)?.["colour"];
+  await colourSpace(text(args, "key"), isColour(colour) ? colour : null);
   return null;
 });
 
@@ -518,6 +553,8 @@ lume.views.handle(CALLS.deleteWorkspace, async (args) => {
     if (error instanceof lume.LumeError && error.code === "denied") return null;
     throw error;
   }
+  // A workspace made later under the same name starts with its tint.
+  if (colours[`local:${text(args, "name")}`] !== undefined) await colourSpace(`local:${text(args, "name")}`, null);
   return null;
 });
 

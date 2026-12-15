@@ -59,6 +59,7 @@ function snapshot(layout: "tabs" | "split" = "tabs"): Snapshot {
     hosts: build(told(asked)),
     focus: null,
     pinned: [],
+    colours: {},
     settings: { ...DEFAULT_SETTINGS, detail: "detailed", layout },
     agents: "on",
     git: "on",

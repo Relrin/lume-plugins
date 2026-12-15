@@ -23,6 +23,11 @@ import {
 import {
   type AddAnswer,
   CALLS,
+  type Colour,
+  COLOUR_LABELS,
+  COLOURS,
+  isThemeColour,
+  type ThemeColour,
   type Item,
   type ItemState,
   type NewChoice,
@@ -32,6 +37,8 @@ import {
   type Sub,
   type Tile as TileKind,
 } from "../shared.ts";
+import { rgbToHex } from "./colour.ts";
+import { ColourPicker } from "./ColourPicker.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import {
   agentCounts,
@@ -46,6 +53,7 @@ import {
   sessionsTitle,
   type SpaceAction,
   spaceMenu,
+  type SpaceMenuItem,
   splitBottomRows,
   splitTopRows,
   type Ui,
@@ -669,8 +677,9 @@ type SpaceRowData = Extract<Row, { type: "space" }>;
 function SpaceRow({ row }: { row: SpaceRowData }) {
   const { run, ask } = useSide();
   const { setUi, snapshot } = useRows();
-  // The workspace's own menu, or what its "+" offers.
-  const [menu, setMenu] = useState<"space" | readonly NewChoice[] | null>(null);
+  // The workspace's own menu, the picker of its own colour (with the colour it starts
+  // from), or what its "+" offers.
+  const [menu, setMenu] = useState<"space" | { readonly pick: string } | readonly NewChoice[] | null>(null);
   const [asking, setAsking] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const { host, space } = row;
@@ -700,7 +709,7 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
   const addLabel = agents ? `New terminal or agent in ${space.name} on ${host.label}` : `New terminal in ${space.name} on ${host.label}`;
   // On a server the "+" opens a terminal even with agents installed: say why.
   const addTitle = space.rex !== undefined && snapshot.agents === "on" ? `${addLabel}. Agents run on this PC only.` : addLabel;
-  const choices = typeof menu === "object" && menu !== null ? menu : null;
+  const choices = Array.isArray(menu) ? (menu as readonly NewChoice[]) : null;
   const add = () => {
     if (space.rex !== undefined) {
       run(CALLS.showRex, { host: space.rex.host });
@@ -769,8 +778,20 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
         break;
     }
   };
+  const colour = snapshot.colours[space.key];
+  const shown = useRef<HTMLSpanElement>(null);
+  const give = (to: Colour | null) => {
+    setMenu(null);
+    if (to !== (colour ?? null)) run(CALLS.spaceColour, { key: space.key, colour: to });
+  };
+  const pickOwn = () => {
+    // The picker starts from the colour the letter has now, whichever gave it that.
+    const now = shown.current === null ? null : rgbToHex(getComputedStyle(shown.current).color);
+    setMenu({ pick: colour !== undefined && !isThemeColour(colour) ? colour : (now ?? "#7aa7ff") });
+  };
+  const picking = typeof menu === "object" && menu !== null && !Array.isArray(menu) ? (menu as { readonly pick: string }).pick : null;
   const letter = (
-    <span className="sb-letter" style={{ "--sb-tint": `var(--sb-tint-${space.tint})` } as CSSProperties}>
+    <span ref={shown} className="sb-letter" style={{ "--sb-tint": tintVar(colour, space.tint) } as CSSProperties}>
       {space.letter}
     </span>
   );
@@ -778,7 +799,7 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
     <Popover
       open={menu !== null}
       onClose={() => setMenu(null)}
-      label={choices === null ? `Workspace ${space.name}` : `New in ${space.name}`}
+      label={picking !== null ? `Color of ${space.name}` : choices === null ? `Workspace ${space.name}` : `New in ${space.name}`}
       className="sb-menu"
       anchor={
         <div
@@ -835,12 +856,183 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
         </div>
       }
     >
-      {choices === null ? (
-        <Menu label={`Workspace ${space.name}`} items={items} onSelect={act} />
+      {picking !== null ? (
+        <CustomColour
+          name={space.name}
+          letter={space.letter}
+          start={picking}
+          onCancel={() => setMenu("space")}
+          onApply={(hex) => give(hex as Colour)}
+        />
+      ) : choices === null ? (
+        <SpaceMenu
+          name={space.name}
+          items={items}
+          tint={space.tint}
+          chosen={colour ?? null}
+          onSelect={act}
+          onColour={give}
+          onCustom={pickOwn}
+        />
       ) : (
         <Menu label={`New in ${space.name}`} items={addItems(choices)} onSelect={pickAdd} />
       )}
     </Popover>
+  );
+}
+
+/** The colour a workspace's letter is drawn in: the one the user gave it, or the tint of its name. */
+function tintVar(colour: string | undefined, tint: number): string {
+  if (colour === undefined) return `var(--sb-tint-${tint})`;
+  return isThemeColour(colour) ? `var(--sb-colour-${colour})` : colour;
+}
+
+/**
+ * A workspace's menu: its items, and a row of colour swatches as the tab menu has, the first
+ * being the tint its name gives it and the last the user's own colour. The up and down
+ * arrows go from item to item, taking the row as one stop; left and right go along the row.
+ */
+function SpaceMenu({
+  name,
+  items,
+  tint,
+  chosen,
+  onSelect,
+  onColour,
+  onCustom,
+}: {
+  name: string;
+  items: readonly SpaceMenuItem[];
+  tint: number;
+  chosen: Colour | null;
+  onSelect: (id: SpaceAction) => void;
+  onColour: (colour: ThemeColour | null) => void;
+  onCustom: () => void;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const own = chosen !== null && !isThemeColour(chosen) ? chosen : null;
+  const all: readonly (ThemeColour | null)[] = [null, ...COLOURS];
+  useEffect(() => {
+    list.current?.querySelector<HTMLElement>(".lk-menu-item:not(:disabled)")?.focus();
+  }, []);
+  const key = (event: KeyboardEvent<HTMLDivElement>) => {
+    const active = document.activeElement as HTMLElement | null;
+    const row = active?.closest(".sb-menu-swatches");
+    if (row && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      const swatches = [...row.querySelectorAll<HTMLElement>("[role=menuitemradio]")];
+      const at = swatches.indexOf(active as HTMLElement);
+      swatches[(at + (event.key === "ArrowRight" ? 1 : -1) + swatches.length) % swatches.length]?.focus();
+      return;
+    }
+    const by = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    const end = event.key === "Home" ? "first" : event.key === "End" ? "last" : undefined;
+    if (by === undefined && end === undefined) return;
+    event.preventDefault();
+    const stops = [...(list.current?.querySelectorAll<HTMLElement>(".lk-menu-item:not(:disabled), .sb-menu-swatches") ?? [])];
+    const at = stops.findIndex((stop) => stop === active || stop.contains(active));
+    const to = end === "first" ? 0 : end === "last" ? stops.length - 1 : (at + (by ?? 0) + stops.length) % stops.length;
+    const stop = stops[to];
+    if (stop?.classList.contains("sb-menu-swatches")) {
+      (stop.querySelector<HTMLElement>("[aria-checked=true]") ?? stop.querySelector<HTMLElement>("button"))?.focus();
+    } else stop?.focus();
+  };
+  return (
+    <div ref={list} role="menu" aria-label={`Workspace ${name}`} className="lk-menu" onKeyDown={key}>
+      {items.map((item, index) => {
+        if ("separator" in item) return <div key={`separator-${index}`} role="separator" className="lk-menu-separator" />;
+        if (item.swatches === true) {
+          return (
+            <div key={item.id} className="sb-menu-swatches" role="group" aria-label={item.label}>
+              <span className="lk-menu-label" aria-hidden="true">
+                {item.label}
+              </span>
+              <span className="sb-menu-swatch-row">
+                {all.map((one) => {
+                  const label = one === null ? "Automatic" : COLOUR_LABELS[one];
+                  return (
+                    <button
+                      key={one ?? "auto"}
+                      type="button"
+                      role="menuitemradio"
+                      className="sb-menu-swatch"
+                      data-auto={one === null ? "" : undefined}
+                      aria-checked={one === chosen}
+                      aria-label={label}
+                      title={one === null ? "Automatic: the color its name gives it" : label}
+                      tabIndex={-1}
+                      style={{ "--sb-tint": tintVar(one ?? undefined, tint) } as CSSProperties}
+                      onClick={() => onColour(one)}
+                    />
+                  );
+                })}
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  className="sb-menu-swatch sb-wheel"
+                  data-own={own === null ? undefined : ""}
+                  aria-checked={own !== null}
+                  aria-label={own === null ? "Custom color…" : `Custom color ${own}…`}
+                  title={own === null ? "Custom color…" : `Custom color ${own}`}
+                  tabIndex={-1}
+                  style={own === null ? undefined : ({ "--sb-tint": own } as CSSProperties)}
+                  onClick={onCustom}
+                >
+                  {own === null ? <Icon name="plus" size={8} /> : null}
+                </button>
+              </span>
+            </div>
+          );
+        }
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role="menuitem"
+            disabled={item.disabled}
+            className={item.danger ? "lk-menu-item lk-danger" : "lk-menu-item"}
+            tabIndex={-1}
+            onClick={() => onSelect(item.id)}
+          >
+            <span className="lk-menu-label">{item.label}</span>
+            {item.hint !== undefined && <span className="lk-menu-hint">{item.hint}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * A workspace's own colour, picked in the menu's place: its letter as it will look, then the
+ * picker. Cancel or Escape goes back to the menu.
+ */
+function CustomColour({
+  name,
+  letter,
+  start,
+  onApply,
+  onCancel,
+}: {
+  name: string;
+  letter: string;
+  start: string;
+  onApply: (hex: string) => void;
+  onCancel: () => void;
+}) {
+  const [mixing, setMixing] = useState(start);
+  const onMix = useCallback((hex: string) => setMixing(hex), []);
+  return (
+    <div className="sb-colours">
+      <div className="sb-colours-head">
+        <span className="sb-letter" style={{ "--sb-tint": mixing } as CSSProperties}>
+          {letter}
+        </span>
+        <span className="sb-ellipsis">{name}</span>
+        <small>Custom color</small>
+      </div>
+      <ColourPicker start={start} onMix={onMix} onCancel={onCancel} onApply={onApply} />
+    </div>
   );
 }
 
@@ -907,7 +1099,7 @@ function ItemRow({ row }: { row: ItemRowData }) {
   // An agent is named through Coding agents, which keeps the name: a terminal has its tab's.
   const nameable = agent && snapshot.agents === "on";
   const items: { id: ItemAction; label: string }[] = [
-    ...(nameable ? [{ id: "rename" as const, label: "Rename…" }] : []),
+    ...(nameable ? [{ id: "rename" as const, label: "Rename" }] : []),
     ...(nameable && item.named === true ? [{ id: "unname" as const, label: "Use the agent's name" }] : []),
     { id: "pin", label: row.pinned ? "Unpin" : "Pin" },
   ];
