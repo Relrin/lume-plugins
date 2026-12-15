@@ -129,6 +129,17 @@ export interface NewChoice {
   readonly icon?: string;
 }
 
+/** The most of an agent's mark that is drawn: a mark is a small drawing. */
+const ICON_MAX = 32 * 1024;
+
+/**
+ * An agent's mark as Coding agents gave it, where it is one that is drawn: SVG text of a
+ * small size. A mark is only ever drawn as a picture, never put into the page as markup.
+ */
+export function markOf(value: unknown): string | undefined {
+  return typeof value === "string" && value.length <= ICON_MAX && /^<svg[\s>]/.test(value) ? value : undefined;
+}
+
 /** What a workspace's "+" offers once agents could open there: a terminal, and each of them. */
 export interface AddAnswer {
   readonly choices: readonly NewChoice[];
@@ -214,6 +225,8 @@ export interface Item {
   readonly title: string;
   /** For an agent: the title is one the user gave it. */
   readonly named?: boolean;
+  /** For an agent: its own mark, as SVG text whose `currentColor` is the text's, where it has one. */
+  readonly mark?: string;
   /** The machine it runs on, when that is not the workspace's own. */
   readonly sub?: string;
   /** The pane that shows it, if one does. */

@@ -17,6 +17,7 @@ import {
   type HostState,
   type Item,
   type ItemState,
+  markOf,
   type Place,
   type Pull,
   type ReviewerItem,
@@ -77,6 +78,8 @@ export interface AgentIn {
   readonly title: string;
   /** The title is one the user gave it. */
   readonly named?: boolean;
+  /** The agent's mark, as SVG text. */
+  readonly icon?: string;
   readonly state: ItemState;
   readonly since: number;
   readonly cwd?: string;
@@ -305,6 +308,11 @@ function titled(said: string | undefined, fallback: string): string {
   return /^(?:[a-z]:)?[\\/][^\s]*$/i.test(text) ? programName(text) : text;
 }
 
+function marked(icon: unknown): { mark?: string } {
+  const mark = markOf(icon);
+  return mark === undefined ? {} : { mark };
+}
+
 /** An agent as a row of the list. */
 function agentItem(agent: AgentIn): Item {
   return {
@@ -312,6 +320,7 @@ function agentItem(agent: AgentIn): Item {
     type: "agent",
     title: titled(agent.title, agent.label),
     ...(agent.named === true ? { named: true } : {}),
+    ...marked(agent.icon),
     state: agent.state,
     since: agent.since,
     pane: agent.pane,

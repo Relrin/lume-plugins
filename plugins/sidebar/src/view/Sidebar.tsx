@@ -221,6 +221,8 @@ const TILE_ICONS: Readonly<Partial<Record<TileKind, IconName>>> = { claude: "spa
 /** The small square that says what runs in a row: an agent's mark, or a terminal's prompt. */
 function Tile({ item }: { item: Item }) {
   if (item.type === "term") return <TermMark />;
+  // The agent's own mark where Coding agents has one; a letter or sign for one the user added.
+  if (item.mark !== undefined) return <BrandMark svg={item.mark} label={item.kindLabel ?? ""} />;
   return <AgentMark tile={item.tile ?? "other"} label={item.kindLabel} />;
 }
 
@@ -246,13 +248,29 @@ function AgentMark({ tile, label }: { tile: TileKind; label: string | undefined 
  * nothing, with what it draws in the text's colour drawn in the theme's text colour.
  */
 function BrandMark({ svg, label }: { svg: string; label: string }) {
-  const text = getComputedStyle(document.documentElement).getPropertyValue("--lume-color-text").trim();
-  const drawing = /^[#(),.%\w\s-]+$/.test(text) ? svg.replaceAll("currentColor", text) : svg;
   return (
     <span className="sb-kind sb-brand" title={label}>
-      <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(drawing)}`} alt="" draggable={false} />
+      <img src={pictureOf(svg)} alt="" draggable={false} />
     </span>
   );
+}
+
+/** The pictures marks were drawn as, by the mark and the text's colour they were drawn in. */
+const pictures = new Map<string, string>();
+
+/** A mark as a picture, its `currentColor` the theme's text colour as it is now. */
+function pictureOf(svg: string): string {
+  const text = getComputedStyle(document.documentElement).getPropertyValue("--lume-color-text").trim();
+  const key = `${text}\n${svg}`;
+  let picture = pictures.get(key);
+  if (picture === undefined) {
+    const drawing = /^[#(),.%\w\s-]+$/.test(text) ? svg.replaceAll("currentColor", text) : svg;
+    picture = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(drawing)}`;
+    // A theme changed now and then leaves pictures of its colours behind: few are kept.
+    if (pictures.size > 64) pictures.clear();
+    pictures.set(key, picture);
+  }
+  return picture;
 }
 
 /**

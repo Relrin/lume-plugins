@@ -5903,6 +5903,11 @@
 		};
 	}
 	lume.services.export("targets", () => targets());
+	/** An agent's mark for a session of it, where it has one. */
+	function markFor(agent) {
+		const icon = agent === void 0 ? void 0 : markOf(agent);
+		return icon === void 0 ? {} : { icon };
+	}
 	/** Session reports after which the sessions may stand otherwise. */
 	var TOLD_ON = /* @__PURE__ */ new Set([
 		"program_status",
@@ -5947,6 +5952,7 @@
 				label: namedWith(defs.find((agent) => agent.id === one.agent)?.label ?? one.program, one.place),
 				title: name ?? one.title,
 				...name !== void 0 ? { named: true } : {},
+				...markFor(one.agent),
 				state: told.state,
 				since: since.of(key, told.state, now, told.since),
 				...one.cwd ? { cwd: one.cwd } : {},
@@ -5976,6 +5982,7 @@
 				label,
 				title: about?.title ?? label,
 				...about?.named ? { named: true } : {},
+				...markFor(known.agent),
 				state,
 				since: since.of(known.chat, state, now, state === "done" ? status?.turnEndedAt : void 0),
 				...cwd ? { cwd } : {},

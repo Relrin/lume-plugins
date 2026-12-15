@@ -964,6 +964,8 @@ interface AgentSession {
   readonly title: string;
   /** The title is one the user gave it. */
   readonly named?: boolean;
+  /** The agent's mark, as SVG text whose `currentColor` is the text's; none for an agent the user added. */
+  readonly icon?: string;
   readonly state: SessionState;
   /** When it came to that state, in milliseconds since 1970. */
   readonly since: number;
@@ -974,6 +976,12 @@ interface AgentSession {
   readonly touched: readonly string[];
   /** The kind of work another plugin started it for, such as `review`. */
   readonly job?: string;
+}
+
+/** An agent's mark for a session of it, where it has one. */
+function markFor(agent: string | undefined): { icon?: string } {
+  const icon = agent === undefined ? undefined : markOf(agent);
+  return icon === undefined ? {} : { icon };
 }
 
 /** Session reports after which the sessions may stand otherwise. */
@@ -1020,6 +1028,7 @@ async function agentSessions(): Promise<AgentSession[]> {
       label: namedWith(defs.find((agent) => agent.id === one.agent)?.label ?? one.program, one.place),
       title: name ?? one.title,
       ...(name !== undefined ? { named: true } : {}),
+      ...markFor(one.agent),
       state: told.state,
       since: since.of(key, told.state, now, told.since),
       ...(one.cwd ? { cwd: one.cwd } : {}),
@@ -1050,6 +1059,7 @@ async function agentSessions(): Promise<AgentSession[]> {
       label,
       title: about?.title ?? label,
       ...(about?.named ? { named: true } : {}),
+      ...markFor(known.agent),
       state,
       since: since.of(known.chat, state, now, state === "done" ? status?.turnEndedAt : undefined),
       ...(cwd ? { cwd } : {}),

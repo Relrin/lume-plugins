@@ -76,6 +76,15 @@
 		starts: "starts",
 		rename: "rename"
 	};
+	/** The most of an agent's mark that is drawn: a mark is a small drawing. */
+	var ICON_MAX = 32768;
+	/**
+	* An agent's mark as Coding agents gave it, where it is one that is drawn: SVG text of a
+	* small size. A mark is only ever drawn as a picture, never put into the page as markup.
+	*/
+	function markOf(value) {
+		return typeof value === "string" && value.length <= ICON_MAX && /^<svg[\s>]/.test(value) ? value : void 0;
+	}
 	var DEFAULT_SETTINGS = {
 		position: "left",
 		layout: "tabs",
@@ -306,6 +315,10 @@
 		if (text === "") return fallback;
 		return /^(?:[a-z]:)?[\\/][^\s]*$/i.test(text) ? programName(text) : text;
 	}
+	function marked(icon) {
+		const mark = markOf(icon);
+		return mark === void 0 ? {} : { mark };
+	}
 	/** An agent as a row of the list. */
 	function agentItem(agent) {
 		return {
@@ -313,6 +326,7 @@
 			type: "agent",
 			title: titled(agent.title, agent.label),
 			...agent.named === true ? { named: true } : {},
+			...marked(agent.icon),
 			state: agent.state,
 			since: agent.since,
 			pane: agent.pane,
@@ -1020,15 +1034,14 @@
 			} : {}
 		};
 	}
-	/** The most of an agent's mark that is drawn: a mark is a small drawing. */
-	var ICON_MAX = 32768;
 	/** One of the agents Coding agents says a new session can be, as it said it. */
 	function choiceOf(value) {
 		const one = value;
 		if (typeof one !== "object" || one === null) return null;
 		const { agent, profile, label, form, icon } = one;
 		if (typeof agent !== "string" || typeof label !== "string" || form !== "chat" && form !== "terminal") return null;
-		const drawn = typeof icon === "string" && icon.length <= ICON_MAX && /^<svg[\s>]/.test(icon) ? { icon } : {};
+		const mark = markOf(icon);
+		const drawn = mark === void 0 ? {} : { icon: mark };
 		return {
 			agent,
 			label,

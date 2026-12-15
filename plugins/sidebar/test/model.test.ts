@@ -111,6 +111,28 @@ describe("agents", () => {
     expect(tileOf({ agent: "gemini", label: "Gemini CLI on devbox" })).toEqual({ tile: "other", kindLabel: "Gemini CLI" });
   });
 
+  it("carry the agent's own mark where Coding agents gives a drawing, and none of anything else", () => {
+    const mark = '<svg xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M0 0h1v1z"/></svg>';
+    const [pc] = build(
+      told({
+        panes: [
+          { pane: "chat-pane", workspace: "acme-api" },
+          { pane: "p1", workspace: "acme-api" },
+          { pane: "p2", workspace: "acme-api" },
+        ],
+        agents: [
+          { ...chat, icon: mark },
+          { ...chat, key: "c2", pane: "p1", icon: "<script>no</script>" },
+          { ...chat, key: "c3", pane: "p2", icon: `<svg>${"x".repeat(40_000)}</svg>` },
+        ],
+      }),
+    );
+    const items = pc!.spaces.find((space) => space.name === "acme-api")!.items;
+    expect(items.find((item) => item.key === "c1")?.mark).toBe(mark);
+    expect(items.find((item) => item.key === "c2")?.mark).toBeUndefined();
+    expect(items.find((item) => item.key === "c3")?.mark).toBeUndefined();
+  });
+
   it("are none while the Coding agents add-on is not there", () => {
     const [pc] = build(told({ agents: null }));
     expect(pc!.spaces.flatMap((space) => space.items).every((item) => item.type === "term")).toBe(true);

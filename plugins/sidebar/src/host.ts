@@ -31,6 +31,7 @@ import {
   GIT,
   GIT_HIDDEN_MS,
   GIT_OPEN_MS,
+  markOf,
   PULL_MS,
   type Review,
   SETTING_KEYS,
@@ -543,17 +544,14 @@ function agentPlace(name: string): { cwd?: string; machine?: string; label?: str
   return { ...(root !== undefined ? { cwd: root } : {}), ...(machine !== undefined ? { machine, label } : {}) };
 }
 
-/** The most of an agent's mark that is drawn: a mark is a small drawing. */
-const ICON_MAX = 32 * 1024;
-
 /** One of the agents Coding agents says a new session can be, as it said it. */
 function choiceOf(value: unknown): NewChoice | null {
   const one = value as Record<string, unknown> | null;
   if (typeof one !== "object" || one === null) return null;
   const { agent, profile, label, form, icon } = one;
   if (typeof agent !== "string" || typeof label !== "string" || (form !== "chat" && form !== "terminal")) return null;
-  // A mark is only ever drawn as a picture, never put into the page as markup.
-  const drawn = typeof icon === "string" && icon.length <= ICON_MAX && /^<svg[\s>]/.test(icon) ? { icon } : {};
+  const mark = markOf(icon);
+  const drawn = mark === undefined ? {} : { icon: mark };
   return { agent, label, form, tile: tileOf({ agent, label }).tile, ...(typeof profile === "string" ? { profile } : {}), ...drawn };
 }
 
