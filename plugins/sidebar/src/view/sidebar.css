@@ -371,6 +371,11 @@ body {
   outline: none;
 }
 
+/* A session's name typed in place keeps the weight of the name it stands for. */
+.sb-item .sb-rename {
+  font-weight: 400;
+}
+
 /* The row is one thing to press: its halves neither light up nor shrink alone. */
 .sb-space-name:hover:not(:disabled),
 .sb-space-fill:hover:not(:disabled) {

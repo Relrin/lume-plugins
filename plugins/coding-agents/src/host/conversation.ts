@@ -187,6 +187,10 @@ export class Conversation {
   sources: Sources = {};
   /** Whether what the agent offers changed since it was last asked. */
   offerChanged = false;
+  /** The title the user gave the conversation: the agent's own titles do not replace it. */
+  named: string | null = null;
+  /** The agent's latest title, which is shown again once the user's is taken away. */
+  agentTitle: string | undefined;
   /**
    * Whether the agent is giving the conversation again from its start: what it gives
    * comes all at once, so how long a tool or a thought took is not known.
@@ -388,10 +392,7 @@ export class Conversation {
       }
       case "session_info_update": {
         const title = (update as { title?: unknown }).title;
-        if (typeof title === "string" && title.trim() !== "") {
-          this.offer.title = title;
-          this.offerChanged = true;
-        }
+        if (typeof title === "string" && title.trim() !== "") this.agentSaid(title);
         return;
       }
       case "usage_update": {
@@ -511,6 +512,24 @@ export class Conversation {
   }
 
   /** The turn is over: nothing is being written any more, and nothing still runs. */
+  /** A title of the agent's, which is shown unless the user gave the conversation one. */
+  agentSaid(title: string): void {
+    this.agentTitle = title;
+    if (this.named !== null || this.offer.title === title) return;
+    this.offer.title = title;
+    this.offerChanged = true;
+  }
+
+  /** Gives the conversation the user's title, or takes it away for the agent's. */
+  name(title: string | null): void {
+    this.named = title;
+    const shown = title ?? this.agentTitle;
+    if (shown === this.offer.title) return;
+    if (shown === undefined) delete this.offer.title;
+    else this.offer.title = shown;
+    this.offerChanged = true;
+  }
+
   /** What a finished turn took, where the agent said: the turn's own, and all turns' together. */
   took(took: Took): void {
     if (!took.tokens && !took.models) return;

@@ -238,6 +238,21 @@ describe("a conversation with an agent", () => {
     await expect(second.client.loadSession("no-such-session", cwd)).rejects.toBeInstanceOf(RpcFailure);
   });
 
+  it("gives a session the user's title, which the agent lists it by", async () => {
+    const first = link();
+    const session = await begin(first);
+    expect(first.client.canTitle).toBe(true);
+    await first.client.prompt(session, [{ type: "text", text: "a short one" }]);
+    await first.client.setTitle(session, "  Tax rounding  ");
+    await expect(first.client.setTitle(session, " ")).rejects.toMatchObject({ code: -32602 });
+    first.child.kill();
+
+    const second = link();
+    await second.client.initialize({ name: "test", title: "Test", version: "0" });
+    const listed = await second.client.listSessions(cwd);
+    expect(listed.sessions.find((one) => one.sessionId === session)?.title).toBe("Tax rounding");
+  });
+
   it("fails what it was waiting for when the program of the agent ends", async () => {
     const l = link();
     const session = await begin(l);

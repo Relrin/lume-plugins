@@ -171,6 +171,18 @@ describe("the sidebar's code", () => {
     expect(acme().items.map((item) => `${item.key}:${item.state}`)).toContain("c1:wait");
   });
 
+  it("has Coding agents name a session, and shows the name it then gives", async () => {
+    await fake.call(CALLS.renameSession, { key: "c1", title: "Tax drift" });
+    expect(fake.called.at(-1)).toEqual({ plugin: "addons.coding-agents", name: "rename", args: { key: "c1", title: "Tax drift" } });
+    await fake.call(CALLS.renameSession, { key: "c1", title: null });
+    expect(fake.called.at(-1)).toEqual({ plugin: "addons.coding-agents", name: "rename", args: { key: "c1", title: null } });
+    fake.agents = [{ ...(fake.agents[0] as object), title: "Tax drift", named: true }];
+    fake.tell("agents", { revision: 3 });
+    await settle(30);
+    const item = snapshots().at(-1)!.hosts[0]!.spaces.find((space) => space.name === "acme")!.items.find((one) => one.key === "c1");
+    expect(item).toMatchObject({ title: "Tax drift", named: true });
+  });
+
   it("starts a new session in a workspace, putting that one on show first", async () => {
     fake.workspaces = fake.workspaces.map((one) => ({ ...one, current: one.name === "web" }));
     fake.tell("workspaces", fake.workspaces);

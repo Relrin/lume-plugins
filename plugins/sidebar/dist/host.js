@@ -17,6 +17,8 @@
 		*/
 		add: "add",
 		pin: "pin",
+		/** An agent session named by the user, or given its agent's name again. */
+		renameSession: "rename-session",
 		openUrl: "open-url",
 		reviewSession: "review-session",
 		openFinding: "open-finding",
@@ -71,7 +73,8 @@
 		plugin: "addons.coding-agents",
 		sessions: "sessions",
 		start: "start",
-		starts: "starts"
+		starts: "starts",
+		rename: "rename"
 	};
 	var DEFAULT_SETTINGS = {
 		position: "left",
@@ -309,6 +312,7 @@
 			key: agent.key,
 			type: "agent",
 			title: titled(agent.title, agent.label),
+			...agent.named === true ? { named: true } : {},
 			state: agent.state,
 			since: agent.since,
 			pane: agent.pane,
@@ -1097,6 +1101,14 @@
 			path: text(args, "path")
 		});
 		await readGit();
+	});
+	lume.views.handle(CALLS.renameSession, async (args) => {
+		const title = args?.["title"];
+		await lume.services.call(AGENTS.plugin, AGENTS.rename, {
+			key: text(args, "key"),
+			title: typeof title === "string" ? title : null
+		});
+		return null;
 	});
 	lume.views.handle(CALLS.pin, async (args) => {
 		const key = text(args, "key");

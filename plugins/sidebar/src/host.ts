@@ -626,6 +626,16 @@ lume.views.handle(CALLS.openFinding, async (args) => {
   await readGit();
 });
 
+// The session's name is kept by Coding agents, which tells of the change with the sessions.
+lume.views.handle(CALLS.renameSession, async (args) => {
+  const title = (args as Record<string, Json> | null)?.["title"];
+  await lume.services.call(AGENTS.plugin, AGENTS.rename, {
+    key: text(args, "key"),
+    title: typeof title === "string" ? title : null,
+  });
+  return null;
+});
+
 lume.views.handle(CALLS.pin, async (args) => {
   const key = text(args, "key");
   const on = (args as Record<string, Json> | null)?.["on"] === true;

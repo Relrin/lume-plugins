@@ -1581,6 +1581,19 @@
 			const close = this.info?.agentCapabilities?.sessionCapabilities?.close;
 			return close !== void 0 && close !== null;
 		}
+		/** Whether the agent keeps a title the user gives a session. */
+		get canTitle() {
+			const title = this.info?.agentCapabilities?.sessionCapabilities?.title;
+			return title !== void 0 && title !== null;
+		}
+		/** Gives a session the user's title, which the agent keeps in place of its own. */
+		async setTitle(session, title) {
+			const params = {
+				sessionId: session,
+				title
+			};
+			await this.rpc.request("session/set_title", params);
+		}
 		/** The ways to sign in the agent named. */
 		get authMethods() {
 			const methods = this.info?.authMethods;
@@ -1825,6 +1838,10 @@
 		sources = {};
 		/** Whether what the agent offers changed since it was last asked. */
 		offerChanged = false;
+		/** The title the user gave the conversation: the agent's own titles do not replace it. */
+		named = null;
+		/** The agent's latest title, which is shown again once the user's is taken away. */
+		agentTitle;
 		/**
 		* Whether the agent is giving the conversation again from its start: what it gives
 		* comes all at once, so how long a tool or a thought took is not known.
@@ -2029,10 +2046,7 @@
 				}
 				case "session_info_update": {
 					const title = update.title;
-					if (typeof title === "string" && title.trim() !== "") {
-						this.offer.title = title;
-						this.offerChanged = true;
-					}
+					if (typeof title === "string" && title.trim() !== "") this.agentSaid(title);
 					return;
 				}
 				case "usage_update": {
@@ -2152,6 +2166,22 @@
 			};
 		}
 		/** The turn is over: nothing is being written any more, and nothing still runs. */
+		/** A title of the agent's, which is shown unless the user gave the conversation one. */
+		agentSaid(title) {
+			this.agentTitle = title;
+			if (this.named !== null || this.offer.title === title) return;
+			this.offer.title = title;
+			this.offerChanged = true;
+		}
+		/** Gives the conversation the user's title, or takes it away for the agent's. */
+		name(title) {
+			this.named = title;
+			const shown = title ?? this.agentTitle;
+			if (shown === this.offer.title) return;
+			if (shown === void 0) delete this.offer.title;
+			else this.offer.title = shown;
+			this.offerChanged = true;
+		}
 		/** What a finished turn took, where the agent said: the turn's own, and all turns' together. */
 		took(took) {
 			if (!took.tokens && !took.models) return;
@@ -2982,6 +3012,25 @@
 				});
 			}, LINGER_MS);
 		}
+		/**
+		* Gives a conversation the user's title, by its id, or takes it away for the agent's.
+		* Where the agent keeps titles, it is given the title too, and lists the session by it;
+		* the answer says whether it was. A title taken away stays with the agent.
+		*/
+		async rename(id, title) {
+			const chat = this.chats.get(id);
+			if (!chat) fail$3(ERRORS.noSession, "There is no such conversation.");
+			chat.conv.name(title);
+			this.touch(chat);
+			const client = chat.running?.client;
+			if (title === null || !chat.session || chat.follow !== null || !client?.canTitle) return false;
+			try {
+				await client.setTitle(chat.session, title);
+				return true;
+			} catch {
+				return false;
+			}
+		}
 		of(instance) {
 			const id = this.shown.get(instance);
 			const chat = id === void 0 ? void 0 : this.chats.get(id);
@@ -3023,6 +3072,7 @@
 					label: chat.agent.label
 				} : {},
 				...chat.conv.offer.title ? { title: chat.conv.offer.title } : {},
+				...chat.conv.named !== null ? { named: true } : {},
 				...chat.cwd ? { cwd: chat.cwd } : {},
 				busy: chat.phase === "working" || chat.phase === "starting" || chat.follow?.busy === true,
 				ready: chat.phase === "ready" && chat.running !== null && chat.follow === null
@@ -3578,10 +3628,7 @@
 				sink.finishWriting(now);
 				if (chat.conv.adopt(sink.blocks, now) && !first) follow.changedAt = now;
 				const title = sink.offer.title;
-				if (title && title !== chat.conv.offer.title) {
-					chat.conv.offer.title = title;
-					chat.conv.offerChanged = true;
-				}
+				if (title) chat.conv.agentSaid(title);
 				if (first) {
 					chat.conv.setup(setup);
 					chat.phase = "ready";
@@ -3723,7 +3770,8 @@
 			chat.fromTerminal = state.fromTerminal === true;
 			chat.notesDue = kept?.notesDue === true;
 			if (kept && Array.isArray(kept.blocks)) chat.conv = new Conversation(kept.blocks);
-			if (kept?.title) chat.conv.offer.title = kept.title;
+			if (kept?.title) chat.conv.agentSaid(kept.title);
+			if (kept?.named) chat.conv.name(kept.named);
 			chat.loaded = true;
 		}
 		file(id) {
@@ -3734,7 +3782,7 @@
 				lume.timers.clearTimeout(chat.saveTimer);
 				chat.saveTimer = null;
 			}
-			if (!chat.loaded || chat.conv.blocks.length === 0 && !chat.session) return;
+			if (!chat.loaded || chat.conv.blocks.length === 0 && !chat.session && chat.conv.named === null) return;
 			let blocks = chat.conv.blocks.map(settled);
 			let text = "";
 			for (;;) {
@@ -3744,7 +3792,8 @@
 					...chat.cwd ? { cwd: chat.cwd } : {},
 					...chat.machine ? { machine: chat.machine } : {},
 					...chat.session ? { session: chat.session } : {},
-					...chat.conv.offer.title ? { title: chat.conv.offer.title } : {},
+					...chat.conv.agentTitle ? { title: chat.conv.agentTitle } : {},
+					...chat.conv.named !== null ? { named: chat.conv.named } : {},
 					...chat.notesDue ? { notesDue: true } : {},
 					blocks
 				};
@@ -5537,7 +5586,8 @@
 					...text("cwd"),
 					...text("session"),
 					...text("term"),
-					...text("machine")
+					...text("machine"),
+					...text("name")
 				});
 			}
 			records ??= read;
@@ -5885,6 +5935,9 @@
 		for (const one of await terminalAgents().catch(() => [])) {
 			const key = `term:${one.session}`;
 			const told = terminalState(one.status, bells.get(one.session), seenAt(one.pane));
+			const known = (await paneRecords()).get(one.pane);
+			const chat = known?.chat === void 0 ? null : chats.about(known.chat);
+			const name = known?.name ?? (chat?.named ? chat.title : void 0);
 			found.push({
 				key,
 				pane: one.pane,
@@ -5892,7 +5945,8 @@
 				kind: "terminal",
 				...one.agent ? { agent: one.agent } : {},
 				label: namedWith(defs.find((agent) => agent.id === one.agent)?.label ?? one.program, one.place),
-				title: one.title,
+				title: name ?? one.title,
+				...name !== void 0 ? { named: true } : {},
 				state: told.state,
 				since: since.of(key, told.state, now, told.since),
 				...one.cwd ? { cwd: one.cwd } : {},
@@ -5921,6 +5975,7 @@
 				...status?.provider ? { provider: status.provider } : {},
 				label,
 				title: about?.title ?? label,
+				...about?.named ? { named: true } : {},
 				state,
 				since: since.of(known.chat, state, now, state === "done" ? status?.turnEndedAt : void 0),
 				...cwd ? { cwd } : {},
@@ -6031,6 +6086,52 @@
 		return {
 			ticket,
 			pane: opened.pane
+		};
+	});
+	/** What a pane's tab is called: the name the user gave its chat's session, or the agent's. */
+	function tabName(chat, label) {
+		const about = chat === void 0 ? null : chats.about(chat);
+		return about?.named && about.title ? about.title : label;
+	}
+	/** The longest name the user gives a session. */
+	var NAME_MAX = 120;
+	/**
+	* Names an agent session, by its key, or takes the name away (`title` null or empty) for
+	* the agent's own. The pane's tab is named with it. A chat's agent that keeps titles is
+	* given it too, and lists the session by it: `agent` in the answer says whether it was.
+	*/
+	lume.services.export("rename", async (args) => {
+		const asked = record(args);
+		const key = asked["key"];
+		const given = asked["title"];
+		if (typeof key !== "string" || key === "") throw new lume.LumeError("invalid", "A session is named by its key.");
+		if (given !== void 0 && given !== null && typeof given !== "string") throw new lume.LumeError("invalid", "A session's name is text.");
+		const trimmed = typeof given === "string" ? given.trim() : "";
+		if (trimmed.length > NAME_MAX) throw new lume.LumeError("too_large", `A session's name is at most ${NAME_MAX} characters.`);
+		const title = trimmed === "" ? null : trimmed;
+		const found = (await agentSessions()).find((one) => one.key === key);
+		if (!found) throw new lume.LumeError(ERRORS.noSession, "There is no such agent session.");
+		let agent = false;
+		if (found.kind === "chat") agent = await chats.rename(found.key, title);
+		else {
+			const known = (await paneRecords()).get(found.pane);
+			const { name: _old, ...rest } = known ?? { form: "terminal" };
+			await setRecord(found.pane, title === null ? rest : {
+				...rest,
+				name: title
+			});
+			if (known?.chat !== void 0 && chats.about(known.chat) !== null) agent = await chats.rename(known.chat, title).catch(() => false);
+		}
+		const label = agentsOf(await readConfig()).find((one) => one.id === found.agent)?.label;
+		await lume.layout.apply({
+			type: "pane_rename",
+			pane: found.pane,
+			title: title ?? label ?? null
+		}).catch(() => {});
+		sessionsChanged();
+		return {
+			title: title ?? "",
+			agent
 		};
 	});
 	lume.services.export("starts", async (args) => {
@@ -6222,7 +6323,7 @@
 		lume.layout.apply({
 			type: "pane_rename",
 			pane: opened.pane,
-			title: agent.label
+			title: tabName(with_.chat, agent.label)
 		}).catch(() => {});
 		showPicture(opened.pane, agent.id).catch(() => {});
 		const note = profile ? skippedNote(profile, launch.skipped) : void 0;
@@ -6375,7 +6476,7 @@
 		await lume.layout.apply({
 			type: "pane_rename",
 			pane: made,
-			title: agent.label
+			title: tabName(chat, agent.label)
 		}).catch(() => {});
 		await showPicture(made, agent.id).catch(() => {});
 		await swapIn(pane, made);

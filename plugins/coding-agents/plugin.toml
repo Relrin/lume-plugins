@@ -185,6 +185,10 @@ name = "start"
 description = "Opens a new chat with a profile or an agent and says some text in it once it is ready, and gives a ticket for the outcome; or opens the agent in a terminal."
 
 [[contributes.services]]
+name = "rename"
+description = "Names an agent session by its key, or takes the name away for the agent's own; its tab is named with it, and a chat's agent that keeps titles is given it too."
+
+[[contributes.services]]
 name = "starts"
 description = "What a new session in a folder can be: each agent found on its machine, as a chat and in a terminal."
 

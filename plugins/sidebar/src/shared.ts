@@ -16,6 +16,8 @@ export const CALLS = {
    */
   add: "add",
   pin: "pin",
+  /** An agent session named by the user, or given its agent's name again. */
+  renameSession: "rename-session",
   openUrl: "open-url",
   reviewSession: "review-session",
   openFinding: "open-finding",
@@ -103,7 +105,13 @@ export const GIT_HIDDEN_MS = 10_000;
 export const PULL_MS = 60_000;
 
 /** The add-on the agents are asked of, and its service and event. */
-export const AGENTS = { plugin: "addons.coding-agents", sessions: "sessions", start: "start", starts: "starts" } as const;
+export const AGENTS = {
+  plugin: "addons.coding-agents",
+  sessions: "sessions",
+  start: "start",
+  starts: "starts",
+  rename: "rename",
+} as const;
 
 /** How an agent's new session is shown: as a chat, or in a terminal that runs its program. */
 export type NewForm = "chat" | "terminal";
@@ -204,6 +212,8 @@ export interface Item {
   readonly key: string;
   readonly type: "term" | "agent";
   readonly title: string;
+  /** For an agent: the title is one the user gave it. */
+  readonly named?: boolean;
   /** The machine it runs on, when that is not the workspace's own. */
   readonly sub?: string;
   /** The pane that shows it, if one does. */

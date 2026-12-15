@@ -126,7 +126,7 @@ export interface Initialized {
   agentCapabilities?: {
     loadSession?: boolean;
     promptCapabilities?: { image?: boolean; audio?: boolean; embeddedContext?: boolean };
-    sessionCapabilities?: { list?: unknown; resume?: unknown; close?: unknown } | null;
+    sessionCapabilities?: { list?: unknown; resume?: unknown; close?: unknown; title?: unknown } | null;
   };
   agentInfo?: { name?: string; title?: string | null; version?: string; _meta?: Record<string, unknown> | null } | null;
   authMethods?: AuthMethod[] | null;
@@ -166,6 +166,11 @@ export interface OpenSessionParams {
 
 export interface CloseSessionParams {
   sessionId: string;
+}
+
+export interface SetTitleParams {
+  sessionId: string;
+  title: string;
 }
 
 export interface ListSessionsParams {
@@ -298,6 +303,18 @@ export class AcpClient {
   get canClose(): boolean {
     const close = this.info?.agentCapabilities?.sessionCapabilities?.close;
     return close !== undefined && close !== null;
+  }
+
+  /** Whether the agent keeps a title the user gives a session. */
+  get canTitle(): boolean {
+    const title = this.info?.agentCapabilities?.sessionCapabilities?.title;
+    return title !== undefined && title !== null;
+  }
+
+  /** Gives a session the user's title, which the agent keeps in place of its own. */
+  async setTitle(session: string, title: string): Promise<void> {
+    const params: SetTitleParams = { sessionId: session, title };
+    await this.rpc.request("session/set_title", params);
   }
 
   /** The ways to sign in the agent named. */

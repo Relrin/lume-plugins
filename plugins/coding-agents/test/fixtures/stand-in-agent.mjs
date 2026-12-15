@@ -124,7 +124,12 @@ function serve() {
     mkdirSync(KEPT, { recursive: true });
     writeFileSync(
       join(KEPT, `${session.id}.json`),
-      JSON.stringify({ cwd: session.cwd, turns: session.turns, updatedAt: new Date().toISOString() }),
+      JSON.stringify({
+        cwd: session.cwd,
+        turns: session.turns,
+        ...(session.title ? { title: session.title } : {}),
+        updatedAt: new Date().toISOString(),
+      }),
     );
   };
 
@@ -514,7 +519,12 @@ function serve() {
           agentCapabilities: {
             loadSession: !args.includes("--no-load"),
             promptCapabilities: { image: true, embeddedContext: true },
-            sessionCapabilities: { list: {}, close: {}, ...(args.includes("--no-resume") ? {} : { resume: {} }) },
+            sessionCapabilities: {
+              list: {},
+              close: {},
+              ...(args.includes("--no-resume") ? {} : { resume: {} }),
+              ...(args.includes("--no-title") ? {} : { title: {} }),
+            },
           },
           agentInfo: {
             name: "stand-in-agent",
@@ -579,10 +589,20 @@ function serve() {
           throw Object.assign(new Error("there is no such session"), { code: -32002 });
         }
         const session = fresh(params.sessionId, params.cwd, kept.turns);
+        if (kept.title) session.title = kept.title;
         sessions.set(session.id, session);
         // Going on with a session gives nothing of it again; loading it gives all of it.
         if (method === "session/load") replay(session);
         return setup(session);
+      }
+      case "session/set_title": {
+        const session = sessions.get(params.sessionId);
+        if (!session) throw Object.assign(new Error("there is no such session"), { code: -32002 });
+        const title = typeof params.title === "string" ? params.title.trim() : "";
+        if (title === "") throw Object.assign(new Error("a title is some text"), { code: -32602 });
+        session.title = title;
+        keep(session);
+        return { title };
       }
       case "session/close": {
         if (!sessions.delete(params.sessionId)) {
@@ -603,7 +623,7 @@ function serve() {
         const listed = names
           .map((name) => {
             const kept = JSON.parse(readFileSync(join(KEPT, name), "utf8"));
-            return { sessionId: name.slice(0, -5), cwd: kept.cwd, updatedAt: kept.updatedAt, title: kept.turns[0]?.user };
+            return { sessionId: name.slice(0, -5), cwd: kept.cwd, updatedAt: kept.updatedAt, title: kept.title ?? kept.turns[0]?.user };
           })
           .filter((one) => !params?.cwd || one.cwd === params.cwd)
           .sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));

@@ -570,6 +570,8 @@ interface PaneRecord {
   readonly job?: string;
   /** The distribution of WSL it runs in, where it is not this machine; its folder is a path there. */
   readonly machine?: string;
+  /** The name the user gave the agent in a terminal; a chat keeps its own. */
+  readonly name?: string;
 }
 
 const PANES_KEY = "panes";
@@ -592,6 +594,7 @@ async function paneRecords(): Promise<Map<string, PaneRecord>> {
         ...text("session"),
         ...text("term"),
         ...text("machine"),
+        ...text("name"),
       });
     }
     records ??= read;
@@ -959,6 +962,8 @@ interface AgentSession {
   readonly provider?: string;
   readonly label: string;
   readonly title: string;
+  /** The title is one the user gave it. */
+  readonly named?: boolean;
   readonly state: SessionState;
   /** When it came to that state, in milliseconds since 1970. */
   readonly since: number;
@@ -1002,6 +1007,10 @@ async function agentSessions(): Promise<AgentSession[]> {
   for (const one of await terminalAgents().catch(() => [])) {
     const key = `term:${one.session}`;
     const told = terminalState(one.status, bells.get(one.session), seenAt(one.pane));
+    // Switched from a chat, it is the chat's session: the name given there holds.
+    const known = (await paneRecords()).get(one.pane);
+    const chat = known?.chat === undefined ? null : chats.about(known.chat);
+    const name = known?.name ?? (chat?.named ? chat.title : undefined);
     found.push({
       key,
       pane: one.pane,
@@ -1009,7 +1018,8 @@ async function agentSessions(): Promise<AgentSession[]> {
       kind: "terminal",
       ...(one.agent ? { agent: one.agent } : {}),
       label: namedWith(defs.find((agent) => agent.id === one.agent)?.label ?? one.program, one.place),
-      title: one.title,
+      title: name ?? one.title,
+      ...(name !== undefined ? { named: true } : {}),
       state: told.state,
       since: since.of(key, told.state, now, told.since),
       ...(one.cwd ? { cwd: one.cwd } : {}),
@@ -1039,6 +1049,7 @@ async function agentSessions(): Promise<AgentSession[]> {
       ...(status?.provider ? { provider: status.provider } : {}),
       label,
       title: about?.title ?? label,
+      ...(about?.named ? { named: true } : {}),
       state,
       since: since.of(known.chat, state, now, state === "done" ? status?.turnEndedAt : undefined),
       ...(cwd ? { cwd } : {}),
@@ -1180,6 +1191,52 @@ lume.services.export("start", async (args) => {
 // folder's machine, as a chat and in a terminal, with its mark to draw beside its name.
 // Nothing asks the user: an agent on a machine the plugin may not run programs on yet is
 // not listed, and a folder over SSH or on a server has none.
+/** What a pane's tab is called: the name the user gave its chat's session, or the agent's. */
+function tabName(chat: string | undefined, label: string): string {
+  const about = chat === undefined ? null : chats.about(chat);
+  return about?.named && about.title ? about.title : label;
+}
+
+/** The longest name the user gives a session. */
+const NAME_MAX = 120;
+
+/**
+ * Names an agent session, by its key, or takes the name away (`title` null or empty) for
+ * the agent's own. The pane's tab is named with it. A chat's agent that keeps titles is
+ * given it too, and lists the session by it: `agent` in the answer says whether it was.
+ */
+lume.services.export("rename", async (args) => {
+  const asked = record(args);
+  const key = asked["key"];
+  const given = asked["title"];
+  if (typeof key !== "string" || key === "") throw new lume.LumeError("invalid", "A session is named by its key.");
+  if (given !== undefined && given !== null && typeof given !== "string") {
+    throw new lume.LumeError("invalid", "A session's name is text.");
+  }
+  const trimmed = typeof given === "string" ? given.trim() : "";
+  if (trimmed.length > NAME_MAX) throw new lume.LumeError("too_large", `A session's name is at most ${NAME_MAX} characters.`);
+  const title = trimmed === "" ? null : trimmed;
+  const found = (await agentSessions()).find((one) => one.key === key);
+  if (!found) throw new lume.LumeError(ERRORS.noSession, "There is no such agent session.");
+  let agent = false;
+  if (found.kind === "chat") {
+    agent = await chats.rename(found.key, title);
+  } else {
+    const known = (await paneRecords()).get(found.pane);
+    const { name: _old, ...rest } = known ?? { form: "terminal" as const };
+    await setRecord(found.pane, title === null ? rest : { ...rest, name: title });
+    // A terminal switched from a chat is the chat's session: the chat takes the name too.
+    if (known?.chat !== undefined && chats.about(known.chat) !== null) {
+      agent = await chats.rename(known.chat, title).catch(() => false);
+    }
+  }
+  // Without a name of the user's, the tab is named for the agent again, as it was opened.
+  const label = agentsOf(await readConfig()).find((one) => one.id === found.agent)?.label;
+  await lume.layout.apply({ type: "pane_rename", pane: found.pane, title: title ?? label ?? null }).catch(() => {});
+  sessionsChanged();
+  return { title: title ?? "", agent } as unknown as never;
+});
+
 lume.services.export("starts", async (args) => {
   const asked = record(args);
   const there = askedElsewhere(asked);
@@ -1413,7 +1470,7 @@ async function openTerminal(
   });
   cameAt.set(opened.pane, Date.now());
   await showHeader(opened.pane, "terminal", agent.acp !== null);
-  lume.layout.apply({ type: "pane_rename", pane: opened.pane, title: agent.label }).catch(() => {});
+  lume.layout.apply({ type: "pane_rename", pane: opened.pane, title: tabName(with_.chat, agent.label) }).catch(() => {});
   showPicture(opened.pane, agent.id).catch(() => {});
   const note = profile ? skippedNote(profile, launch.skipped) : undefined;
   if (note !== undefined) lume.ui.toast(note, "warning").catch(() => {});
@@ -1570,7 +1627,7 @@ async function toUi(pane: string): Promise<void> {
     ...(there ? { machine: there.machine } : {}),
   });
   await showHeader(made, "ui", true);
-  await lume.layout.apply({ type: "pane_rename", pane: made, title: agent.label }).catch(() => {});
+  await lume.layout.apply({ type: "pane_rename", pane: made, title: tabName(chat, agent.label) }).catch(() => {});
   await showPicture(made, agent.id).catch(() => {});
   await swapIn(pane, made);
   await setRecord(pane, null);

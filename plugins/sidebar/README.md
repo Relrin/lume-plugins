@@ -38,6 +38,10 @@ the panes.
   or a terminal where there is no Coding agents add-on. On a Rex server's session it opens
   a terminal there: agents run on this PC only, and the button says so.
 - Right-click a row to pin it. Pinned rows are listed first.
+- Right-click an agent, or press F2 on it, to **rename** it in place: Enter keeps the name,
+  Escape gives it up. The name is the session's from then on, in the list and on its tab. An
+  agent that keeps titles of its own (Claude Code, for one) is given the name too, and lists
+  the session by it when you look for it later. **Use the agent's name** takes yours away.
 - **Git** (with the Git review add-on): a workspace's row says what its repository's
   branch has, in that order:
   - the branch's name;

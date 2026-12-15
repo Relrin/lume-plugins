@@ -26,7 +26,10 @@ import type {
   SetSessionConfigOptionResponse,
   SetSessionModeRequest,
 } from "@agentclientprotocol/sdk";
-import type { PromptResponse as UnstablePromptResponse } from "@agentclientprotocol/sdk/unstable";
+import type {
+  PromptResponse as UnstablePromptResponse,
+  SetSessionTitleRequest,
+} from "@agentclientprotocol/sdk/unstable";
 
 import type {
   AuthenticateParams,
@@ -46,6 +49,7 @@ import type {
   SessionUpdate,
   SetConfigParams,
   SetModeParams,
+  SetTitleParams,
   StopReason,
 } from "../src/host/acp.ts";
 
@@ -78,6 +82,7 @@ export type Asked = [
   Yes<Fits<OpenSessionParams, LoadSessionRequest>>,
   Yes<Fits<OpenSessionParams, ResumeSessionRequest>>,
   Yes<Fits<CloseSessionParams, CloseSessionRequest>>,
+  Yes<Fits<SetTitleParams, SetSessionTitleRequest>>,
   Yes<Fits<ListSessionsParams, ListSessionsRequest>>,
   Yes<Fits<PromptParams, PromptRequest>>,
   Yes<Fits<SetModeParams, SetSessionModeRequest>>,

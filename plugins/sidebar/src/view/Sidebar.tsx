@@ -774,6 +774,7 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
               {letter}
               <RenameField
                 name={space.name}
+                label={`New name for ${space.name}`}
                 onDone={(to) => {
                   setRenaming(false);
                   if (to !== null) run(CALLS.renameWorkspace, { name: space.name, to });
@@ -825,8 +826,19 @@ function SpaceRow({ row }: { row: SpaceRowData }) {
   );
 }
 
-/** A workspace's name typed in place: Enter keeps it, Escape or leaving the field gives it up. */
-function RenameField({ name, onDone }: { name: string; onDone: (to: string | null) => void }) {
+/** A name typed in place: Enter keeps it, Escape or leaving the field gives it up. */
+function RenameField({
+  name,
+  label,
+  max = 64,
+  onDone,
+}: {
+  name: string;
+  label: string;
+  /** The longest name, in characters. */
+  max?: number;
+  onDone: (to: string | null) => void;
+}) {
   const [value, setValue] = useState(name);
   const field = useRef<HTMLInputElement>(null);
   const done = useRef(false);
@@ -843,9 +855,9 @@ function RenameField({ name, onDone }: { name: string; onDone: (to: string | nul
     <input
       ref={field}
       className="sb-rename"
-      aria-label={`New name for ${name}`}
+      aria-label={label}
       value={value}
-      maxLength={64}
+      maxLength={max}
       spellCheck={false}
       onChange={(event) => setValue(event.target.value)}
       onKeyDown={(event) => {
@@ -864,12 +876,46 @@ function RenameField({ name, onDone }: { name: string; onDone: (to: string | nul
   );
 }
 
+/** What an agent's or a terminal's menu offers. */
+type ItemAction = "rename" | "unname" | "pin";
+
 function ItemRow({ row }: { row: ItemRowData }) {
   const { run } = useSide();
-  const { setUi, now } = useRows();
+  const { setUi, now, snapshot } = useRows();
   const [menu, setMenu] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const { item } = row;
   const agent = item.type === "agent";
+  // An agent is named through Coding agents, which keeps the name: a terminal has its tab's.
+  const nameable = agent && snapshot.agents === "on";
+  const items: { id: ItemAction; label: string }[] = [
+    ...(nameable ? [{ id: "rename" as const, label: "Rename…" }] : []),
+    ...(nameable && item.named === true ? [{ id: "unname" as const, label: "Use the agent's name" }] : []),
+    { id: "pin", label: row.pinned ? "Unpin" : "Pin" },
+  ];
+  const act = (id: string) => {
+    setMenu(false);
+    switch (id as ItemAction) {
+      case "rename":
+        setRenaming(true);
+        break;
+      case "unname":
+        run(CALLS.renameSession, { key: item.key, title: null });
+        break;
+      case "pin":
+        run(CALLS.pin, { key: item.key, on: !row.pinned });
+        break;
+    }
+  };
+  const keyed = (event: KeyboardEvent) => {
+    if (event.key === "F2" && nameable) {
+      event.preventDefault();
+      setRenaming(true);
+    } else if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      event.preventDefault();
+      setMenu(true);
+    }
+  };
   const reviewing = useReviewPress(row.review);
   const pick = () => {
     setUi(() => ({ chosen: null }));
@@ -891,31 +937,48 @@ function ItemRow({ row }: { row: ItemRowData }) {
       anchor={
         <div className="sb-line sb-item" data-selected={row.selected ? "" : undefined} onContextMenu={context}>
           <Guide depth={row.depth} />
-          <button
-            type="button"
-            className="sb-btn sb-item-main"
-            aria-current={row.selected ? "true" : undefined}
-            aria-pressed={row.review?.picked === true ? true : undefined}
-            data-picked={row.review?.picked === true ? "" : undefined}
-            disabled={item.pane === undefined && reviewing === null}
-            title={item.pane === undefined ? `${item.title} is shown in no pane` : item.title}
-            onClick={pick}
-          >
-            <Tile item={item} />
-            <span className="sb-title">
-              <span className={`sb-ellipsis${agent ? "" : " sb-mono sb-term-title"}`}>{item.title}</span>
-              {row.sub === undefined ? null : <span className="sb-ellipsis sb-sub">{row.sub}</span>}
+          {renaming ? (
+            <span className="sb-item-main sb-renaming">
+              <Tile item={item} />
+              <RenameField
+                name={item.title}
+                label={`New name for ${item.title}`}
+                max={120}
+                onDone={(to) => {
+                  setRenaming(false);
+                  if (to !== null) run(CALLS.renameSession, { key: item.key, title: to });
+                }}
+              />
             </span>
-            {row.pinned ? (
-              <span className="sb-pin" aria-label="Pinned">
-                <Icon name="pin" size={12} />
+          ) : (
+            <button
+              type="button"
+              className="sb-btn sb-item-main"
+              aria-current={row.selected ? "true" : undefined}
+              aria-pressed={row.review?.picked === true ? true : undefined}
+              data-picked={row.review?.picked === true ? "" : undefined}
+              disabled={item.pane === undefined && reviewing === null}
+              title={item.pane === undefined ? `${item.title} is shown in no pane` : item.title}
+              aria-haspopup="menu"
+              onClick={pick}
+              onKeyDown={keyed}
+            >
+              <Tile item={item} />
+              <span className="sb-title">
+                <span className={`sb-ellipsis${agent ? "" : " sb-mono sb-term-title"}`}>{item.title}</span>
+                {row.sub === undefined ? null : <span className="sb-ellipsis sb-sub">{row.sub}</span>}
               </span>
-            ) : null}
-            {time === null ? null : <span className="sb-mono sb-time">{time}</span>}
-            {row.needsYou ? <span className="sb-needs">Needs you</span> : null}
-            <ReviewMark review={row.review} />
-            {agent ? <Glyph state={item.state} size={item.state === "done" ? 8 : 10} /> : null}
-          </button>
+              {row.pinned ? (
+                <span className="sb-pin" aria-label="Pinned">
+                  <Icon name="pin" size={12} />
+                </span>
+              ) : null}
+              {time === null ? null : <span className="sb-mono sb-time">{time}</span>}
+              {row.needsYou ? <span className="sb-needs">Needs you</span> : null}
+              <ReviewMark review={row.review} />
+              {agent ? <Glyph state={item.state} size={item.state === "done" ? 8 : 10} /> : null}
+            </button>
+          )}
           {row.subsOpen === null ? null : (
             <button
               type="button"
@@ -931,14 +994,7 @@ function ItemRow({ row }: { row: ItemRowData }) {
         </div>
       }
     >
-      <Menu
-        label="Session"
-        items={[{ id: "pin", label: row.pinned ? "Unpin" : "Pin" }]}
-        onSelect={() => {
-          setMenu(false);
-          run(CALLS.pin, { key: item.key, on: !row.pinned });
-        }}
-      />
+      <Menu label="Session" items={items} onSelect={act} />
     </Popover>
   );
 }

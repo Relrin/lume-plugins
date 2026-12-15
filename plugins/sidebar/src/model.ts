@@ -75,6 +75,8 @@ export interface AgentIn {
   readonly provider?: string;
   readonly label: string;
   readonly title: string;
+  /** The title is one the user gave it. */
+  readonly named?: boolean;
   readonly state: ItemState;
   readonly since: number;
   readonly cwd?: string;
@@ -309,6 +311,7 @@ function agentItem(agent: AgentIn): Item {
     key: agent.key,
     type: "agent",
     title: titled(agent.title, agent.label),
+    ...(agent.named === true ? { named: true } : {}),
     state: agent.state,
     since: agent.since,
     pane: agent.pane,

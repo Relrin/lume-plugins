@@ -206,6 +206,8 @@ export interface ChatAbout {
   readonly agent?: string;
   readonly label?: string;
   readonly title?: string;
+  /** The title is one the user gave it. */
+  readonly named?: boolean;
   readonly cwd?: string;
   /** A turn is under way. */
   readonly busy: boolean;
@@ -231,6 +233,8 @@ interface Kept {
   machine?: string;
   session?: string;
   title?: string;
+  /** The title the user gave it. */
+  named?: string;
   notesDue?: boolean;
   blocks: Block[];
 }
@@ -339,6 +343,26 @@ export class Chats {
     }, LINGER_MS);
   }
 
+  /**
+   * Gives a conversation the user's title, by its id, or takes it away for the agent's.
+   * Where the agent keeps titles, it is given the title too, and lists the session by it;
+   * the answer says whether it was. A title taken away stays with the agent.
+   */
+  async rename(id: string, title: string | null): Promise<boolean> {
+    const chat = this.chats.get(id);
+    if (!chat) fail(ERRORS.noSession, "There is no such conversation.");
+    chat.conv.name(title);
+    this.touch(chat);
+    const client = chat.running?.client;
+    if (title === null || !chat.session || chat.follow !== null || !client?.canTitle) return false;
+    try {
+      await client.setTitle(chat.session, title);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   of(instance: string): Chat {
     const id = this.shown.get(instance);
     const chat = id === undefined ? undefined : this.chats.get(id);
@@ -381,6 +405,7 @@ export class Chats {
     return {
       ...(chat.agent ? { agent: chat.agent.id, label: chat.agent.label } : {}),
       ...(chat.conv.offer.title ? { title: chat.conv.offer.title } : {}),
+      ...(chat.conv.named !== null ? { named: true } : {}),
       ...(chat.cwd ? { cwd: chat.cwd } : {}),
       busy: chat.phase === "working" || chat.phase === "starting" || chat.follow?.busy === true,
       // One that follows a terminal's session takes nothing: the terminal does.
@@ -1013,10 +1038,7 @@ export class Chats {
       // as when it was opened to be read, is not.
       if (chat.conv.adopt(sink.blocks, now) && !first) follow.changedAt = now;
       const title = sink.offer.title;
-      if (title && title !== chat.conv.offer.title) {
-        chat.conv.offer.title = title;
-        chat.conv.offerChanged = true;
-      }
+      if (title) chat.conv.agentSaid(title);
       if (first) {
         chat.conv.setup(setup);
         chat.phase = "ready";
@@ -1184,7 +1206,8 @@ export class Chats {
     chat.fromTerminal = state.fromTerminal === true;
     chat.notesDue = kept?.notesDue === true;
     if (kept && Array.isArray(kept.blocks)) chat.conv = new Conversation(kept.blocks);
-    if (kept?.title) chat.conv.offer.title = kept.title;
+    if (kept?.title) chat.conv.agentSaid(kept.title);
+    if (kept?.named) chat.conv.name(kept.named);
     chat.loaded = true;
   }
 
@@ -1197,7 +1220,7 @@ export class Chats {
       lume.timers.clearTimeout(chat.saveTimer);
       chat.saveTimer = null;
     }
-    if (!chat.loaded || (chat.conv.blocks.length === 0 && !chat.session)) return;
+    if (!chat.loaded || (chat.conv.blocks.length === 0 && !chat.session && chat.conv.named === null)) return;
     let blocks = chat.conv.blocks.map(settled);
     let text = "";
     for (;;) {
@@ -1207,7 +1230,8 @@ export class Chats {
         ...(chat.cwd ? { cwd: chat.cwd } : {}),
         ...(chat.machine ? { machine: chat.machine } : {}),
         ...(chat.session ? { session: chat.session } : {}),
-        ...(chat.conv.offer.title ? { title: chat.conv.offer.title } : {}),
+        ...(chat.conv.agentTitle ? { title: chat.conv.agentTitle } : {}),
+        ...(chat.conv.named !== null ? { named: chat.conv.named } : {}),
         ...(chat.notesDue ? { notesDue: true } : {}),
         blocks,
       };
