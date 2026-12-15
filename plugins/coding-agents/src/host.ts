@@ -409,6 +409,20 @@ const onSession = new Map<string, string>();
 /** When each terminal came to the agent's session it is on, by pane: the later of two on one session is the second. */
 const cameAt = new Map<string, number>();
 
+/**
+ * When the program in front of each terminal started, by the terminal's session, as far
+ * as was seen while the plugin ran: what its shell said it started, or what came to the
+ * front. `resumes` says the command line asked to go on with an earlier conversation.
+ * A session that was there before the plugin started is not known here.
+ */
+const startedAt = new Map<string, { at: number; resumes: boolean; line: boolean }>();
+
+/** When each session was first heard of while it ran, by session; 0 for one that was there before the plugin. */
+const heardAt = new Map<string, number>();
+
+/** The arguments of a command line that go on with an earlier conversation. */
+const RESUMING = /(^|\s)(-c|--continue|-r|--resume|--session|--session-id)(\s|=|$)/;
+
 /** The programs whose process may be Claude Code's own: its program, or what runs it as a script. */
 const CLAUDE_HOSTS = new Set(["claude", "node", "bun"]);
 /** How often the sessions of the programs of Claude Code that run are looked at again. */
@@ -528,6 +542,11 @@ function noteLine(session: string, kind: string, details: unknown): boolean {
   const before = lines.get(session);
   if (program !== undefined) lines.set(session, program);
   else if (kind !== "state" || told["command"] !== undefined) lines.delete(session);
+  if (kind === "command_started" && program !== undefined && typeof line === "string") {
+    startedAt.set(session, { at: Date.now(), resumes: RESUMING.test(line), line: true });
+  } else if (kind === "command_finished" || (kind === "state" && program === undefined && told["command"] !== undefined)) {
+    startedAt.delete(session);
+  }
   return lines.get(session) !== before;
 }
 
@@ -785,6 +804,8 @@ function chatViewGone(pane: string): void {
 }
 
 lume.sessions.onEvent((report) => {
+  // A session first heard of by a state report was there before the plugin started.
+  if (!heardAt.has(report.session)) heardAt.set(report.session, report.kind === "state" ? 0 : Date.now());
   if (report.kind === "command_started" || report.kind === "command_finished" || report.kind === "state") {
     if (noteLine(report.session, report.kind, report.details)) offerSoon();
   }
@@ -792,6 +813,10 @@ lume.sessions.onEvent((report) => {
   if (report.kind === "foreground") {
     const details = report.details as { name?: string } | null;
     if (typeof details?.name === "string" && details.name !== "") {
+      // What comes to the front without its shell saying it started it began just now.
+      if (front.get(report.session) !== details.name && startedAt.get(report.session)?.line !== true) {
+        startedAt.set(report.session, { at: Date.now(), resumes: false, line: false });
+      }
       front.set(report.session, details.name);
     } else {
       front.delete(report.session);
@@ -800,6 +825,8 @@ lume.sessions.onEvent((report) => {
   } else if (report.kind === "exit") {
     front.delete(report.session);
     lines.delete(report.session);
+    startedAt.delete(report.session);
+    heardAt.delete(report.session);
     livePids.delete(report.session);
     onSession.delete(report.session);
     if (report.pane !== undefined) cameAt.delete(report.pane);
@@ -1596,6 +1623,7 @@ async function toUi(pane: string): Promise<void> {
   const cwd = folder ?? running?.cwd ?? known?.cwd ?? (await folderHere());
   // The session the agent itself last said it is on, or the one it was opened with.
   const session = (running ? onSession.get(running.session) : undefined) ?? known?.session;
+  const began = session === undefined && running ? await agentBegan(running) : undefined;
   const ok = await lume.ui.confirm(
     `Show ${agent.label} as a chat?`,
     session || canResume(agent)
@@ -1615,6 +1643,7 @@ async function toUi(pane: string): Promise<void> {
     ...(session ? { session } : {}),
     ...(there ? { machine: there.machine } : {}),
     fromTerminal: true,
+    ...(began !== undefined ? { terminalStarted: began } : {}),
   };
   const applied = record(
     await lume.layout.apply({
@@ -1642,6 +1671,20 @@ async function toUi(pane: string): Promise<void> {
   await swapIn(pane, made);
   await setRecord(pane, null);
   offerSoon();
+}
+
+/**
+ * When the agent in a terminal started, where that was seen: what its shell said it
+ * started, or the terminal itself where the agent is its program. Nothing where it is
+ * not known, or where the command line went on with an earlier conversation.
+ */
+async function agentBegan(running: TerminalAgent): Promise<number | undefined> {
+  const started = startedAt.get(running.session);
+  if (started) return started.resumes ? undefined : started.at;
+  const entry = (await lume.sessions.list().catch(() => [])).find((one) => one.session === running.session);
+  const heard = heardAt.get(running.session);
+  if (entry && plain(entry.program) === running.program && heard !== undefined && heard > 0) return heard;
+  return undefined;
 }
 
 /** Brings a pane to the front, in whichever tab it is. */

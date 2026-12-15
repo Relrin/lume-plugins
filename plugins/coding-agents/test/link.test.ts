@@ -269,6 +269,25 @@ describe("going on with a conversation", () => {
     expect(before.conv.blocks[1]).toMatchObject({ t: "text", md: "Done: the rounding is fixed." });
   });
 
+  it("takes the folder's latest conversation for a terminal's only if it went on since the agent started there", async () => {
+    const before = await kept(agent());
+    // The terminal's agent started before the conversation went on: it is the terminal's.
+    const older = await start(agent());
+    expect(await older.open({ fromTerminal: true, terminalStarted: Date.now() - 60_000 })).toMatchObject({
+      kind: "ready",
+      how: "load",
+      session: before.session,
+    });
+    await older.link.stop("the test goes on");
+    // It started after: nothing was said in the terminal yet, so the chat is a new one, unannounced.
+    const fresh = await start(agent());
+    const opened = await fresh.open({ fromTerminal: true, terminalStarted: Date.now() + 60_000 });
+    expect(opened).toMatchObject({ kind: "ready", how: "new" });
+    expect(opened.kind === "ready" && opened.session).not.toBe(before.session);
+    expect(opened.kind === "ready" && opened.note).toBeUndefined();
+    expect(fresh.conv.blocks).toEqual([]);
+  });
+
   it("loads with an agent that cannot go on as it stands", async () => {
     const before = await kept(agent());
     const o = await start(agent(["--no-resume"]), before.conv);

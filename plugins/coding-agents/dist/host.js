@@ -2766,6 +2766,13 @@
 			this.failed = failed;
 		}
 	};
+	/** How far the agent's clock may be from this one's, in milliseconds. */
+	var CLOCK_SLACK_MS = 2e3;
+	/** Whether a conversation the agent last changed at `updated` went on since `started`. */
+	function wentOnSince(updated, started) {
+		const at = typeof updated === "string" ? Date.parse(updated) : NaN;
+		return Number.isFinite(at) && at >= started - CLOCK_SLACK_MS;
+	}
 	function messageOf$4(error) {
 		return error instanceof Error ? error.message : String(error);
 	}
@@ -2805,8 +2812,11 @@
 			let note;
 			let session = want.session;
 			if (!session && want.fromTerminal && client.canList && client.canLoad) {
-				session = (await ask(() => client.listSessions(cwd))).sessions[0]?.sessionId;
-				if (!session) note = "No earlier conversation of this agent was found in this folder, so this one is new.";
+				const latest = (await ask(() => client.listSessions(cwd))).sessions[0];
+				if (want.terminalStarted === void 0) {
+					session = latest?.sessionId;
+					if (!session) note = "No earlier conversation of this agent was found in this folder, so this one is new.";
+				} else if (latest && wentOnSince(latest.updatedAt, want.terminalStarted)) session = latest.sessionId;
 			} else if (!session && want.fromTerminal) note = `${want.label} cannot hand a conversation over from its terminal, so this one is new.`;
 			const resumeFirst = had && !want.fromTerminal;
 			let failed = "";
@@ -2987,6 +2997,7 @@
 			} else if (state?.fromTerminal === true && chat.follow) this.goOn(chat, state.session);
 			else if (state?.fromTerminal === true && !chat.running) {
 				chat.fromTerminal = true;
+				chat.terminalStarted = state.terminalStarted;
 				if (state.session) chat.session = state.session;
 			}
 			this.attach(chat, instance);
@@ -3713,6 +3724,7 @@
 				machine: void 0,
 				session: void 0,
 				fromTerminal: false,
+				terminalStarted: void 0,
 				conv: new Conversation(),
 				phase: "choose",
 				problem: void 0,
@@ -3768,6 +3780,7 @@
 			chat.machine = there;
 			chat.session = state.session ?? kept?.session;
 			chat.fromTerminal = state.fromTerminal === true;
+			chat.terminalStarted = chat.fromTerminal && typeof state.terminalStarted === "number" ? state.terminalStarted : void 0;
 			chat.notesDue = kept?.notesDue === true;
 			if (kept && Array.isArray(kept.blocks)) chat.conv = new Conversation(kept.blocks);
 			if (kept?.title) chat.conv.agentSaid(kept.title);
@@ -4082,6 +4095,7 @@
 					cwd,
 					...chat.session !== void 0 ? { session: chat.session } : {},
 					fromTerminal: chat.fromTerminal,
+					...chat.fromTerminal && chat.terminalStarted !== void 0 ? { terminalStarted: chat.terminalStarted } : {},
 					label: agent.label,
 					...signInWith !== void 0 ? { signInWith } : {}
 				}, {
@@ -5439,6 +5453,17 @@
 	var onSession = /* @__PURE__ */ new Map();
 	/** When each terminal came to the agent's session it is on, by pane: the later of two on one session is the second. */
 	var cameAt = /* @__PURE__ */ new Map();
+	/**
+	* When the program in front of each terminal started, by the terminal's session, as far
+	* as was seen while the plugin ran: what its shell said it started, or what came to the
+	* front. `resumes` says the command line asked to go on with an earlier conversation.
+	* A session that was there before the plugin started is not known here.
+	*/
+	var startedAt = /* @__PURE__ */ new Map();
+	/** When each session was first heard of while it ran, by session; 0 for one that was there before the plugin. */
+	var heardAt = /* @__PURE__ */ new Map();
+	/** The arguments of a command line that go on with an earlier conversation. */
+	var RESUMING = /(^|\s)(-c|--continue|-r|--resume|--session|--session-id)(\s|=|$)/;
 	/** The programs whose process may be Claude Code's own: its program, or what runs it as a script. */
 	var CLAUDE_HOSTS = /* @__PURE__ */ new Set([
 		"claude",
@@ -5554,6 +5579,12 @@
 		const before = lines.get(session);
 		if (program !== void 0) lines.set(session, program);
 		else if (kind !== "state" || told["command"] !== void 0) lines.delete(session);
+		if (kind === "command_started" && program !== void 0 && typeof line === "string") startedAt.set(session, {
+			at: Date.now(),
+			resumes: RESUMING.test(line),
+			line: true
+		});
+		else if (kind === "command_finished" || kind === "state" && program === void 0 && told["command"] !== void 0) startedAt.delete(session);
 		return lines.get(session) !== before;
 	}
 	/** The terminals opened to sign in to an agent, by session: the conversation that waits, and the pane. */
@@ -5768,18 +5799,27 @@
 		}, 600);
 	}
 	lume.sessions.onEvent((report) => {
+		if (!heardAt.has(report.session)) heardAt.set(report.session, report.kind === "state" ? 0 : Date.now());
 		if (report.kind === "command_started" || report.kind === "command_finished" || report.kind === "state") {
 			if (noteLine(report.session, report.kind, report.details)) offerSoon();
 		}
 		if (report.kind === "foreground" || report.kind === "state") notePid(report.session, report.kind, report.details);
 		if (report.kind === "foreground") {
 			const details = report.details;
-			if (typeof details?.name === "string" && details.name !== "") front.set(report.session, details.name);
-			else front.delete(report.session);
+			if (typeof details?.name === "string" && details.name !== "") {
+				if (front.get(report.session) !== details.name && startedAt.get(report.session)?.line !== true) startedAt.set(report.session, {
+					at: Date.now(),
+					resumes: false,
+					line: false
+				});
+				front.set(report.session, details.name);
+			} else front.delete(report.session);
 			offerSoon();
 		} else if (report.kind === "exit") {
 			front.delete(report.session);
 			lines.delete(report.session);
+			startedAt.delete(report.session);
+			heardAt.delete(report.session);
 			livePids.delete(report.session);
 			onSession.delete(report.session);
 			if (report.pane !== void 0) cameAt.delete(report.pane);
@@ -6447,6 +6487,7 @@
 		if (there && folder === void 0) fail(ERRORS.noFolder, `The terminal on ${there.label} has not said which folder it is in.`);
 		const cwd = folder ?? running?.cwd ?? known?.cwd ?? await folderHere();
 		const session = (running ? onSession.get(running.session) : void 0) ?? known?.session;
+		const began = session === void 0 && running ? await agentBegan(running) : void 0;
 		if (!await lume.ui.confirm(`Show ${agent.label} as a chat?`, session || canResume(agent) ? "The agent's program in this terminal is ended, and the chat goes on with its conversation where the agent can hand it over." : "The agent's program in this terminal is ended. This agent cannot hand its conversation over, so the chat starts a new one.", { confirm: "Show as chat" })) return;
 		const chat = (session ? chats.followerOf(agent.id, session) : void 0) ?? known?.chat;
 		const state = {
@@ -6456,7 +6497,8 @@
 			cwd,
 			...session ? { session } : {},
 			...there ? { machine: there.machine } : {},
-			fromTerminal: true
+			fromTerminal: true,
+			...began !== void 0 ? { terminalStarted: began } : {}
 		};
 		const made = record(record(await lume.layout.apply({
 			type: "split",
@@ -6489,6 +6531,18 @@
 		await swapIn(pane, made);
 		await setRecord(pane, null);
 		offerSoon();
+	}
+	/**
+	* When the agent in a terminal started, where that was seen: what its shell said it
+	* started, or the terminal itself where the agent is its program. Nothing where it is
+	* not known, or where the command line went on with an earlier conversation.
+	*/
+	async function agentBegan(running) {
+		const started = startedAt.get(running.session);
+		if (started) return started.resumes ? void 0 : started.at;
+		const entry = (await lume.sessions.list().catch(() => [])).find((one) => one.session === running.session);
+		const heard = heardAt.get(running.session);
+		if (entry && plain(entry.program) === running.program && heard !== void 0 && heard > 0) return heard;
 	}
 	/** Brings a pane to the front, in whichever tab it is. */
 	async function goToPane(pane) {

@@ -117,6 +117,8 @@ interface Chat {
   machine: string | undefined;
   session: string | undefined;
   fromTerminal: boolean;
+  /** When the agent's program started in the terminal the chat comes from, where that is known. */
+  terminalStarted: number | undefined;
   conv: Conversation;
   phase: Phase;
   problem: Meta["problem"];
@@ -316,6 +318,7 @@ export class Chats {
     } else if (state?.fromTerminal === true && !chat.running) {
       // It was let go of for the agent's terminal, and comes back from there.
       chat.fromTerminal = true;
+      chat.terminalStarted = state.terminalStarted;
       if (state.session) chat.session = state.session;
     }
     this.attach(chat, instance);
@@ -1139,6 +1142,7 @@ export class Chats {
       machine: undefined,
       session: undefined,
       fromTerminal: false,
+      terminalStarted: undefined,
       conv: new Conversation(),
       phase: "choose",
       problem: undefined,
@@ -1204,6 +1208,7 @@ export class Chats {
     chat.machine = there;
     chat.session = state.session ?? kept?.session;
     chat.fromTerminal = state.fromTerminal === true;
+    chat.terminalStarted = chat.fromTerminal && typeof state.terminalStarted === "number" ? state.terminalStarted : undefined;
     chat.notesDue = kept?.notesDue === true;
     if (kept && Array.isArray(kept.blocks)) chat.conv = new Conversation(kept.blocks);
     if (kept?.title) chat.conv.agentSaid(kept.title);
@@ -1564,6 +1569,7 @@ export class Chats {
           cwd,
           ...(chat.session !== undefined ? { session: chat.session } : {}),
           fromTerminal: chat.fromTerminal,
+          ...(chat.fromTerminal && chat.terminalStarted !== undefined ? { terminalStarted: chat.terminalStarted } : {}),
           label: agent.label,
           ...(signInWith !== undefined ? { signInWith } : {}),
         },

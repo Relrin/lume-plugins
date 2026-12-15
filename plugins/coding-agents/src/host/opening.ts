@@ -15,6 +15,13 @@ export interface Wanted {
   session?: string;
   /** The conversation comes from the agent's terminal, where it may have gone on. */
   fromTerminal: boolean;
+  /**
+   * When the agent's program started in that terminal, in milliseconds since the epoch,
+   * where it is known. Without a session, the agent's latest conversation in the folder
+   * is taken for the terminal's only if it went on since then: one that is older is
+   * another terminal's, and the terminal's own had nothing said in it yet.
+   */
+  terminalStarted?: number;
   /** The agent's name, for what is said about it. */
   label: string;
   /** The way to sign in the user picked, where the agent names several. */
@@ -53,6 +60,15 @@ class SignIn extends Error {
   ) {
     super("the agent wants the user to sign in");
   }
+}
+
+/** How far the agent's clock may be from this one's, in milliseconds. */
+const CLOCK_SLACK_MS = 2_000;
+
+/** Whether a conversation the agent last changed at `updated` went on since `started`. */
+export function wentOnSince(updated: string | null | undefined, started: number): boolean {
+  const at = typeof updated === "string" ? Date.parse(updated) : Number.NaN;
+  return Number.isFinite(at) && at >= started - CLOCK_SLACK_MS;
 }
 
 function messageOf(error: unknown): string {
@@ -99,8 +115,13 @@ export async function openSession(client: AcpClient, want: Wanted, host: OpenHos
     let session = want.session;
 
     if (!session && want.fromTerminal && client.canList && client.canLoad) {
-      session = (await ask(() => client.listSessions(cwd))).sessions[0]?.sessionId;
-      if (!session) note = "No earlier conversation of this agent was found in this folder, so this one is new.";
+      const latest = (await ask(() => client.listSessions(cwd))).sessions[0];
+      if (want.terminalStarted === undefined) {
+        session = latest?.sessionId;
+        if (!session) note = "No earlier conversation of this agent was found in this folder, so this one is new.";
+      } else if (latest && wentOnSince(latest.updatedAt, want.terminalStarted)) {
+        session = latest.sessionId;
+      }
     } else if (!session && want.fromTerminal) {
       note = `${want.label} cannot hand a conversation over from its terminal, so this one is new.`;
     }

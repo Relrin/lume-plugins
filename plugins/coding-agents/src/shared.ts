@@ -645,6 +645,12 @@ export interface ChatState {
   readonly draft?: string;
   /** The conversation came from the agent's terminal, whose conversation is wanted. */
   readonly fromTerminal?: boolean;
+  /**
+   * When the agent's program started in that terminal, in milliseconds since the epoch,
+   * where that is known and the terminal's session is not: only a conversation of the
+   * agent's that went on since then can be the terminal's.
+   */
+  readonly terminalStarted?: number;
   /** The name of a first message the plugin's code holds for it, said once it is ready. */
   readonly kick?: string;
   /**
