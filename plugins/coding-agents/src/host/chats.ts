@@ -465,9 +465,10 @@ export class Chats {
     const session = chat.session;
     const run = chat.run;
     running.client.prompt(session, prompt).then(
-      (reason) => {
+      ({ reason, ...took }) => {
         if (chat.run !== run) return;
         const at = Date.now();
+        chat.conv.took(took);
         chat.conv.endTurn(at, reason === "cancelled");
         if (reason === "cancelled") chat.conv.note("Stopped.", "info", at);
         else if (reason === "max_tokens") chat.conv.note("The answer was cut off: it reached the model's limit.", "warn", at);

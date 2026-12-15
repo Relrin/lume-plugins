@@ -26,6 +26,7 @@ import type {
   SetSessionConfigOptionResponse,
   SetSessionModeRequest,
 } from "@agentclientprotocol/sdk";
+import type { PromptResponse as UnstablePromptResponse } from "@agentclientprotocol/sdk/unstable";
 
 import type {
   AuthenticateParams,
@@ -63,6 +64,7 @@ export type Real = [
   No<IsAny<SessionNotification>>,
   No<IsAny<SessionConfigOption>>,
   No<IsAny<SdkAuthMethod>>,
+  No<IsAny<UnstablePromptResponse>>,
   // And the checks tell a wrong shape from a right one.
   No<Fits<{ sessionId: number }, CloseSessionRequest>>,
   No<Fits<{ sessionId: string; configId: string; type: "boolean"; value: number }, SetSessionConfigOptionRequest>>,
@@ -92,6 +94,13 @@ export type Answered = [
   Yes<Fits<ResumeSessionResponse, SessionSetup>>,
   Yes<Fits<ListSessionsResponse["sessions"][number], SessionInfo>>,
   Yes<Fits<PromptResponse["stopReason"], StopReason>>,
+  // A turn's tokens are read by these names, which the protocol has not settled yet.
+  Yes<
+    Fits<
+      "inputTokens" | "outputTokens" | "totalTokens" | "thoughtTokens" | "cachedReadTokens" | "cachedWriteTokens",
+      keyof NonNullable<UnstablePromptResponse["usage"]>
+    >
+  >,
   Yes<Fits<SessionConfigOption, ConfigOption>>,
   Yes<Fits<SetSessionConfigOptionResponse["configOptions"], ConfigOption[]>>,
   Yes<Fits<RequestPermissionRequest, PermissionRequest>>,

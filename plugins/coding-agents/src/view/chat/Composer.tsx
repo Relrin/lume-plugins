@@ -6,7 +6,7 @@
 import { useView } from "@lume/plugin-kit";
 import { type ClipboardEvent, type KeyboardEvent, type MouseEvent, useCallback, useEffect, useRef, useState } from "react";
 
-import { type Attachment, CALLS, type FileHit, type Meta } from "../../shared.ts";
+import { type Attachment, type Block, CALLS, type FileHit, type Meta } from "../../shared.ts";
 import { cx, Icon } from "../common.tsx";
 import { ContextPanel, fillOf, Ring } from "./pickers/ContextMeter.tsx";
 import { Menu, Options } from "./pickers/Menu.tsx";
@@ -30,6 +30,7 @@ function stillMotion(): boolean {
 
 export function Composer({
   meta,
+  blocks,
   actions,
   draft,
   setDraft,
@@ -37,6 +38,8 @@ export function Composer({
   warnedBefore,
 }: {
   meta: Meta;
+  /** The conversation, for what fills the context. */
+  blocks: readonly Block[];
   actions: ChatActions;
   /** The warning about a mode that asks nothing was put away before, in this view or another. */
   warnedBefore: boolean;
@@ -408,7 +411,7 @@ export function Composer({
         ) : null}
         {pop === "context" && usage && fill ? (
           <Menu side="right" label="Context usage" role="dialog" onClose={dismiss} entered={byPointer} leaving={leaving}>
-            <ContextPanel usage={usage} fill={fill} model={model?.name} />
+            <ContextPanel usage={usage} fill={fill} model={model?.name} blocks={blocks} />
           </Menu>
         ) : null}
         {pop === "model" ? (

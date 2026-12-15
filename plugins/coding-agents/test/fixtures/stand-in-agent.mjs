@@ -641,7 +641,29 @@ function serve() {
         const stopReason = await turn(session, text);
         session.turns.push({ user: text, agent: stopReason === "cancelled" ? "(stopped)" : "Done: the rounding is fixed." });
         keep(session);
-        return { stopReason };
+        // What the turn took, as Claude's adapter says it: the protocol's split, and by
+        // model under `_meta.quota`, a small model's share being a subagent's.
+        const count = (input, cachedInputTokens, outputTokens) => ({
+          inputTokens: input,
+          cachedInputTokens,
+          cachedWriteTokens: 1_200,
+          outputTokens,
+          reasoningOutputTokens: 0,
+          totalTokens: input + cachedInputTokens + 1_200 + outputTokens,
+        });
+        return {
+          stopReason,
+          usage: { inputTokens: 2_400, cachedReadTokens: 48_000, cachedWriteTokens: 1_200, outputTokens: 900, totalTokens: 52_500 },
+          _meta: {
+            quota: {
+              token_count: count(2_400, 48_000, 900),
+              model_usage: [
+                { model: "stand-in-large", token_count: count(2_400, 48_000, 900) },
+                { model: "stand-in-small", token_count: count(3_000, 0, 400) },
+              ],
+            },
+          },
+        };
       }
       default:
         throw Object.assign(new Error(`${method} is not offered`), { code: -32601 });

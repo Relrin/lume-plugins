@@ -11,6 +11,7 @@
  */
 
 import { RpcFailure, RpcPeer, unsupported } from "./rpc.ts";
+import { type Took, tookOf } from "./tokens.ts";
 
 /** The protocol's version this client speaks. */
 export const PROTOCOL = 1;
@@ -209,6 +210,11 @@ export interface SessionPage {
 
 export type StopReason = "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled";
 
+/** How a turn ended, and what it took where the agent says. */
+export interface Turned extends Took {
+  readonly reason: StopReason;
+}
+
 /** What the agent says without being asked. */
 export interface AcpListener {
   update(session: string, update: SessionUpdate): void;
@@ -369,10 +375,10 @@ export class AcpClient {
     };
   }
 
-  async prompt(session: string, prompt: ContentBlock[]): Promise<StopReason> {
+  async prompt(session: string, prompt: ContentBlock[]): Promise<Turned> {
     const params: PromptParams = { sessionId: session, prompt };
     const answer = await this.rpc.request<{ stopReason?: StopReason }>("session/prompt", params);
-    return answer?.stopReason ?? "end_turn";
+    return { reason: answer?.stopReason ?? "end_turn", ...tookOf(answer) };
   }
 
   cancel(session: string): void {

@@ -1423,6 +1423,100 @@
 			message: `${method} is not offered`
 		});
 	}
+	// src/host/tokens.ts
+	function count(value) {
+		return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
+	}
+	function record$2(value) {
+		return typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
+	}
+	/** Keeps the counts that are there, under our names. */
+	function tokens(pairs) {
+		const out = {};
+		for (const [key, value] of pairs) {
+			const n = count(value);
+			if (n !== void 0) out[key] = n;
+		}
+		return Object.keys(out).length > 0 ? out : void 0;
+	}
+	/** The protocol's split of a turn's tokens. */
+	function fromUsage(usage) {
+		return tokens([
+			["input", usage["inputTokens"]],
+			["cacheRead", usage["cachedReadTokens"]],
+			["cacheWrite", usage["cachedWriteTokens"]],
+			["output", usage["outputTokens"]],
+			["thought", usage["thoughtTokens"]],
+			["total", usage["totalTokens"]]
+		]);
+	}
+	/** The same split, as `_meta.quota.token_count` words it. */
+	function fromQuota(counted) {
+		return tokens([
+			["input", counted["inputTokens"]],
+			["cacheRead", counted["cachedInputTokens"]],
+			["cacheWrite", counted["cachedWriteTokens"]],
+			["output", counted["outputTokens"]],
+			["thought", counted["reasoningOutputTokens"]],
+			["total", counted["totalTokens"]]
+		]);
+	}
+	/** A total where the agent gave none: the parts, which do not overlap where it gives them all. */
+	function totalOf(given) {
+		return given.total ?? (given.input ?? 0) + (given.cacheRead ?? 0) + (given.cacheWrite ?? 0) + (given.output ?? 0);
+	}
+	/** What the answer to a prompt says the turn took. */
+	function tookOf(answer) {
+		const given = record$2(answer);
+		if (!given) return {};
+		const usage = record$2(given["usage"]);
+		const quota = record$2(record$2(given["_meta"])?.["quota"]);
+		const counted = record$2(quota?.["token_count"]);
+		const turn = (usage ? fromUsage(usage) : void 0) ?? (counted ? fromQuota(counted) : void 0);
+		const models = [];
+		for (const one of Array.isArray(quota?.["model_usage"]) ? quota["model_usage"] : []) {
+			const row = record$2(one);
+			const model = row?.["model"];
+			const split = record$2(row?.["token_count"]);
+			if (typeof model !== "string" || model === "" || !split) continue;
+			const total = totalOf(fromQuota(split) ?? {});
+			if (total > 0) models.push({
+				model,
+				total
+			});
+		}
+		return {
+			...turn ? { tokens: turn } : {},
+			...models.length > 0 ? { models } : {}
+		};
+	}
+	/** Two counts of tokens together; a count only one of them has is kept as it is. */
+	function addTokens(a, b) {
+		if (!a) return b;
+		const out = {};
+		for (const key of [
+			"input",
+			"cacheRead",
+			"cacheWrite",
+			"output",
+			"thought",
+			"total"
+		]) {
+			const x = a[key];
+			const y = b[key];
+			if (x !== void 0 || y !== void 0) out[key] = (x ?? 0) + (y ?? 0);
+		}
+		return out;
+	}
+	/** Two tallies by model together, largest first. */
+	function addModels(a, b) {
+		const all = /* @__PURE__ */ new Map();
+		for (const one of [...a ?? [], ...b]) all.set(one.model, (all.get(one.model) ?? 0) + one.total);
+		return [...all].map(([model, total]) => ({
+			model,
+			total
+		})).sort((x, y) => y.total - x.total);
+	}
 	var CAPABILITIES = {
 		fs: {
 			readTextFile: false,
@@ -1559,7 +1653,11 @@
 				sessionId: session,
 				prompt
 			};
-			return (await this.rpc.request("session/prompt", params))?.stopReason ?? "end_turn";
+			const answer = await this.rpc.request("session/prompt", params);
+			return {
+				reason: answer?.stopReason ?? "end_turn",
+				...tookOf(answer)
+			};
 		}
 		cancel(session) {
 			this.rpc.notify("session/cancel", { sessionId: session });
@@ -1939,7 +2037,7 @@
 				}
 				case "usage_update": {
 					const told = update;
-					const usage = {};
+					const usage = { ...this.offer.usage };
 					if (typeof told.used === "number") usage.used = told.used;
 					if (typeof told.size === "number") usage.size = told.size;
 					if (typeof told.cost?.amount === "number") usage.cost = `${told.cost.amount.toFixed(2)} ${typeof told.cost.currency === "string" ? told.cost.currency : ""}`.trim();
@@ -2054,6 +2152,18 @@
 			};
 		}
 		/** The turn is over: nothing is being written any more, and nothing still runs. */
+		/** What a finished turn took, where the agent said: the turn's own, and all turns' together. */
+		took(took) {
+			if (!took.tokens && !took.models) return;
+			const usage = { ...this.offer.usage };
+			if (took.tokens) {
+				usage.turn = took.tokens;
+				usage.spent = addTokens(usage.spent, took.tokens);
+			}
+			if (took.models) usage.models = addModels(usage.models, took.models);
+			this.offer.usage = usage;
+			this.offerChanged = true;
+		}
 		endTurn(now, stopped) {
 			this.finish(now);
 			for (const block of this.blocks) if (block.t === "tool" && (block.status === "run" || block.status === "pending")) {
@@ -2992,9 +3102,10 @@
 			this.touch(chat);
 			const session = chat.session;
 			const run = chat.run;
-			running.client.prompt(session, prompt).then((reason) => {
+			running.client.prompt(session, prompt).then(({ reason, ...took }) => {
 				if (chat.run !== run) return;
 				const at = Date.now();
+				chat.conv.took(took);
 				chat.conv.endTurn(at, reason === "cancelled");
 				if (reason === "cancelled") chat.conv.note("Stopped.", "info", at);
 				else if (reason === "max_tokens") chat.conv.note("The answer was cut off: it reached the model's limit.", "warn", at);
@@ -4579,7 +4690,7 @@
 					text: prompt
 				});
 				run.asking = true;
-				const reason = await link.client.prompt(opened.session, said);
+				const { reason } = await link.client.prompt(opened.session, said);
 				run.asking = false;
 				if (over()) return;
 				if (reason === "cancelled") this.finish(run, "cancelled", { stop: reason });

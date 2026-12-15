@@ -1628,6 +1628,8 @@
   max-width: min(330px, calc(100cqw - 8px));
   max-height: min(420px, 60vh);
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ca-line) transparent;
   padding: 6px;
   border-radius: 12px;
   background: var(--lume-color-popover, var(--ca-raise));
@@ -2386,7 +2388,19 @@
   color: var(--lume-color-text);
 }
 
+/* What fills the context: a part of the bar, and a dot of the same colour, for each. */
+.ca-ctx {
+  --ca-part-agent: color-mix(in srgb, var(--lume-color-text-muted) 55%, var(--lume-color-surface));
+  --ca-part-you: var(--lume-color-tab-teal, var(--lume-color-accent));
+  --ca-part-answers: var(--lume-color-tab-blue, var(--lume-color-status-info));
+  --ca-part-tools: var(--lume-color-tab-purple, var(--lume-color-accent));
+  width: 290px;
+  max-width: 100%;
+}
+
 .ca-cbar {
+  display: flex;
+  gap: 1px;
   height: 8px;
   border-radius: 4px;
   overflow: hidden;
@@ -2395,26 +2409,62 @@
 }
 
 .ca-cbar span {
-  display: block;
+  flex-shrink: 0;
   height: 100%;
-  border-radius: 4px;
-  background: var(--lume-color-accent);
   transition: width 240ms var(--ca-ease);
 }
 
-.ca-cbar[data-tone="filling"] span,
-.ca-cdot[data-tone="filling"] {
-  background: var(--ca-warn);
+.ca-cbar [data-part="agent"],
+.ca-cdot[data-part="agent"] {
+  background: var(--ca-part-agent);
 }
 
-.ca-cbar[data-tone="full"] span,
-.ca-cdot[data-tone="full"] {
-  background: var(--ca-bad);
+.ca-cbar [data-part="you"],
+.ca-cdot[data-part="you"] {
+  background: var(--ca-part-you);
+}
+
+.ca-cbar [data-part="answers"],
+.ca-cdot[data-part="answers"] {
+  background: var(--ca-part-answers);
+}
+
+.ca-cbar [data-part="tools"],
+.ca-cdot[data-part="tools"] {
+  background: var(--ca-part-tools);
 }
 
 .ca-cnum {
   font: 11.5px var(--ca-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.ca-cnum[data-tone="filling"] {
+  color: var(--ca-warn);
+}
+
+.ca-cnum[data-tone="full"] {
+  color: var(--ca-bad);
+}
+
+.ca-cnote {
+  padding: 2px 6px 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: color-mix(in srgb, var(--lume-color-text-muted) 75%, transparent);
+}
+
+/* A part of the row above it, set in under it. */
+.ca-csub {
+  padding-left: 18px;
+}
+
+.ca-cmodel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 11.5px var(--ca-mono);
 }
 
 .ca-cdot {
@@ -2428,10 +2478,6 @@
 .ca-cdot.free {
   background: var(--ca-code-bg);
   box-shadow: inset 0 0 0 1px var(--ca-line);
-}
-
-.ca-cdot.none {
-  background: none;
 }
 
 /* The ring beside the model: how full the context is. */

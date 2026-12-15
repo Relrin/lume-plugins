@@ -408,7 +408,7 @@ export class Runs {
       if (notes) said.push({ type: "text", text: `${notes.trimEnd()}\n\n` });
       said.push({ type: "text", text: prompt });
       run.asking = true;
-      const reason = await link.client.prompt(opened.session, said);
+      const { reason } = await link.client.prompt(opened.session, said);
       run.asking = false;
       if (over()) return;
       if (reason === "cancelled") this.finish(run, "cancelled", { stop: reason });

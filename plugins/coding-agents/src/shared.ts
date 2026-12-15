@@ -455,11 +455,40 @@ export interface SlashCommand {
   readonly hint?: string;
 }
 
+/**
+ * Tokens of some work, split the way the agent counts them. Each is there only where the
+ * agent says it: some say none of this, and the split differs between models' makers.
+ */
+export interface Tokens {
+  /** Read afresh, not from a cache. */
+  readonly input?: number;
+  /** Read from the model's cache of what came before. */
+  readonly cacheRead?: number;
+  /** Written to that cache, for the turns that follow. */
+  readonly cacheWrite?: number;
+  readonly output?: number;
+  /** Of the output, what went to the model's thinking. */
+  readonly thought?: number;
+  readonly total?: number;
+}
+
+/** What one model took, where an agent ran more than one in a conversation. */
+export interface ModelTokens {
+  readonly model: string;
+  readonly total: number;
+}
+
 export interface Usage {
   /** Tokens of the context in use, and how many it holds. */
   readonly used?: number;
   readonly size?: number;
   readonly cost?: string;
+  /** What the last finished turn took. */
+  readonly turn?: Tokens;
+  /** What the turns since the conversation was opened here took, together. */
+  readonly spent?: Tokens;
+  /** Those turns' tokens by model, largest first. */
+  readonly models?: readonly ModelTokens[];
 }
 
 /** Where a conversation stands. */

@@ -108,7 +108,8 @@ describe("a conversation with an agent", () => {
     const l = link("yes");
     const session = await begin(l);
     l.conv.user("Fix the rounding", undefined, Date.now());
-    const reason = await l.client.prompt(session, [{ type: "text", text: "Fix the rounding" }]);
+    const { reason, ...took } = await l.client.prompt(session, [{ type: "text", text: "Fix the rounding" }]);
+    l.conv.took(took);
     l.conv.endTurn(Date.now(), false);
     expect(reason).toBe("end_turn");
 
@@ -160,7 +161,16 @@ describe("a conversation with an agent", () => {
     expect(md).toContain("Revenu Québec");
     expect(md.endsWith("which is what the receipt shows.")).toBe(true);
 
-    expect(l.conv.offer.usage).toEqual({ used: 61_400, size: 200_000 });
+    expect(l.conv.offer.usage).toEqual({
+      used: 61_400,
+      size: 200_000,
+      turn: { input: 2_400, cacheRead: 48_000, cacheWrite: 1_200, output: 900, total: 52_500 },
+      spent: { input: 2_400, cacheRead: 48_000, cacheWrite: 1_200, output: 900, total: 52_500 },
+      models: [
+        { model: "stand-in-large", total: 52_500 },
+        { model: "stand-in-small", total: 4_600 },
+      ],
+    });
     expect(l.conv.offer.title).toBe("Fix QST rounding drift");
     expect(l.conv.offer.commands.map((command) => command.name)).toEqual(["review", "test"]);
   });
@@ -193,7 +203,7 @@ describe("a conversation with an agent", () => {
     expect(l.conv.open()).toHaveLength(1);
     l.answer(null);
     l.client.cancel(session);
-    expect(await turn).toBe("cancelled");
+    expect((await turn).reason).toBe("cancelled");
     l.conv.endTurn(Date.now(), true);
     expect(l.conv.open()).toHaveLength(0);
     expect(l.conv.blocks.find((block) => block.t === "perm")).toMatchObject({ cancelled: true });

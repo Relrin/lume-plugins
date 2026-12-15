@@ -30,6 +30,7 @@ import {
   type ToolCallFields,
   valuesOf,
 } from "./acp.ts";
+import { addModels, addTokens, type Took } from "./tokens.ts";
 
 const KINDS: readonly ToolKind[] = [
   "read",
@@ -395,7 +396,9 @@ export class Conversation {
       }
       case "usage_update": {
         const told = update as { used?: unknown; size?: unknown; cost?: { amount?: unknown; currency?: unknown } };
-        const usage: { used?: number; size?: number; cost?: string } = {};
+        // What the update leaves out stands: an agent says the cost when a turn ends, and
+        // only how full the context is in between.
+        const usage: { -readonly [Key in keyof Usage]: Usage[Key] } = { ...this.offer.usage };
         if (typeof told.used === "number") usage.used = told.used;
         if (typeof told.size === "number") usage.size = told.size;
         if (typeof told.cost?.amount === "number") {
@@ -508,6 +511,19 @@ export class Conversation {
   }
 
   /** The turn is over: nothing is being written any more, and nothing still runs. */
+  /** What a finished turn took, where the agent said: the turn's own, and all turns' together. */
+  took(took: Took): void {
+    if (!took.tokens && !took.models) return;
+    const usage = { ...this.offer.usage };
+    if (took.tokens) {
+      usage.turn = took.tokens;
+      usage.spent = addTokens(usage.spent, took.tokens);
+    }
+    if (took.models) usage.models = addModels(usage.models, took.models);
+    this.offer.usage = usage;
+    this.offerChanged = true;
+  }
+
   endTurn(now: number, stopped: boolean): void {
     this.finish(now);
     for (const block of this.blocks) {
