@@ -34,9 +34,12 @@ export function Composer({
   draft,
   setDraft,
   focusKey,
+  warnedBefore,
 }: {
   meta: Meta;
   actions: ChatActions;
+  /** The warning about a mode that asks nothing was put away before, in this view or another. */
+  warnedBefore: boolean;
   draft: string;
   setDraft(text: string): void;
   /** Changes when the message box should take the keyboard, as after a quote. */
@@ -50,7 +53,7 @@ export function Composer({
   /** Which of the buttons shows something that was just picked. */
   const [swapped, setSwapped] = useState<"mode" | "model" | null>(null);
   /** The warning about a mode that asks nothing was read and put away. */
-  const [warned, setWarned] = useState(false);
+  const [warned, setWarned] = useState(warnedBefore);
   const timers = useRef<{ leave?: number; swap?: number }>({});
   const [atts, setAtts] = useState<Attachment[]>([]);
   const [hits, setHits] = useState<FileHit[]>([]);
@@ -475,7 +478,11 @@ export function Composer({
             <span>
               {mode?.name ?? "This mode"} runs edits and commands without asking. <span className="ca-kbd">shift+tab</span> switches back.
             </span>
-            <button type="button" className="ca-x" onClick={() => setWarned(true)} aria-label="Dismiss">
+            <button type="button" className="ca-x" onClick={() => {
+                setWarned(true);
+                actions.autoWarned();
+              }}
+              aria-label="Dismiss">
               <Icon name="x" size={12} />
             </button>
           </div>

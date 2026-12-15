@@ -138,10 +138,14 @@ async function workspace(): Promise<{ key: string; name: string; root?: string; 
   };
 }
 
+/** Kept once the warning about a mode that asks nothing was put away. */
+const AUTO_WARNED_KEY = "auto-warned";
+
 async function prefs(): Promise<Prefs> {
   const settings = record(await lume.settings.get().catch(() => null));
   return {
     diffLayout: settings["diff-layout"] === "split" ? "split" : "unified",
+    autoWarned: (await lume.kv.get(AUTO_WARNED_KEY).catch(() => null)) === true,
   };
 }
 
@@ -1939,6 +1943,11 @@ lume.views.handle(CALLS.restart, async (args, from) => {
 
 lume.views.handle(CALLS.toTerminal, async (_args, from) => {
   await toTerminal(from.instance, from.pane);
+  return null;
+});
+
+lume.views.handle(CALLS.autoWarned, async () => {
+  await lume.kv.set(AUTO_WARNED_KEY, true);
   return null;
 });
 

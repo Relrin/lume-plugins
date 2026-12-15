@@ -37,6 +37,8 @@ export const CALLS = {
   takeOver: "chat.take-over",
   /** Goes on with a followed session in the chat, once nothing else has it. */
   continueHere: "chat.continue",
+  /** The warning about a mode that asks nothing was put away: it is not shown again. */
+  autoWarned: "chat.auto-warned",
   files: "files.search",
   copy: "copy",
   openPath: "open",
@@ -584,6 +586,8 @@ export interface Choices {
 
 export interface Prefs {
   readonly diffLayout: "unified" | "split";
+  /** The warning about a mode that asks nothing was put away once, for good. */
+  readonly autoWarned: boolean;
 }
 
 /** A change to a conversation. A view applies them in the order they come. */

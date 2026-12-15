@@ -40,6 +40,8 @@
 		takeOver: "chat.take-over",
 		/** Goes on with a followed session in the chat, once nothing else has it. */
 		continueHere: "chat.continue",
+		/** The warning about a mode that asks nothing was put away: it is not shown again. */
+		autoWarned: "chat.auto-warned",
 		files: "files.search",
 		copy: "copy",
 		openPath: "open",
@@ -5035,8 +5037,13 @@
 			...host?.startsWith("wsl:") ? { machine: host } : {}
 		};
 	}
+	/** Kept once the warning about a mode that asks nothing was put away. */
+	var AUTO_WARNED_KEY = "auto-warned";
 	async function prefs() {
-		return { diffLayout: record(await lume.settings.get().catch(() => null))["diff-layout"] === "split" ? "split" : "unified" };
+		return {
+			diffLayout: record(await lume.settings.get().catch(() => null))["diff-layout"] === "split" ? "split" : "unified",
+			autoWarned: await lume.kv.get(AUTO_WARNED_KEY).catch(() => null) === true
+		};
 	}
 	async function fallbackView() {
 		return await lume.settings.get("default-view").catch(() => null) === "terminal" ? "terminal" : "ui";
@@ -6594,6 +6601,10 @@
 	});
 	lume.views.handle(CALLS.toTerminal, async (_args, from) => {
 		await toTerminal(from.instance, from.pane);
+		return null;
+	});
+	lume.views.handle(CALLS.autoWarned, async () => {
+		await lume.kv.set(AUTO_WARNED_KEY, true);
 		return null;
 	});
 	lume.views.handle(CALLS.copy, async (args) => {

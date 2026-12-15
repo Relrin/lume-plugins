@@ -94,7 +94,7 @@ function chats(): Chats {
     config: async () => config(),
     workspace: async () => ({ key: "ws", name: "ws", root: cwd }),
     found: async () => ({ tui: true, acp: true }),
-    prefs: async () => ({ diffLayout: "unified" }),
+    prefs: async () => ({ diffLayout: "unified", autoWarned: false }),
     folder: async () => cwd,
     offered: () => {},
     terminals: async (agent) => terminals.filter((one) => one.agent === agent),

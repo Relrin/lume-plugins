@@ -64,6 +64,8 @@ export interface ChatActions {
   takeOver(): void;
   /** Goes on here with a followed session that no terminal has any more. */
   continueHere(): void;
+  /** Puts away the warning about a mode that asks nothing, for good. */
+  autoWarned(): void;
 }
 
 export function useChat(): {
@@ -229,6 +231,7 @@ export function useChat(): {
       goTo: (pane) => quiet(CALLS.goTo, { pane }),
       takeOver: () => quiet(CALLS.takeOver),
       continueHere: () => quiet(CALLS.continueHere),
+      autoWarned: () => quiet(CALLS.autoWarned),
     };
   }, [view, keep, load, tell]);
 

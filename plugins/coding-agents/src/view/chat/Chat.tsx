@@ -299,7 +299,7 @@ function Loaded({
         </div>
       ) : null}
       {meta.agent && meta.follow ? <FollowBar follow={meta.follow} actions={actions} /> : null}
-      {meta.agent && !meta.follow ? <Composer meta={meta} actions={actions} draft={draft} setDraft={setDraft} focusKey={focusKey} /> : null}
+      {meta.agent && !meta.follow ? <Composer meta={meta} actions={actions} draft={draft} setDraft={setDraft} focusKey={focusKey} warnedBefore={chat.prefs.autoWarned} /> : null}
       {browsing ? <Sessions meta={meta} actions={actions} onClose={closeSessions} entered={!stillMotion()} leaving={leaving} /> : null}
       {toast ? (
         <div className="ca-toast" role="status">
