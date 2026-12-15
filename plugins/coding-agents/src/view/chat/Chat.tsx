@@ -5,14 +5,14 @@
  * one cannot run, the choice is offered in the conversation's place.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Choices, Follow, Meta, SignInMethod } from "../../shared.ts";
+import type { Block, Choices, Follow, Meta, PlanEntry, SignInMethod } from "../../shared.ts";
 import { cx, Icon, Spinner } from "../common.tsx";
 import { Composer } from "./Composer.tsx";
 import { Sessions } from "./Sessions.tsx";
 import { type Chat as ChatModel, type ChatActions, short, useChat } from "./store.ts";
-import { type BlockTools, Transcript } from "./Transcript.tsx";
+import { type BlockTools, PlanSteps, stepsDone, Transcript } from "./Transcript.tsx";
 
 /**
  * The ways to sign in to an agent that wants it. One the agent does itself is asked of
@@ -111,24 +111,90 @@ function Choose({ choices, meta, actions }: { choices: Choices; meta: Meta; acti
   );
 }
 
-function Busy({ since, used, onStop }: { since: number; used: number | undefined; onStop(): void }) {
+/** The order the light goes round the edge of the loader's grid; its middle stays dark. */
+const DRIVE = [0, 1, 2, 5, 8, 7, 6, 3];
+
+/** A small grid with a light running round its edge: the agent is at work. */
+export function Drive() {
+  return (
+    <span className="ca-drive" aria-hidden="true">
+      {Array.from({ length: 9 }, (_, cell) =>
+        cell === 4 ? <i key={cell} className="ca-drive-c" /> : <i key={cell} style={{ "--k": DRIVE.indexOf(cell) } as CSSProperties} />,
+      )}
+    </span>
+  );
+}
+
+function Busy({ since, used, label }: { since: number; used: number | undefined; label: string }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    const timer = window.setInterval(() => setNow(Date.now()), 100);
     return () => window.clearInterval(timer);
   }, []);
   return (
     <div className="ca-busy" role="status">
-      <Spinner />
-      <span className="ca-shim">Working…</span>
-      <span className="ca-muted">
-        {Math.max(0, Math.round((now - since) / 1000))}s{used !== undefined ? ` · ${short(used)} tokens in context` : ""}
+      <Drive />
+      <span className="ca-shim">{label}</span>
+      <span className="ca-el">
+        {(Math.max(0, now - since) / 1000).toFixed(1)}s{used !== undefined ? ` · ${short(used)} tokens in context` : ""}
       </span>
-      <button type="button" className="ca-ibtn ca-stop" onClick={onStop}>
-        Stop <span className="ca-kbd">esc</span>
-      </button>
     </div>
   );
+}
+
+/** How many of a plan's steps the dock shows at once. */
+const DOCK_STEPS = 5;
+
+/**
+ * The plan the agent is working through, above the message box while it works: how far
+ * it got, and the steps round the one under way. It folds to the step under way.
+ */
+function DockPlan({ entries, working }: { entries: readonly PlanEntry[]; working: boolean }) {
+  const [open, setOpen] = useState(true);
+  const done = stepsDone(entries);
+  let at = entries.findIndex((entry) => entry.status === "in_progress");
+  if (at < 0) at = Math.max(0, done - 1);
+  // One finished step stays in sight above the one under way.
+  const from = Math.max(0, Math.min(at - 1, entries.length - DOCK_STEPS));
+  const to = Math.min(entries.length, from + DOCK_STEPS);
+  const current = entries[at];
+  return (
+    <div className="ca-dwrap">
+      <div className={cx("ca-dplan", open && "open")} role="region" aria-label="Plan progress">
+        <button type="button" className="ca-dph" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className="ca-muted ca-flex">
+            <Icon name="route" size={14} />
+          </span>
+          <span className="ca-plant">Plan</span>
+          <span className={cx("ca-dcur", open && "hide")}>
+            <span className={cx(working && "ca-shim")}>{current?.content ?? ""}</span>
+          </span>
+          <span className="ca-pland">
+            {done} of {entries.length}
+          </span>
+          <span className="ca-fcv">
+            <Icon name="chevron-right" size={12} strokeWidth={2.2} />
+          </span>
+        </button>
+        <div className="ca-pbar">
+          <i style={{ transform: `scaleX(${entries.length === 0 ? 0 : done / entries.length})` }} />
+        </div>
+        <div className="ca-fold">
+          <div>
+            <PlanSteps entries={entries} working={working} from={from} to={to} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The plan to follow above the message box: one with steps left while the agent works. */
+function planToDock(blocks: readonly Block[], working: boolean): readonly PlanEntry[] | null {
+  if (!working) return null;
+  const plan = blocks.find((block): block is Extract<Block, { t: "plan" }> => block.t === "plan");
+  if (!plan || plan.entries.length === 0 || stepsDone(plan.entries) === plan.entries.length) return null;
+  return plan.entries;
 }
 
 /** How long a closing popover takes to shrink away. */
@@ -263,6 +329,8 @@ function Loaded({
   );
 
   const choosing = meta.phase === "choose" || (meta.phase === "stopped" && meta.problem !== undefined);
+  const working = meta.phase === "working";
+  const docked = useMemo(() => planToDock(chat.blocks, working), [chat.blocks, working]);
   return (
     <div className="ca">
       {choosing && chat.blocks.length === 0 ? (
@@ -273,7 +341,7 @@ function Loaded({
         </div>
       ) : (
         <>
-          <Transcript blocks={chat.blocks} tools={tools} working={meta.phase === "working"} />
+          <Transcript blocks={chat.blocks} tools={tools} working={working} planDocked={docked !== null} />
           {choosing && meta.problem ? (
             <div className="ca-problem ca-problem-inline" role="alert">
               <div className="ca-problem-what">{meta.problem.message}</div>
@@ -291,13 +359,14 @@ function Loaded({
           ) : null}
         </>
       )}
-      {meta.phase === "working" && meta.since !== undefined ? <Busy since={meta.since} used={meta.usage?.used} onStop={actions.cancel} /> : null}
+      {working && meta.since !== undefined ? <Busy since={meta.since} used={meta.usage?.used} label="Working…" /> : null}
       {meta.phase === "starting" ? (
         <div className="ca-busy" role="status">
-          <Spinner />
+          <Drive />
           <span className="ca-shim">Starting {meta.agent?.label ?? "the agent"}…</span>
         </div>
       ) : null}
+      {docked ? <DockPlan entries={docked} working={working} /> : null}
       {meta.agent && meta.follow ? <FollowBar follow={meta.follow} actions={actions} /> : null}
       {meta.agent && !meta.follow ? <Composer meta={meta} actions={actions} draft={draft} setDraft={setDraft} focusKey={focusKey} warnedBefore={chat.prefs.autoWarned} /> : null}
       {browsing ? <Sessions meta={meta} actions={actions} onClose={closeSessions} entered={!stillMotion()} leaving={leaving} /> : null}

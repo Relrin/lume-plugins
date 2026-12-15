@@ -18,6 +18,7 @@ import { Icon } from "../common.tsx";
 import { Code, isPatch, nameFor, Patch } from "./code.tsx";
 import { Mermaid } from "./Mermaid.tsx";
 import { Notebook, parseNotebook } from "./Notebook.tsx";
+import { rehypeWords } from "./words.ts";
 
 export interface MarkdownTools {
   readonly layout: "unified" | "split";
@@ -112,6 +113,10 @@ function componentsFor(tools: MarkdownTools, source: string, streaming: boolean)
   };
 }
 
+/** While an answer is written its words come in one by one; once it is done they are text. */
+const STREAMING = [rehypeWords];
+const STILL: typeof STREAMING = [];
+
 export const Markdown = memo(function Markdown({
   text,
   tools,
@@ -124,7 +129,7 @@ export const Markdown = memo(function Markdown({
   const source = useMemo(() => (streaming ? remend(text) : text), [text, streaming]);
   const components = useMemo(() => componentsFor(tools, source, streaming), [tools, source, streaming]);
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} skipHtml>
+    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={streaming ? STREAMING : STILL} components={components} skipHtml>
       {source}
     </ReactMarkdown>
   );
