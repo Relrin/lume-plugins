@@ -13,8 +13,8 @@ import { rove } from "./Menu.tsx";
 const PICTURES: Readonly<Record<ModeKind, string>> = {
   ask: "shield-check",
   edits: "check-check",
-  plan: "map",
-  auto: "sparkles",
+  plan: "route",
+  auto: "wand-sparkles",
   other: "shield",
 };
 
