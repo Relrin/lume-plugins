@@ -1448,14 +1448,14 @@ async function folderForNew(): Promise<{ cwd: string; machine?: string }> {
 }
 
 /**
- * Opens a terminal that runs an agent's own program, beside a pane or in a tab, started
+ * Opens a terminal that runs an agent's own program, in a pane's place or in a tab, started
  * as a profile says where one is given. The pane is called by the agent's name and
  * known by its picture, and what of the profile the program was not given is said.
  */
 async function openTerminal(
   agent: AgentDef,
   cwd: string,
-  with_: { profile?: Profile | null; session?: string; chat?: string; beside?: string; machine?: string },
+  with_: { profile?: Profile | null; session?: string; chat?: string; instead?: string; machine?: string },
 ): Promise<string> {
   const profile = with_.profile ?? null;
   const machine = with_.machine;
@@ -1470,8 +1470,9 @@ async function openTerminal(
       args: launch.args,
       cwd,
       ...(Object.keys(launch.env).length > 0 ? { env: launch.env } : {}),
-      place: with_.beside === undefined ? "tab" : "right",
-      ...(with_.beside === undefined ? {} : { pane: with_.beside }),
+      // In a pane's place the program starts at that pane's size, and draws its first
+      // screen once: not at half of it beside the pane and again as it grows.
+      ...(with_.instead === undefined ? { place: "tab" as const } : { place: "instead" as const, pane: with_.instead }),
       ...(machine === undefined ? {} : { machine }),
     });
   let opened: Awaited<ReturnType<typeof lume.sessions.spawn>>;
@@ -1573,13 +1574,6 @@ async function allowOn(machine: string): Promise<boolean> {
   return allowed;
 }
 
-/** The pane a chat view was put in for a terminal, in the terminal's place. */
-async function swapIn(old: string, made: string): Promise<void> {
-  await lume.layout.apply({ type: "swap", a: old, b: made });
-  await lume.layout.apply({ type: "close", pane: old });
-  await lume.layout.apply({ type: "focus", target: { type: "pane", pane: made } }).catch(() => {});
-}
-
 /** Where the session in a pane is, if that is another machine. */
 async function placeOfPane(pane: string): Promise<Elsewhere | undefined> {
   const sessions = await lume.sessions.list().catch(() => []);
@@ -1645,18 +1639,17 @@ async function toUi(pane: string): Promise<void> {
     fromTerminal: true,
     ...(began !== undefined ? { terminalStarted: began } : {}),
   };
+  // The chat takes the terminal's place, and the panes beside it keep their sizes.
   const applied = record(
     await lume.layout.apply({
-      type: "split",
+      type: "replace",
       pane,
-      dir: "right",
-      ratio: 500_000,
       content: { type: "plugin_view", plugin: lume.self.id, view: VIEWS.chat, state: state as unknown as never },
     }),
   );
   const made = record(applied["created"])["pane"];
   if (typeof made !== "string") fail("failed", "The chat's pane was not made.");
-  // The new pane has its header, name and picture before it takes the terminal's place.
+  await setRecord(pane, null);
   await setRecord(made, {
     form: "ui",
     agent: agent.id,
@@ -1668,8 +1661,6 @@ async function toUi(pane: string): Promise<void> {
   await showHeader(made, "ui", true);
   await lume.layout.apply({ type: "pane_rename", pane: made, title: tabName(chat, agent.label) }).catch(() => {});
   await showPicture(made, agent.id).catch(() => {});
-  await swapIn(pane, made);
-  await setRecord(pane, null);
   offerSoon();
 }
 
@@ -1719,7 +1710,7 @@ async function toTerminal(instance: string, pane: string | undefined): Promise<v
     made = await openTerminal(released.agent, released.cwd, {
       profile: released.profile,
       chat: released.chat,
-      beside: pane,
+      instead: pane,
       ...(released.session ? { session: released.session } : {}),
       ...(released.machine ? { machine: released.machine } : {}),
     });
@@ -1728,7 +1719,6 @@ async function toTerminal(instance: string, pane: string | undefined): Promise<v
     await chats.restart(instance, false).catch(() => {});
     throw error;
   }
-  await swapIn(pane, made);
   await setRecord(pane, null);
   const session = released.session ?? (await paneRecords()).get(made)?.session;
   chats.followTerminal(released.chat, session, made, released.agent.label, instance);

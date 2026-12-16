@@ -25,6 +25,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
+// With `--many-commands` it offers commands with long names and descriptions as well, as
+// a real agent with the user's own commands does.
+const MANY_COMMANDS = [
+  { name: "design-system", description: "Create or update the design system of the project: tokens, components and the documentation that goes with them" },
+  { name: "security-review", description: "Complete a security review of the pending changes on the current branch" },
+  { name: "pr-comments", description: "Get the comments of a pull request on GitHub" },
+  { name: "release-notes-from-commits", description: "Write release notes from the commits since the last tag", input: { hint: "since which tag" } },
+  { name: "compact", description: "Clear the conversation but keep a summary of it in context", input: { hint: "what to keep" } },
+  { name: "init", description: "Initialise a file of instructions for the project" },
+  { name: "migrate-database-schema-to-latest-version", description: "Plan and write the migrations that bring the database schema up to date" },
+  { name: "explain", description: "Explain a file or a selection" },
+  { name: "doctor", description: "Check the installation and the settings" },
+  { name: "statusline", description: "Set up the status line" },
+];
+
 const KEPT = process.env.STAND_IN_HOME || join(tmpdir(), "lume-stand-in-agent");
 const SIGNED_IN = join(KEPT, "signed-in");
 const args = process.argv.slice(2);
@@ -570,6 +585,7 @@ function serve() {
             availableCommands: [
               { name: "review", description: "Review the current changes" },
               { name: "test", description: "Run the tests", input: { hint: "which package" } },
+              ...(args.includes("--many-commands") ? MANY_COMMANDS : []),
             ],
           });
         }, 20);

@@ -64,6 +64,8 @@ export function Composer({
   const [chosen, setChosen] = useState(0);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const picker = useRef<HTMLInputElement | null>(null);
+  /** The list a mention or a command is picked from, kept on its row picked by key. */
+  const list = useRef<HTMLDivElement | null>(null);
   const asked = useRef(0);
 
   const busy = meta.phase === "working";
@@ -183,6 +185,11 @@ export function Composer({
 
   const commands = pop === "slash" ? meta.commands.filter((command) => command.name.toLowerCase().startsWith(query.toLowerCase())) : [];
   const listLength = pop === "mention" ? hits.length : pop === "slash" ? commands.length : 0;
+
+  // The row picked with the arrow keys stays in sight as the list scrolls.
+  useEffect(() => {
+    list.current?.querySelector(".kb")?.scrollIntoView({ block: "nearest" });
+  }, [chosen, pop]);
 
   const onChange = (text: string) => {
     setDraft(text);
@@ -343,7 +350,7 @@ export function Composer({
                 <span className="ca-kbd">↵</span> attach
               </span>
             </div>
-            <div role="listbox">
+            <div role="listbox" ref={list}>
               {hits.map((hit, index) => (
                 <button
                   key={hit.path}
@@ -369,25 +376,34 @@ export function Composer({
           </Menu>
         ) : null}
         {pop === "slash" && commands.length > 0 ? (
-          <Menu side="left" label="Commands of the agent" onClose={close}>
-            <div className="ca-gh">Commands</div>
-            <div role="listbox">
-              {commands.slice(0, 12).map((command, index) => (
+          <Menu side="left" label="Commands of the agent" onClose={close} className="ca-slash">
+            <div className="ca-gh">
+              Commands
+              <span className="ca-ghr">
+                <span className="ca-kbd">↑↓</span> choose <span className="ca-kbd">↵</span> use
+              </span>
+            </div>
+            <div className="ca-slashl" role="listbox" ref={list}>
+              {commands.map((command, index) => (
                 <button
                   key={command.name}
                   type="button"
-                  className={cx("ca-mi", index === chosen && "kb")}
+                  className={cx("ca-mi", "ca-slr", index === chosen && "kb")}
                   role="option"
                   aria-selected={index === chosen}
                   tabIndex={-1}
+                  title={command.description ?? undefined}
                   onClick={() => {
                     setDraft(`/${command.name} `);
                     close();
                     box.current?.focus();
                   }}
                 >
-                  <span className="ca-mono">/{command.name}</span>
-                  <span className="ca-d ca-n">{command.description ?? command.hint ?? ""}</span>
+                  <span className="ca-sln">
+                    <span className="ca-mono">/{command.name}</span>
+                    {command.hint ? <span className="ca-slh">{command.hint}</span> : null}
+                  </span>
+                  {command.description ? <span className="ca-sld">{command.description}</span> : null}
                 </button>
               ))}
             </div>

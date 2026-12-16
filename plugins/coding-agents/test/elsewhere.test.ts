@@ -124,7 +124,7 @@ function installLume(sessions: Session[]): Fake {
     layout: {
       apply: async (intent: { type: string }) => {
         fake.layout.push(intent);
-        return intent.type === "split" ? { created: { pane: "made" } } : {};
+        return intent.type === "split" || intent.type === "replace" ? { created: { pane: "made" } } : {};
       },
     },
     ui: {
@@ -314,10 +314,14 @@ describe("an agent in a distribution of WSL", () => {
     said("claude");
     await fake.command("to-ui", { pane: "wsl" });
     expect(fake.confirms).toEqual(["Show Claude Code as a chat?"]);
-    const split = fake.layout.find((one) => one.type === "split") as unknown as {
+    // The chat takes the terminal's place, without a split that would change its size.
+    const replaced = fake.layout.find((one) => one.type === "replace") as unknown as {
+      pane: string;
       content: { state: { cwd: string; machine: string } };
     };
-    expect(split.content.state).toMatchObject({ cwd: "/home/me/proj", machine: "wsl:Ubuntu" });
+    expect(replaced.pane).toBe("wsl");
+    expect(replaced.content.state).toMatchObject({ cwd: "/home/me/proj", machine: "wsl:Ubuntu" });
+    expect(fake.layout.filter((one) => one.type === "split" || one.type === "swap" || one.type === "close")).toEqual([]);
   });
 
   it("has a new chat started in a folder of the distribution, with it", async () => {

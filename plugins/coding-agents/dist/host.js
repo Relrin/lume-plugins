@@ -6321,7 +6321,7 @@
 		return { cwd: folder };
 	}
 	/**
-	* Opens a terminal that runs an agent's own program, beside a pane or in a tab, started
+	* Opens a terminal that runs an agent's own program, in a pane's place or in a tab, started
 	* as a profile says where one is given. The pane is called by the agent's name and
 	* known by its picture, and what of the profile the program was not given is said.
 	*/
@@ -6336,8 +6336,10 @@
 			args: launch.args,
 			cwd,
 			...Object.keys(launch.env).length > 0 ? { env: launch.env } : {},
-			place: with_.beside === void 0 ? "tab" : "right",
-			...with_.beside === void 0 ? {} : { pane: with_.beside },
+			...with_.instead === void 0 ? { place: "tab" } : {
+				place: "instead",
+				pane: with_.instead
+			},
 			...machine === void 0 ? {} : { machine }
 		});
 		let opened;
@@ -6436,25 +6438,6 @@
 		if (allowed) lookAgainOn(machine);
 		return allowed;
 	}
-	/** The pane a chat view was put in for a terminal, in the terminal's place. */
-	async function swapIn(old, made) {
-		await lume.layout.apply({
-			type: "swap",
-			a: old,
-			b: made
-		});
-		await lume.layout.apply({
-			type: "close",
-			pane: old
-		});
-		await lume.layout.apply({
-			type: "focus",
-			target: {
-				type: "pane",
-				pane: made
-			}
-		}).catch(() => {});
-	}
 	/** Where the session in a pane is, if that is another machine. */
 	async function placeOfPane(pane) {
 		return elsewhereOf((await lume.sessions.list().catch(() => [])).find((one) => one.pane === pane && !one.exited)?.place);
@@ -6501,10 +6484,8 @@
 			...began !== void 0 ? { terminalStarted: began } : {}
 		};
 		const made = record(record(await lume.layout.apply({
-			type: "split",
+			type: "replace",
 			pane,
-			dir: "right",
-			ratio: 5e5,
 			content: {
 				type: "plugin_view",
 				plugin: lume.self.id,
@@ -6513,6 +6494,7 @@
 			}
 		}))["created"])["pane"];
 		if (typeof made !== "string") fail("failed", "The chat's pane was not made.");
+		await setRecord(pane, null);
 		await setRecord(made, {
 			form: "ui",
 			agent: agent.id,
@@ -6528,8 +6510,6 @@
 			title: tabName(chat, agent.label)
 		}).catch(() => {});
 		await showPicture(made, agent.id).catch(() => {});
-		await swapIn(pane, made);
-		await setRecord(pane, null);
 		offerSoon();
 	}
 	/**
@@ -6581,7 +6561,7 @@
 			made = await openTerminal(released.agent, released.cwd, {
 				profile: released.profile,
 				chat: released.chat,
-				beside: pane,
+				instead: pane,
 				...released.session ? { session: released.session } : {},
 				...released.machine ? { machine: released.machine } : {}
 			});
@@ -6589,7 +6569,6 @@
 			await chats.restart(instance, false).catch(() => {});
 			throw error;
 		}
-		await swapIn(pane, made);
 		await setRecord(pane, null);
 		const session = released.session ?? (await paneRecords()).get(made)?.session;
 		chats.followTerminal(released.chat, session, made, released.agent.label, instance);
