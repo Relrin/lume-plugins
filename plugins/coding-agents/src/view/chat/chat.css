@@ -2997,3 +2997,26 @@
   user-select: none;
   opacity: 0.6;
 }
+
+/* ---------- compaction ---------- */
+/* A rule across the transcript: what is above it the agent now holds as a summary. */
+.ca-compact {
+  margin: 6px 0;
+}
+
+.ca-think.ca-compact-head {
+  display: flex;
+  width: 100%;
+}
+
+.ca-compact-head::after {
+  flex: 1;
+  height: 1px;
+  margin-left: 6px;
+  background: var(--ca-line);
+  content: "";
+}
+
+.ca-compact-failed .ca-compact-head {
+  color: var(--ca-bad);
+}

@@ -104,6 +104,13 @@ function serve() {
   let nextId = 1;
   /** What the client said it can do, when it greeted. */
   let client = {};
+  const COMPACT_SUMMARY = [
+    "1. **Primary request:** fix the QST rounding drift in `acme-billing`.",
+    "2. **Done so far:**",
+    "   - Read `src/tax.rs`; the drift comes from rounding each line before summing.",
+    "   - Changed `line_total` to keep cents as integers.",
+    "3. **Next:** run `cargo test -p acme-billing`.",
+  ].join("\n");
   const wantsAuth = args.includes("--auth") || args.includes("--auth-pick");
 
   const signedIn = () => {
@@ -531,10 +538,19 @@ function serve() {
   };
 
   const replay = (session) => {
-    for (const one of session.turns) {
+    session.turns.forEach((one, at) => {
       update(session.id, { sessionUpdate: "user_message_chunk", content: { type: "text", text: one.user } });
       update(session.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: one.agent } });
-    }
+      // Like Claude's, a conversation kept long enough was compacted after its first turn:
+      // its summary is given as a compaction to a client that asks for them, else as the
+      // user's words.
+      if (at !== 0 || session.turns.length < 2) return;
+      if (client?.session?.compaction) {
+        update(session.id, { sessionUpdate: "compaction_update", compactionId: `${session.id}:c1`, status: "completed", summary: [{ type: "text", text: COMPACT_SUMMARY }] });
+      } else {
+        update(session.id, { sessionUpdate: "user_message_chunk", content: { type: "text", text: `This session is being continued from a previous conversation that ran out of context.\n\nSummary:\n${COMPACT_SUMMARY}` } });
+      }
+    });
   };
 
   const handle = async (method, params) => {

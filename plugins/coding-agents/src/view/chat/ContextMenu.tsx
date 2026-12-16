@@ -128,6 +128,8 @@ export function rowsFor(target: Element | null, root: Element | null, blocks: re
     if (place) pressed.push({ id: "copy-path", label: "Copy path", icon: "link", run: () => ways.copy(place.path) });
   } else if (block?.t === "note") {
     pressed.push({ id: "copy-note", label: "Copy", icon: "copy", run: () => ways.copy(block.text) });
+  } else if (block?.t === "compact" && block.md !== "") {
+    pressed.push({ id: "copy-summary", label: "Copy summary as Markdown", icon: "markdown", run: () => ways.copy(block.md) });
   }
   // What the selection already offers is not offered twice.
   const taken = new Set(groups.flat().map((entry) => entry.id));

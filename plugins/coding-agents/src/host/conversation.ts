@@ -10,6 +10,7 @@ import type {
   AgentOption,
   Attachment,
   Block,
+  CompactStatus,
   Mode,
   Model,
   Op,
@@ -76,6 +77,19 @@ function brief(text: string | null | undefined): string {
 }
 
 /** What a content block says, as Markdown. */
+/** What a compaction update or a piece of its summary carries. */
+type CompactionFields =
+  | { sessionUpdate: "compaction_update"; compactionId?: unknown; status?: unknown; summary?: ContentBlock[] | null; error?: unknown }
+  | { sessionUpdate: "compaction_summary_chunk"; compactionId?: unknown; content?: ContentBlock; error?: undefined };
+
+/** A compaction's state as the agent names it; one this plugin does not know is under way. */
+export function compactStatusOf(status: unknown): CompactStatus {
+  if (status === "completed") return "done";
+  if (status === "failed") return "failed";
+  if (status === "cancelled") return "stopped";
+  return "running";
+}
+
 export function textOf(content: ContentBlock | null | undefined): string {
   if (!content || typeof content !== "object") return "";
   switch (content.type) {
@@ -364,6 +378,10 @@ export class Conversation {
       case "tool_call_update":
         this.tool(update as ToolCallFields, now);
         return;
+      case "compaction_update":
+      case "compaction_summary_chunk":
+        this.compaction(update as CompactionFields, now);
+        return;
       case "plan": {
         const entries = ((update as { entries?: unknown }).entries as
           | { content: string; priority?: string; status: "pending" | "in_progress" | "completed" }[]
@@ -628,6 +646,22 @@ export class Conversation {
     else this.put({ id, t, text });
   }
 
+  /** A compaction of the agent's context: its state, its whole summary, or more of it. */
+  private compaction(fields: CompactionFields, now: number): void {
+    if (typeof fields.compactionId !== "string" || fields.compactionId === "") return;
+    const id = `c:${fields.compactionId}`;
+    const before = this.find(id);
+    const known = before?.t === "compact" ? before : null;
+    if (!known) this.finish(now);
+    let md = known?.md ?? "";
+    if (fields.sessionUpdate === "compaction_summary_chunk") md += textOf(fields.content);
+    else if (Array.isArray(fields.summary)) md = fields.summary.map(textOf).join("");
+    const status =
+      fields.sessionUpdate === "compaction_update" ? compactStatusOf(fields.status) : (known?.status ?? "running");
+    const error = typeof fields.error === "string" && fields.error !== "" ? fields.error : known?.error;
+    this.put({ id, t: "compact", status, md, ...(error !== undefined ? { error } : {}) });
+  }
+
   private tool(fields: ToolCallFields, now: number): void {
     if (typeof fields.toolCallId !== "string" || fields.toolCallId === "") return;
     const id = `t:${fields.toolCallId}`;
@@ -679,6 +713,7 @@ export function settled(block: Block): Block {
   }
   if (block.t === "tool" && (block.status === "run" || block.status === "pending")) return { ...block, status: "fail" };
   if (block.t === "perm" && block.chosen === undefined && !block.cancelled) return { ...block, cancelled: true };
+  if (block.t === "compact" && block.status === "running") return { ...block, status: "stopped" };
   return block;
 }
 

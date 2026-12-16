@@ -86,6 +86,14 @@ export type SessionUpdate =
       sessionUpdate: "available_commands_update";
       availableCommands: { name: string; description?: string; input?: { hint?: string } | null }[];
     }
+  | {
+      sessionUpdate: "compaction_update";
+      compactionId: string;
+      status: string;
+      summary?: ContentBlock[] | null;
+      error?: string | null;
+    }
+  | { sessionUpdate: "compaction_summary_chunk"; compactionId: string; content: ContentBlock }
   | { sessionUpdate: "current_mode_update"; currentModeId: string }
   | { sessionUpdate: "config_option_update"; configOptions: ConfigOption[] }
   | { sessionUpdate: "session_info_update"; title?: string | null }
@@ -138,8 +146,11 @@ export interface ClientCapabilities {
   terminal: boolean;
   /** The user can be sent to a terminal to sign in. */
   auth: { terminal: boolean };
-  /** Options that are on or off are shown, beside those with a list of values. */
-  session: { configOptions: { boolean: Record<string, never> } };
+  /**
+   * Options that are on or off are shown, beside those with a list of values; a compaction
+   * of the context is told as one, with its summary, not as the user's words or a tool.
+   */
+  session: { configOptions: { boolean: Record<string, never> }; compaction: Record<string, never> };
 }
 
 export interface InitializeParams {
@@ -238,7 +249,7 @@ export const CAPABILITIES: ClientCapabilities = {
   fs: { readTextFile: false, writeTextFile: false },
   terminal: false,
   auth: { terminal: true },
-  session: { configOptions: { boolean: {} } },
+  session: { configOptions: { boolean: {} }, compaction: {} },
 };
 
 export class AcpClient {

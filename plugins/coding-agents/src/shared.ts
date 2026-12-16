@@ -403,7 +403,22 @@ export type Block =
       readonly cancelled?: boolean;
     }
   | { readonly id: string; readonly t: "plan"; readonly entries: readonly PlanEntry[] }
-  | { readonly id: string; readonly t: "note"; readonly text: string; readonly tone?: "info" | "warn" | "error" };
+  | { readonly id: string; readonly t: "note"; readonly text: string; readonly tone?: "info" | "warn" | "error" }
+  | {
+      /**
+       * The agent made its context smaller: it goes on from a summary of what came before,
+       * which it wrote itself (a conversation given again shows it in place of that part).
+       */
+      readonly id: string;
+      readonly t: "compact";
+      readonly status: CompactStatus;
+      /** The summary, in Markdown, once the agent gives it. */
+      readonly md: string;
+      readonly error?: string;
+    };
+
+/** Where a compaction of an agent's context is: under way, done, failed or called off. */
+export type CompactStatus = "running" | "done" | "failed" | "stopped";
 
 /**
  * What a mode of an agent lets it do unasked, as far as that can be told: nothing,

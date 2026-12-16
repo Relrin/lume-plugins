@@ -1524,7 +1524,10 @@
 		},
 		terminal: false,
 		auth: { terminal: true },
-		session: { configOptions: { boolean: {} } }
+		session: {
+			configOptions: { boolean: {} },
+			compaction: {}
+		}
 	};
 	var AcpClient = class {
 		rpc;
@@ -1748,7 +1751,13 @@
 		const line = text.trim().split(/\r?\n/)[0] ?? "";
 		return line.length > ABOUT_MAX ? `${line.slice(0, 139).trimEnd()}…` : line;
 	}
-	/** What a content block says, as Markdown. */
+	/** A compaction's state as the agent names it; one this plugin does not know is under way. */
+	function compactStatusOf(status) {
+		if (status === "completed") return "done";
+		if (status === "failed") return "failed";
+		if (status === "cancelled") return "stopped";
+		return "running";
+	}
 	function textOf(content) {
 		if (!content || typeof content !== "object") return "";
 		switch (content.type) {
@@ -2025,6 +2034,10 @@
 				case "tool_call":
 				case "tool_call_update":
 					this.tool(update, now);
+					return;
+				case "compaction_update":
+				case "compaction_summary_chunk":
+					this.compaction(update, now);
 					return;
 				case "plan": {
 					const entries = update.entries ?? [];
@@ -2315,6 +2328,26 @@
 				text
 			});
 		}
+		/** A compaction of the agent's context: its state, its whole summary, or more of it. */
+		compaction(fields, now) {
+			if (typeof fields.compactionId !== "string" || fields.compactionId === "") return;
+			const id = `c:${fields.compactionId}`;
+			const before = this.find(id);
+			const known = before?.t === "compact" ? before : null;
+			if (!known) this.finish(now);
+			let md = known?.md ?? "";
+			if (fields.sessionUpdate === "compaction_summary_chunk") md += textOf(fields.content);
+			else if (Array.isArray(fields.summary)) md = fields.summary.map(textOf).join("");
+			const status = fields.sessionUpdate === "compaction_update" ? compactStatusOf(fields.status) : known?.status ?? "running";
+			const error = typeof fields.error === "string" && fields.error !== "" ? fields.error : known?.error;
+			this.put({
+				id,
+				t: "compact",
+				status,
+				md,
+				...error !== void 0 ? { error } : {}
+			});
+		}
 		tool(fields, now) {
 			if (typeof fields.toolCallId !== "string" || fields.toolCallId === "") return;
 			const id = `t:${fields.toolCallId}`;
@@ -2376,6 +2409,10 @@
 		if (block.t === "perm" && block.chosen === void 0 && !block.cancelled) return {
 			...block,
 			cancelled: true
+		};
+		if (block.t === "compact" && block.status === "running") return {
+			...block,
+			status: "stopped"
 		};
 		return block;
 	}

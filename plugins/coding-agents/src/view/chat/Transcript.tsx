@@ -6,7 +6,7 @@
 
 import { memo, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { Attachment, Block, PermOption, PlanEntry, ToolKind, ToolPart, ToolStatus } from "../../shared.ts";
+import type { Attachment, Block, CompactStatus, PermOption, PlanEntry, ToolKind, ToolPart, ToolStatus } from "../../shared.ts";
 import { cx, Icon, Spinner } from "../common.tsx";
 import { asPatch, Change, Code, countChange } from "./code.tsx";
 import { Markdown, type MarkdownTools, plainText } from "./Markdown.tsx";
@@ -448,6 +448,68 @@ const Think = memo(function Think({ block, tools }: { block: Extract<Block, { t:
   );
 });
 
+const COMPACT_SAID: Record<CompactStatus, string> = {
+  running: "Compacting the conversation…",
+  done: "Conversation compacted",
+  failed: "The conversation could not be compacted",
+  stopped: "Compacting was stopped",
+};
+
+/**
+ * Where the agent made its context smaller: a rule across the transcript, which opens on
+ * the summary it goes on from.
+ */
+const Compacted = memo(function Compacted({
+  block,
+  tools,
+}: {
+  block: Extract<Block, { t: "compact" }>;
+  tools: BlockTools;
+}) {
+  const [open, setOpen] = useState(false);
+  const [drawn, setDrawn] = useState(false);
+  const running = block.status === "running";
+  const said = COMPACT_SAID[block.status] + (block.status === "failed" && block.error ? `: ${block.error}` : "");
+  const head = (
+    <>
+      <span className="ca-think-mark">{running ? <Spinner size={12} /> : <Icon name="fold" size={13} />}</span>
+      <span className={cx("ca-tt", running && "ca-shim")}>{said}</span>
+    </>
+  );
+  return (
+    <div className={cx("ca-reason ca-compact", block.status === "failed" && "ca-compact-failed")}>
+      {block.md === "" ? (
+        <div className="ca-think ca-compact-head">{head}</div>
+      ) : (
+        <button
+          type="button"
+          className="ca-think ca-compact-head"
+          onClick={() => {
+            setDrawn(true);
+            setOpen(!open);
+          }}
+          aria-expanded={open}
+          title={open ? "Hide the summary" : "Show the summary the agent goes on from"}
+        >
+          {head}
+          <span className={cx("ca-chev", open && "on")}>
+            <Icon name="chevron" size={11} strokeWidth={2.2} />
+          </span>
+        </button>
+      )}
+      <div className={cx("ca-thinkfold", open && "on")} aria-hidden={!open}>
+        <div className="ca-thinkclip">
+          {drawn ? (
+            <div className="ca-thinkbody ca-text prose-ui">
+              <Markdown text={block.md} tools={tools} streaming={running} />
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+});
+
 const STEP_ICON: Record<PlanEntry["status"], string> = {
   completed: "step-done",
   in_progress: "step-run",
@@ -699,6 +761,8 @@ const BlockView = memo(function BlockView({
       return <Plan block={block} docked={docked} working={working} />;
     case "note":
       return <div className={cx("ca-note", block.tone && `ca-note-${block.tone}`)}>{block.text}</div>;
+    case "compact":
+      return <Compacted block={block} tools={tools} />;
   }
 });
 

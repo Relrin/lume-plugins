@@ -42,8 +42,18 @@ function partChars(part: ToolPart): number {
 /** Characters of the conversation shown, by what they are. */
 export function charsOf(blocks: readonly Block[]): Record<Exclude<PartId, "agent">, number> {
   const chars = { you: 0, answers: 0, tools: 0 };
-  for (const block of blocks) {
-    if (block.t === "user") chars.you += block.text.length;
+  // After a compaction the agent holds its summary in place of what came before.
+  let from = 0;
+  for (let at = blocks.length - 1; at >= 0; at -= 1) {
+    const block = blocks[at];
+    if (block?.t === "compact" && block.status === "done") {
+      from = at;
+      break;
+    }
+  }
+  for (const block of blocks.slice(from)) {
+    if (block.t === "compact") chars.answers += block.status === "done" ? block.md.length : 0;
+    else if (block.t === "user") chars.you += block.text.length;
     else if (block.t === "text") chars.answers += block.md.length;
     // What a subagent did is in its own context, not this one: only what it answered is.
     else if (block.t === "tool" && block.parent === undefined) {
