@@ -39,6 +39,8 @@ import {
   type SubSession,
   subsOf,
   terminalState,
+  TitleWork,
+  titleWork,
   touchedOf,
 } from "./host/status.ts";
 import {
@@ -1018,6 +1020,8 @@ const TELL_MS = 100;
 
 /** When each terminal last rang its bell, by session. */
 const bells = new Map<string, number>();
+/** How agents that say their work only in their terminal's title stand, by session. */
+const titled = new TitleWork();
 /** When the user last had each pane in front of them, by pane. */
 const seen = new Map<string, number>();
 /** The pane with the keyboard, as last told. */
@@ -1039,9 +1043,13 @@ async function agentSessions(): Promise<AgentSession[]> {
   // A pane the user is looking at is seen as it changes.
   const seenAt = (pane: string) => (pane === focused ? now : seen.get(pane));
   const found: AgentSession[] = [];
-  for (const one of await terminalAgents().catch(() => [])) {
+  const terminals = await terminalAgents().catch(() => []);
+  titled.keep(terminals.map((one) => one.session));
+  for (const one of terminals) {
     const key = `term:${one.session}`;
-    const told = terminalState(one.status, bells.get(one.session), seenAt(one.pane));
+    // A program that reports its work is believed; Claude Code says it in its title.
+    const status = one.status ?? titled.read(one.session, titleWork(one.agent, one.title), now);
+    const told = terminalState(status, bells.get(one.session), seenAt(one.pane));
     // Switched from a chat, it is the chat's session: the name given there holds.
     const known = (await paneRecords()).get(one.pane);
     const chat = known?.chat === undefined ? null : chats.about(known.chat);

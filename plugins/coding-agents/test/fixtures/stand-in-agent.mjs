@@ -82,16 +82,29 @@ if (args.includes("--tui")) {
       console.log("(nothing was kept of it)");
     }
   }
+  // Like Claude Code, it says how its work stands before its title: a mark that turns
+  // while it answers, a star while it waits.
+  const title = (mark) => process.stdout.write(`\x1b]0;${mark} Stand-in agent\x07`);
+  title("\u2733");
   const lines = createInterface({ input: process.stdin, output: process.stdout, prompt: "> " });
   lines.prompt();
   lines.on("line", (line) => {
-    console.log(`You said: ${line}`);
-    if (file && line.trim()) {
-      kept.turns.push({ user: line.trim(), agent: `In the terminal you said: ${line.trim()}` });
-      mkdirSync(KEPT, { recursive: true });
-      writeFileSync(file, JSON.stringify({ ...kept, updatedAt: new Date().toISOString() }));
-    }
-    lines.prompt();
+    let turn = 0;
+    const turning = setInterval(() => title(turn++ % 2 === 0 ? "\u25D0" : "\u25D1"), 960);
+    title("\u25D0");
+    // A line that asks for a pause has it work that long, in seconds: `wait 5`.
+    const pause = Number(/^wait (\d+)$/.exec(line.trim())?.[1] ?? 0) * 1000;
+    setTimeout(() => {
+      clearInterval(turning);
+      title("\u2733");
+      console.log(`You said: ${line}`);
+      if (file && line.trim()) {
+        kept.turns.push({ user: line.trim(), agent: `In the terminal you said: ${line.trim()}` });
+        mkdirSync(KEPT, { recursive: true });
+        writeFileSync(file, JSON.stringify({ ...kept, updatedAt: new Date().toISOString() }));
+      }
+      lines.prompt();
+    }, pause);
   });
   lines.on("close", () => process.exit(0));
 } else {

@@ -1,7 +1,17 @@
 // How an agent session stands, from what its conversation or its terminal said.
 import { describe, expect, it } from "vitest";
 
-import { chatState, LastWork, replyOf, Since, subsOf, terminalState, touchedOf } from "../src/host/status.ts";
+import {
+  chatState,
+  LastWork,
+  replyOf,
+  Since,
+  subsOf,
+  terminalState,
+  TitleWork,
+  titleWork,
+  touchedOf,
+} from "../src/host/status.ts";
 import type { Block } from "../src/shared.ts";
 
 type Tool = Extract<Block, { t: "tool" }>;
@@ -112,5 +122,42 @@ describe("what the agent said last", () => {
     const work = new LastWork();
     expect(work.reply("c1", blocks)).toBe(said);
     expect(work.reply("c1", null)).toBe(said);
+  });
+});
+
+describe("Claude Code's terminal title", () => {
+  it("says it works while its mark turns, and waits under its star", () => {
+    expect(titleWork("claude", "\u25D0 Fix the build")).toBe("working");
+    expect(titleWork("claude", "\u25D1 Fix the build")).toBe("working");
+    expect(titleWork("claude", "\u2810 Fix the build")).toBe("working");
+    expect(titleWork("claude", "> Fix the build")).toBe("working");
+    expect(titleWork("claude", "\u2733 Fix the build")).toBe("idle");
+    expect(titleWork("claude", "* Fix the build")).toBe("idle");
+  });
+
+  it("says nothing without a mark, or for another agent", () => {
+    expect(titleWork("claude", "Claude Code")).toBeUndefined();
+    expect(titleWork("claude", undefined)).toBeUndefined();
+    expect(titleWork("codex", "\u25D0 Fix the build")).toBeUndefined();
+  });
+
+  it("is working since it began to turn, and done from when it stopped", () => {
+    const titles = new TitleWork();
+    expect(titles.read("s", "idle", 0)).toEqual({ state: "idle", since: 0 });
+    expect(titles.read("s", "working", 10)).toEqual({ state: "working", since: 10 });
+    // The mark turns every second: the work began when it first did.
+    expect(titles.read("s", "working", 20)).toEqual({ state: "working", since: 10 });
+    expect(titles.read("s", "idle", 30)).toEqual({ state: "done", since: 30 });
+    expect(terminalState(titles.read("s", "idle", 40), undefined, 25)).toEqual({ state: "done", since: 30 });
+    expect(terminalState(titles.read("s", "idle", 40), undefined, 35)).toEqual({ state: "idle" });
+    expect(titles.read("s", undefined, 50)).toBeUndefined();
+  });
+
+  it("forgets the sessions no longer listed", () => {
+    const titles = new TitleWork();
+    titles.read("s", "working", 0);
+    titles.read("s", "idle", 5);
+    titles.keep([]);
+    expect(titles.read("s", "idle", 9)).toEqual({ state: "idle", since: 9 });
   });
 });

@@ -4928,6 +4928,59 @@
 		};
 		return { state: "idle" };
 	}
+	/**
+	* What an agent's terminal title says of its work, for an agent that says it there and not
+	* in a status report. Claude Code puts a mark before its title: one that turns (two half
+	* circles, braille dots in older versions, `>` where it draws plain text) while it works,
+	* and a star (`✳`, or `*`) while it waits for the user.
+	*/
+	function titleWork(agent, title) {
+		if (agent !== "claude" || title === void 0) return void 0;
+		const mark = /^(\S) /u.exec(title)?.[1];
+		if (mark === void 0) return void 0;
+		if (/^[\u25D0-\u25D3\u2800-\u28FF>]$/u.test(mark)) return "working";
+		if (mark === "✳" || mark === "*") return "idle";
+	}
+	/**
+	* The work of agents whose titles say it, as a status report would: working since the
+	* title began to say so, and done from when it stopped, so that a turn that ended while
+	* the user looked elsewhere is told as done.
+	*/
+	var TitleWork = class {
+		known = /* @__PURE__ */ new Map();
+		/** How a session stands by its title now; nothing where its title says nothing. */
+		read(key, work, now) {
+			if (work === void 0) return void 0;
+			const working = work === "working";
+			const before = this.known.get(key);
+			const next = before === void 0 ? {
+				working,
+				since: now,
+				worked: false
+			} : before.working === working ? before : {
+				working,
+				since: now,
+				worked: before.worked || before.working
+			};
+			this.known.set(key, next);
+			if (next.working) return {
+				state: "working",
+				since: next.since
+			};
+			return next.worked ? {
+				state: "done",
+				since: next.since
+			} : {
+				state: "idle",
+				since: next.since
+			};
+		}
+		/** Lets go of the sessions no longer listed. */
+		keep(keys) {
+			const kept = new Set(keys);
+			for (const key of [...this.known.keys()]) if (!kept.has(key)) this.known.delete(key);
+		}
+	};
 	function unseen(at, seenAt) {
 		return at !== void 0 && (seenAt === void 0 || seenAt < at);
 	}
@@ -6024,6 +6077,8 @@
 	var TELL_MS = 100;
 	/** When each terminal last rang its bell, by session. */
 	var bells = /* @__PURE__ */ new Map();
+	/** How agents that say their work only in their terminal's title stand, by session. */
+	var titled = new TitleWork();
 	/** When the user last had each pane in front of them, by pane. */
 	var seen = /* @__PURE__ */ new Map();
 	/** The pane with the keyboard, as last told. */
@@ -6041,9 +6096,11 @@
 		const now = Date.now();
 		const seenAt = (pane) => pane === focused ? now : seen.get(pane);
 		const found = [];
-		for (const one of await terminalAgents().catch(() => [])) {
+		const terminals = await terminalAgents().catch(() => []);
+		titled.keep(terminals.map((one) => one.session));
+		for (const one of terminals) {
 			const key = `term:${one.session}`;
-			const told = terminalState(one.status, bells.get(one.session), seenAt(one.pane));
+			const told = terminalState(one.status ?? titled.read(one.session, titleWork(one.agent, one.title), now), bells.get(one.session), seenAt(one.pane));
 			const known = (await paneRecords()).get(one.pane);
 			const chat = known?.chat === void 0 ? null : chats.about(known.chat);
 			const name = known?.name ?? (chat?.named ? chat.title : void 0);

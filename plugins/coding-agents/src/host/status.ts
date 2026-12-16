@@ -62,6 +62,52 @@ export function terminalState(
   return { state: "idle" };
 }
 
+/**
+ * What an agent's terminal title says of its work, for an agent that says it there and not
+ * in a status report. Claude Code puts a mark before its title: one that turns (two half
+ * circles, braille dots in older versions, `>` where it draws plain text) while it works,
+ * and a star (`✳`, or `*`) while it waits for the user.
+ */
+export function titleWork(agent: string | undefined, title: string | undefined): "working" | "idle" | undefined {
+  if (agent !== "claude" || title === undefined) return undefined;
+  const mark = /^(\S) /u.exec(title)?.[1];
+  if (mark === undefined) return undefined;
+  if (/^[\u25D0-\u25D3\u2800-\u28FF>]$/u.test(mark)) return "working";
+  if (mark === "\u2733" || mark === "*") return "idle";
+  return undefined;
+}
+
+/**
+ * The work of agents whose titles say it, as a status report would: working since the
+ * title began to say so, and done from when it stopped, so that a turn that ended while
+ * the user looked elsewhere is told as done.
+ */
+export class TitleWork {
+  private readonly known = new Map<string, { working: boolean; since: number; worked: boolean }>();
+
+  /** How a session stands by its title now; nothing where its title says nothing. */
+  read(key: string, work: "working" | "idle" | undefined, now: number): ProgramStatus | undefined {
+    if (work === undefined) return undefined;
+    const working = work === "working";
+    const before = this.known.get(key);
+    const next =
+      before === undefined
+        ? { working, since: now, worked: false }
+        : before.working === working
+          ? before
+          : { working, since: now, worked: before.worked || before.working };
+    this.known.set(key, next);
+    if (next.working) return { state: "working", since: next.since };
+    return next.worked ? { state: "done", since: next.since } : { state: "idle", since: next.since };
+  }
+
+  /** Lets go of the sessions no longer listed. */
+  keep(keys: Iterable<string>): void {
+    const kept = new Set(keys);
+    for (const key of [...this.known.keys()]) if (!kept.has(key)) this.known.delete(key);
+  }
+}
+
 function unseen(at: number | undefined, seenAt: number | undefined): boolean {
   return at !== undefined && (seenAt === undefined || seenAt < at);
 }
