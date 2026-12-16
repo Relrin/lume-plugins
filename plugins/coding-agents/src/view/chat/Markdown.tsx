@@ -9,7 +9,7 @@
  * mark and its text.
  */
 
-import { memo, type ReactNode, useMemo } from "react";
+import { memo, type ReactNode, useMemo, useRef } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
@@ -84,11 +84,25 @@ function Fence({ lang, text, closed, tools, id }: { lang: string; text: string; 
   );
 }
 
-function componentsFor(tools: MarkdownTools, source: string, streaming: boolean): Components {
+/** What the drawing of one Markdown text reads when it draws: kept current on every draw. */
+interface Now {
+  tools: MarkdownTools;
+  source: string;
+  streaming: boolean;
+}
+
+/**
+ * The elements a text is drawn with. They are made once for each text and read what
+ * they need from `now`: a new set would be new kinds of element to React, which would
+ * throw away every code block, table and diagram and build them again (colouring the
+ * code anew), so they would flicker on every change to the text or its tools.
+ */
+function componentsFor(now: { readonly current: Now }): Components {
   return {
     // A fenced block comes as `pre > code`; the block is drawn by `code` below.
     pre: ({ children }) => <>{children}</>,
     code: ({ className, children, node }) => {
+      const { tools, source, streaming } = now.current;
       const text = String(children ?? "");
       const lang = /language-([^\s]+)/.exec(className ?? "")?.[1] ?? "";
       const start = node?.position?.start;
@@ -108,6 +122,7 @@ function componentsFor(tools: MarkdownTools, source: string, streaming: boolean)
       );
     },
     a: ({ href, children }) => {
+      const { tools } = now.current;
       const link = linkOf(href);
       if (!link) return <span>{children}</span>;
       return (
@@ -129,6 +144,7 @@ function componentsFor(tools: MarkdownTools, source: string, streaming: boolean)
 /** While an answer is written its words come in one by one; once it is done they are text. */
 const STREAMING = [rehypeWords];
 const STILL: typeof STREAMING = [];
+const REMARK = [remarkGfm];
 
 export const Markdown = memo(function Markdown({
   text,
@@ -140,9 +156,11 @@ export const Markdown = memo(function Markdown({
   streaming?: boolean;
 }): ReactNode {
   const source = useMemo(() => (streaming ? remend(text) : text), [text, streaming]);
-  const components = useMemo(() => componentsFor(tools, source, streaming), [tools, source, streaming]);
+  const now = useRef<Now>({ tools, source, streaming });
+  now.current = { tools, source, streaming };
+  const components = useMemo(() => componentsFor(now), []);
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={streaming ? STREAMING : STILL} components={components} skipHtml>
+    <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={streaming ? STREAMING : STILL} components={components} skipHtml>
       {source}
     </ReactMarkdown>
   );

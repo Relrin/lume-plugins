@@ -309,6 +309,10 @@ function Loaded({
 
   useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
 
+  // Quoting reads the draft as it is when pressed: with the draft itself among the tools'
+  // inputs, every key typed would draw the whole conversation again.
+  const draftNow = useRef(draft);
+  draftNow.current = draft;
   const tools = useMemo<BlockTools>(
     () => ({
       layout,
@@ -322,11 +326,12 @@ function Loaded({
           .split("\n")
           .map((line) => `> ${line}`)
           .join("\n");
-        setDraft(draft.trim() === "" ? `${quoted}\n\n` : `${draft.replace(/\s+$/, "")}\n\n${quoted}\n\n`);
+        const before = draftNow.current;
+        setDraft(before.trim() === "" ? `${quoted}\n\n` : `${before.replace(/\s+$/, "")}\n\n${quoted}\n\n`);
         setFocusKey((key) => key + 1);
       },
     }),
-    [layout, copied, actions, draft, setDraft],
+    [layout, copied, actions, setDraft],
   );
 
   const [menu, setMenu] = useState<Opened | null>(null);

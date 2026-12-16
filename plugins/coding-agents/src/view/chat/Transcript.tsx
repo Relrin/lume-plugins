@@ -766,7 +766,8 @@ const BlockView = memo(function BlockView({
   }
 });
 
-export function Transcript({
+/** Drawn again only when the conversation or its tools change, not as the user types. */
+export const Transcript = memo(function Transcript({
   blocks,
   tools,
   working,
@@ -878,4 +879,4 @@ export function Transcript({
       ) : null}
     </div>
   );
-}
+});
