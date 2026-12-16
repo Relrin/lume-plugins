@@ -1669,6 +1669,64 @@
   }
 }
 
+/* The conversation's own menu on a right press: at the press, like the message box's
+   menus in look, growing from the corner nearest the press. */
+.ca-ctx {
+  position: fixed;
+  z-index: 40;
+  min-width: 210px;
+  max-width: min(300px, calc(100vw - 8px));
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--lume-color-popover, var(--ca-raise));
+  border: 1px solid var(--ca-line);
+  box-shadow: var(--lume-shadow-popover, 0 18px 50px rgb(0 0 0 / 0.5));
+  font-size: 12.5px;
+  color: var(--lume-color-text);
+  outline: none;
+  user-select: none;
+}
+
+.ca-ctx.in {
+  animation: ca-popin 130ms var(--ca-ease);
+}
+
+.ca-mi.ca-ctx-mi {
+  min-height: 28px;
+  padding: 4px 8px;
+  gap: 9px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.ca-mi.ca-ctx-mi:focus-visible {
+  outline: none;
+  background: var(--ca-hover);
+}
+
+.ca-ctx-ic {
+  display: flex;
+  color: var(--lume-color-text-muted);
+}
+
+.ca-ctx-l {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ca-ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--ca-line);
+}
+
+.ca-fence {
+  display: contents;
+}
+
 .ca-gh {
   padding: 8px 8px 4px;
   color: var(--lume-color-text-muted);

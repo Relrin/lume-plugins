@@ -730,11 +730,14 @@ export function Transcript({
           lastTop.current = element.scrollTop;
           if (selection) setSelection(null);
         }}
-        onPointerUp={selected}
+        // A right press opens the conversation's menu, which has the selection's ways itself.
+        onPointerUp={(event) => {
+          if (event.button !== 2) selected();
+        }}
       >
         <div className="ca-tx" aria-live={working ? "off" : "polite"}>
           {blocks.map((block) => (
-            <div key={block.id} className={cx("ca-blk", block.t === "perm" && "ca-enter-perm")}>
+            <div key={block.id} className={cx("ca-blk", block.t === "perm" && "ca-enter-perm")} data-block={block.id}>
               <BlockView block={block} tools={tools} files={touched.get(block.id)} docked={planDocked} working={working} />
             </div>
           ))}

@@ -15,6 +15,7 @@ import remarkGfm from "remark-gfm";
 import remend from "remend";
 
 import { Icon } from "../common.tsx";
+import { keepSource } from "./asMarkdown.ts";
 import { Code, isPatch, nameFor, Patch } from "./code.tsx";
 import { Mermaid } from "./Mermaid.tsx";
 import { Notebook, parseNotebook } from "./Notebook.tsx";
@@ -45,14 +46,26 @@ function linkOf(href: string | undefined): { kind: "web" | "file"; target: strin
 function Fence({ lang, text, closed, tools, id }: { lang: string; text: string; closed: boolean; tools: MarkdownTools; id: string }) {
   const kind = lang.toLowerCase();
   // A diagram or a notebook is drawn once it is all there; until then it is its text.
-  if (kind === "mermaid" && closed) return <Mermaid source={text} />;
+  if (kind === "mermaid" && closed) {
+    return (
+      <div className="ca-fence" ref={keepSource(lang, text)}>
+        <Mermaid source={text} />
+      </div>
+    );
+  }
   if ((kind === "ipynb" || kind === "notebook") && closed) {
     const notebook = parseNotebook(text);
-    if (notebook) return <Notebook notebook={notebook} markdown={(source) => <Markdown text={source} tools={tools} />} />;
+    if (notebook) {
+      return (
+        <div className="ca-fence" ref={keepSource(lang, text)}>
+          <Notebook notebook={notebook} markdown={(source) => <Markdown text={source} tools={tools} />} />
+        </div>
+      );
+    }
   }
   const patch = (kind === "diff" || kind === "patch") && closed && isPatch(text);
   return (
-    <div className="ca-code not-prose">
+    <div className="ca-code not-prose" ref={keepSource(lang, text)}>
       <div className="ca-code-head">
         <span>{patch ? "Changes" : lang || "text"}</span>
         <span className="ca-grow" />

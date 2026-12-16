@@ -5,11 +5,12 @@
  * one cannot run, the choice is offered in the conversation's place.
  */
 
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Block, Choices, Follow, Meta, PlanEntry, SignInMethod } from "../../shared.ts";
 import { cx, Icon, Spinner } from "../common.tsx";
 import { Composer } from "./Composer.tsx";
+import { ContextMenu, isTyping, type Opened, rowsFor } from "./ContextMenu.tsx";
 import { Sessions } from "./Sessions.tsx";
 import { type Chat as ChatModel, type ChatActions, short, useChat } from "./store.ts";
 import { type BlockTools, PlanSteps, stepsDone, Transcript } from "./Transcript.tsx";
@@ -328,11 +329,40 @@ function Loaded({
     [layout, copied, actions, draft, setDraft],
   );
 
+  const [menu, setMenu] = useState<Opened | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const openMenu = (target: Element | null, x: number, y: number, keyed: boolean) => {
+    const root = document.querySelector(".ca-tx");
+    const rows = rowsFor(target, root, chat.blocks, {
+      copy: (text) => actions.copy(text, "menu"),
+      quote: tools.quote,
+      open: actions.open,
+    });
+    setMenu(rows.length > 0 ? { x, y, rows, keyed } : null);
+  };
+  const context = (event: MouseEvent) => {
+    // A field the user types in keeps the system's menu, with its cut and paste.
+    if (isTyping(event.target)) return;
+    event.preventDefault();
+    openMenu(event.target as Element, event.clientX, event.clientY, false);
+  };
+  const menuKey = (event: KeyboardEvent) => {
+    if (isTyping(event.target) || !(event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return;
+    event.preventDefault();
+    // From the keyboard it opens at the selection, or else at what has the keyboard.
+    const selection = window.getSelection();
+    const box =
+      selection && selection.rangeCount > 0 && !selection.isCollapsed
+        ? selection.getRangeAt(0).getBoundingClientRect()
+        : (event.target as Element).getBoundingClientRect();
+    openMenu(event.target as Element, box.left + 8, box.bottom, true);
+  };
+
   const choosing = meta.phase === "choose" || (meta.phase === "stopped" && meta.problem !== undefined);
   const working = meta.phase === "working";
   const docked = useMemo(() => planToDock(chat.blocks, working), [chat.blocks, working]);
   return (
-    <div className="ca">
+    <div className="ca" onContextMenu={context} onKeyDown={menuKey}>
       {choosing && chat.blocks.length === 0 ? (
         <div className="ca-scroll-wrap">
           <div className="ca-scroll">
@@ -375,6 +405,7 @@ function Loaded({
           {toast}
         </div>
       ) : null}
+      {menu ? <ContextMenu opened={menu} onClose={closeMenu} /> : null}
     </div>
   );
 }
