@@ -144,6 +144,25 @@ export function startsSubagent(fields: ToolCallFields): boolean {
   return typeof input === "object" && input !== null && typeof (input as Record<string, unknown>)["subagent_type"] === "string";
 }
 
+/** The tool's own name, where the agent says it: Claude Code's "Bash", "Read", "Grep". */
+export function toolNameOf(fields: ToolCallFields): string | undefined {
+  const meta = fields._meta;
+  const own = typeof meta === "object" && meta !== null ? meta["claudeCode"] : undefined;
+  const name = typeof own === "object" && own !== null ? (own as Record<string, unknown>)["toolName"] : undefined;
+  return typeof name === "string" && name !== "" ? cut(name, 60) : undefined;
+}
+
+/** The command a shell tool was given and what it is for, from what it was given. */
+export function commandOf(raw: unknown): { command: string; about?: string } | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const fields = raw as Record<string, unknown>;
+  const command = fields["command"] ?? fields["cmd"];
+  const line = typeof command === "string" ? command : Array.isArray(command) && command.every((part) => typeof part === "string") ? command.join(" ") : undefined;
+  if (line === undefined || line.trim() === "") return undefined;
+  const about = fields["description"];
+  return { command: cut(line, INPUT_MAX), ...(typeof about === "string" && about.trim() !== "" ? { about: cut(about, 400) } : {}) };
+}
+
 /** The subagent call a tool ran under, as the block id of that call, where the agent says. */
 export function parentOf(fields: ToolCallFields): string | undefined {
   const meta = fields._meta;
@@ -623,6 +642,10 @@ export class Conversation {
     const ms = done && since !== undefined && !this.givenAgain ? Math.max(0, now - since) : known?.ms;
     const sub = known?.sub ?? (startsSubagent(fields) ? { at: since ?? now } : undefined);
     const parent = known?.parent ?? parentOf(fields);
+    const name = toolNameOf(fields) ?? known?.name;
+    const shell = fields.rawInput !== undefined ? commandOf(fields.rawInput) : undefined;
+    const command = shell?.command ?? known?.command;
+    const about = shell ? shell.about : known?.about;
     this.put({
       id,
       t: "tool",
@@ -633,6 +656,9 @@ export class Conversation {
       parts: fields.content ? partsOf(fields.content) : (known?.parts ?? []),
       ...(ms !== undefined ? { ms } : {}),
       ...(input !== undefined ? { input } : {}),
+      ...(name !== undefined ? { name } : {}),
+      ...(command !== undefined ? { command } : {}),
+      ...(about !== undefined ? { about } : {}),
       ...(sub !== undefined ? { sub } : {}),
       ...(parent !== undefined && parent !== id ? { parent } : {}),
     });

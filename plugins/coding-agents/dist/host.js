@@ -1813,6 +1813,26 @@
 		const input = fields.rawInput;
 		return typeof input === "object" && input !== null && typeof input["subagent_type"] === "string";
 	}
+	/** The tool's own name, where the agent says it: Claude Code's "Bash", "Read", "Grep". */
+	function toolNameOf(fields) {
+		const meta = fields._meta;
+		const own = typeof meta === "object" && meta !== null ? meta["claudeCode"] : void 0;
+		const name = typeof own === "object" && own !== null ? own["toolName"] : void 0;
+		return typeof name === "string" && name !== "" ? cut(name, 60) : void 0;
+	}
+	/** The command a shell tool was given and what it is for, from what it was given. */
+	function commandOf(raw) {
+		if (typeof raw !== "object" || raw === null) return void 0;
+		const fields = raw;
+		const command = fields["command"] ?? fields["cmd"];
+		const line = typeof command === "string" ? command : Array.isArray(command) && command.every((part) => typeof part === "string") ? command.join(" ") : void 0;
+		if (line === void 0 || line.trim() === "") return void 0;
+		const about = fields["description"];
+		return {
+			command: cut(line, INPUT_MAX),
+			...typeof about === "string" && about.trim() !== "" ? { about: cut(about, 400) } : {}
+		};
+	}
 	/** The subagent call a tool ran under, as the block id of that call, where the agent says. */
 	function parentOf(fields) {
 		const meta = fields._meta;
@@ -2309,6 +2329,10 @@
 			const ms = done && since !== void 0 && !this.givenAgain ? Math.max(0, now - since) : known?.ms;
 			const sub = known?.sub ?? (startsSubagent(fields) ? { at: since ?? now } : void 0);
 			const parent = known?.parent ?? parentOf(fields);
+			const name = toolNameOf(fields) ?? known?.name;
+			const shell = fields.rawInput !== void 0 ? commandOf(fields.rawInput) : void 0;
+			const command = shell?.command ?? known?.command;
+			const about = shell ? shell.about : known?.about;
 			this.put({
 				id,
 				t: "tool",
@@ -2319,6 +2343,9 @@
 				parts: fields.content ? partsOf(fields.content) : known?.parts ?? [],
 				...ms !== void 0 ? { ms } : {},
 				...input !== void 0 ? { input } : {},
+				...name !== void 0 ? { name } : {},
+				...command !== void 0 ? { command } : {},
+				...about !== void 0 ? { about } : {},
 				...sub !== void 0 ? { sub } : {},
 				...parent !== void 0 && parent !== id ? { parent } : {}
 			});

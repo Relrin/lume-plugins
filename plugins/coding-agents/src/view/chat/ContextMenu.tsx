@@ -12,6 +12,7 @@ import type { Block } from "../../shared.ts";
 import { cx, Icon } from "../common.tsx";
 import { asMarkdown, sourceAt } from "./asMarkdown.ts";
 import { plainText } from "./Markdown.tsx";
+import { outputLines } from "./output.ts";
 
 export interface MenuEntry {
   readonly id: string;
@@ -48,9 +49,10 @@ export function isTyping(target: EventTarget | null): boolean {
 
 /** The text of what a tool gave, as one piece. */
 function outputOf(block: Extract<Block, { t: "tool" }>): string {
+  const shell = block.command !== undefined || block.kind === "execute";
   return block.parts
     .filter((part): part is Extract<typeof part, { p: "text" }> => part.p === "text")
-    .map((part) => part.text.replace(/\n$/, ""))
+    .map((part) => (shell ? outputLines(part.text) : part.text).replace(/\n$/, ""))
     .join("\n");
 }
 
@@ -112,11 +114,12 @@ export function rowsFor(target: Element | null, root: Element | null, blocks: re
   } else if (block?.t === "think" && block.text !== "") {
     pressed.push({ id: "copy-thought", label: "Copy thinking", icon: "copy", run: () => ways.copy(block.text) });
   } else if (block?.t === "tool") {
-    const given = block.input ?? block.title;
+    const given = block.command ?? block.input ?? block.title;
+    const shell = block.command !== undefined || block.kind === "execute";
     pressed.push({
       id: "copy-input",
-      label: block.kind === "execute" ? "Copy command" : "Copy what it was given",
-      icon: block.kind === "execute" ? "terminal" : "copy",
+      label: shell ? "Copy command" : "Copy what it was given",
+      icon: shell ? "terminal" : "copy",
       run: () => ways.copy(given),
     });
     const output = outputOf(block);

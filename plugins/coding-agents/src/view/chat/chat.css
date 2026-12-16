@@ -2991,3 +2991,9 @@
     transition: none;
   }
 }
+
+/* The prompt before a long command shown above its output. */
+.ca-prompt {
+  user-select: none;
+  opacity: 0.6;
+}

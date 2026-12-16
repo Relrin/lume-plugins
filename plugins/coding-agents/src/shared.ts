@@ -380,6 +380,11 @@ export type Block =
       readonly ms?: number;
       /** What the tool was given, as the agent sent it, for what the title leaves out. */
       readonly input?: string;
+      /** The tool's own name where the agent says it ("Bash", "Grep"). */
+      readonly name?: string;
+      /** The command a shell tool ran, and what the agent said it is for. */
+      readonly command?: string;
+      readonly about?: string;
       /** A subagent the agent started: a session of its own, with when it began. */
       readonly sub?: { readonly at: number };
       /** The subagent call (its block's id) this tool ran under, where the agent says. */

@@ -489,9 +489,21 @@ function serve() {
       title: "cargo test -p acme-billing",
       kind: "execute",
       status: "in_progress",
-      rawInput: { command: "cargo test -p acme-billing" },
+      // As Claude Code's adapter sends a shell command: its tool's name, the command with
+      // what it is for, and what it printed in a "console" fence, growing as it runs.
+      _meta: { claudeCode: { toolName: "Bash" } },
+      rawInput: { command: "cargo test -p acme-billing", description: "Run the billing tests" },
     });
-    await sleep(400);
+    const printed = ["\u001b[1m\u001b[32m   Compiling\u001b[0m acme-billing v0.4.1", "running 14 tests", "test invoice_4471_qst_matches_receipt ... ok"];
+    for (let line = 1; line <= printed.length; line++) {
+      await sleep(250);
+      update(id, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "t3",
+        content: [{ type: "content", content: { type: "text", text: "```console\n" + printed.slice(0, line).join("\n") + "\n```" } }],
+      });
+    }
+    await sleep(250);
     update(id, {
       sessionUpdate: "tool_call_update",
       toolCallId: "t3",
@@ -499,7 +511,7 @@ function serve() {
       content: [
         {
           type: "content",
-          content: { type: "text", text: "running 14 tests\ntest invoice_4471_qst_matches_receipt ... ok\n\ntest result: ok. 14 passed; 0 failed" },
+          content: { type: "text", text: "```console\n" + [...printed, "", "test result: ok. 14 passed; 0 failed"].join("\n") + "\n```" },
         },
       ],
     });

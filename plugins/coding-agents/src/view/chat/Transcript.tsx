@@ -10,6 +10,7 @@ import type { Attachment, Block, PermOption, PlanEntry, ToolKind, ToolPart, Tool
 import { cx, Icon, Spinner } from "../common.tsx";
 import { asPatch, Change, Code, countChange } from "./code.tsx";
 import { Markdown, type MarkdownTools, plainText } from "./Markdown.tsx";
+import { outputLines } from "./output.ts";
 import { type ChatActions, took } from "./store.ts";
 
 export interface BlockTools extends MarkdownTools {
@@ -68,21 +69,35 @@ const KIND_NAMES: Record<ToolKind, string> = {
   other: "Tool",
 };
 
-/** The title of a tool without the word its kind already says: "Read src/a.rs" as "src/a.rs". */
-function targetOf(title: string, kind: ToolKind): string {
-  const name = KIND_NAMES[kind];
-  const stripped = title.replace(new RegExp(`^(${name}|${kind})\\b[:\\s]*`, "i"), "");
+/**
+ * What a tool is called on its row: its own name where the agent says it ("Bash",
+ * "Grep"; an MCP tool by its last part), else what its kind is.
+ */
+export function toolName(block: { readonly name?: string; readonly kind: ToolKind }): string {
+  const own = block.name?.startsWith("mcp__") ? block.name.split("__").pop() : block.name;
+  return own !== undefined && /^[A-Za-z][\w.-]{0,31}$/.test(own) ? own : KIND_NAMES[block.kind];
+}
+
+function escaped(word: string): string {
+  return word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The title of a tool without the word its name already says: "Read src/a.rs" as "src/a.rs". */
+export function targetOf(title: string, kind: ToolKind, name: string = KIND_NAMES[kind]): string {
+  const words = [...new Set([name, KIND_NAMES[kind], kind])].map(escaped).join("|");
+  const stripped = title.replace(new RegExp(`^(${words})\\b[:\\s]*`, "i"), "");
   return stripped === "" ? title : stripped;
 }
 
 /** Text a tool gave: Markdown where it is fenced or plainly prose, otherwise as it came. */
-function PartText({ text, tools, live }: { text: string; tools: BlockTools; live: boolean }) {
+function PartText({ text, tools, live, plain = false }: { text: string; tools: BlockTools; live: boolean; plain?: boolean }) {
   const element = useRef<HTMLPreElement | null>(null);
   useLayoutEffect(() => {
     // While the tool runs its newest lines are kept in sight.
     if (live && element.current) element.current.scrollTop = element.current.scrollHeight;
   });
-  if (/^```/m.test(text)) {
+  if (plain) text = outputLines(text);
+  else if (/^```/m.test(text)) {
     return (
       <div className="ca-out-md prose-ui">
         <Markdown text={text} tools={tools} />
@@ -144,13 +159,13 @@ function DiffPart({ part, tools, id, bare }: { part: Extract<ToolPart, { p: "dif
   );
 }
 
-function Parts({ parts, tools, id, live = false }: { parts: readonly ToolPart[]; tools: BlockTools; id: string; live?: boolean }) {
+function Parts({ parts, tools, id, live = false, plain = false }: { parts: readonly ToolPart[]; tools: BlockTools; id: string; live?: boolean; plain?: boolean }) {
   return (
     <>
       {parts.map((part, index) => {
         const key = `${id}:${index}`;
         if (part.p === "diff") return <DiffPart key={key} part={part} tools={tools} id={key} />;
-        if (part.p === "text") return <PartText key={key} text={part.text} tools={tools} live={live} />;
+        if (part.p === "text") return <PartText key={key} text={part.text} tools={tools} live={live} plain={plain} />;
         if (part.p === "image") return <img key={key} className="ca-out-img" alt="What the tool gave" src={`data:${part.mime};base64,${part.data}`} />;
         return (
           <div key={key} className="ca-out ca-muted">
@@ -204,7 +219,10 @@ const ToolRow = memo(function ToolRow({ block, tools }: { block: Extract<Block, 
     // The parts of a block are replaced whole when they change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [block.parts]);
-  const expandable = block.parts.length > 0 || block.input !== undefined;
+  const command = block.command;
+  // The whole command opens with the output where the row cannot show all of it.
+  const longCommand = command !== undefined && (command.includes("\n") || command.length > 100);
+  const expandable = block.parts.length > 0 || (command !== undefined ? longCommand : block.input !== undefined);
   const running = block.status === "run" || block.status === "pending";
   const output = block.parts.some((part) => part.p === "text" && part.text.trim() !== "");
   const auto = block.kind === "execute" && output && block.status !== "ok";
@@ -213,13 +231,29 @@ const ToolRow = memo(function ToolRow({ block, tools }: { block: Extract<Block, 
   const [drawn, setDrawn] = useState(open);
   if (open && !drawn) setDrawn(true);
   const place = block.locations[0];
-  const target = targetOf(block.title, block.kind);
+  const name = toolName(block);
+  // A command's row shows the command itself; its output is lines, not Markdown.
+  const shell = block.kind === "execute" || block.command !== undefined;
+  const firstLine = command?.split("\n")[0];
+  const target = firstLine !== undefined ? (command !== firstLine ? `${firstLine} …` : firstLine) : targetOf(block.title, block.kind, name);
+  const printed = useMemo(() => {
+    if (!shell) return null;
+    const text = block.parts
+      .filter((part): part is Extract<ToolPart, { p: "text" }> => part.p === "text")
+      .map((part) => outputLines(part.text))
+      .join("\n")
+      .trimEnd();
+    return text === "" ? null : text.split("\n");
+  }, [block.parts, shell]);
+  // Folded, a command's row keeps its newest line in sight; anything else only while it runs.
   const lastLine = useMemo(() => {
-    if (!running || open) return null;
+    if (open) return null;
+    if (shell) return [...(printed ?? [])].reverse().find((line) => line.trim() !== "") ?? null;
+    if (!running) return null;
     const text = [...block.parts].reverse().find((part) => part.p === "text");
     if (text?.p !== "text") return null;
     return text.text.trimEnd().split("\n").pop() ?? null;
-  }, [block.parts, running, open]);
+  }, [block.parts, running, open, shell, printed]);
 
   return (
     <div className={cx("ca-tl", open && "open")}>
@@ -227,6 +261,7 @@ const ToolRow = memo(function ToolRow({ block, tools }: { block: Extract<Block, 
           something else (the path, the copy button) keeps the press to itself. */}
       <div
         className={cx("ca-tlh", expandable && "ca-tlh-fold")}
+        title={block.about}
         onClick={(event) => {
           if (!expandable || (event.target as Element).closest("button:not(.ca-tg)")) return;
           if ((window.getSelection()?.toString() ?? "") !== "") return;
@@ -239,9 +274,9 @@ const ToolRow = memo(function ToolRow({ block, tools }: { block: Extract<Block, 
           className="ca-tg"
           aria-expanded={expandable ? open : undefined}
           tabIndex={expandable ? 0 : -1}
-          aria-label={`${KIND_NAMES[block.kind]} ${target}`}
+          aria-label={`${name} ${target}`}
         >
-          <span className={cx("ca-tname", running && "ca-shim")}>{KIND_NAMES[block.kind]}</span>
+          <span className={cx("ca-tname", running && "ca-shim")}>{name}</span>
         </button>
         {place && target.includes(place.path) ? (
           <button type="button" className="ca-path" onClick={() => tools.open(place.path)} title="Open">
@@ -257,9 +292,15 @@ const ToolRow = memo(function ToolRow({ block, tools }: { block: Extract<Block, 
               {counts.removed > 0 ? <span className="ca-mn">−{counts.removed}</span> : null}
             </>
           ) : null}
+          {running && printed ? <span className="ca-tm">{printed.length === 1 ? "1 line" : `${printed.length} lines`}</span> : null}
           {block.status === "fail" ? <span className="ca-bad">Failed</span> : null}
           {block.ms !== undefined ? <span className="ca-tm">{took(block.ms)}</span> : null}
-          <CopyButton tools={tools} text={block.input ?? block.title} what={`tool:${block.id}`} label="Copy what it was given" />
+          <CopyButton
+            tools={tools}
+            text={command ?? block.input ?? block.title}
+            what={`tool:${block.id}`}
+            label={command !== undefined ? "Copy command" : "Copy what it was given"}
+          />
         </span>
         {expandable ? (
           <span className="ca-fcv" aria-hidden="true">
@@ -271,8 +312,17 @@ const ToolRow = memo(function ToolRow({ block, tools }: { block: Extract<Block, 
         <div className={cx("ca-tlo", open && "open")} aria-hidden={!open}>
           <div>
             <div className="ca-tlb">
-              {block.input !== undefined && block.kind !== "edit" ? <pre className="ca-out ca-in">{block.input}</pre> : null}
-              <Parts parts={block.parts} tools={tools} id={block.id} live={running} />
+              {command !== undefined ? (
+                longCommand ? (
+                  <pre className="ca-out ca-in">
+                    <span className="ca-prompt">$ </span>
+                    {command}
+                  </pre>
+                ) : null
+              ) : block.input !== undefined && block.kind !== "edit" ? (
+                <pre className="ca-out ca-in">{block.input}</pre>
+              ) : null}
+              <Parts parts={block.parts} tools={tools} id={block.id} live={running} plain={shell} />
             </div>
           </div>
         </div>
