@@ -17,8 +17,43 @@
   position: relative;
   height: 100%;
   overflow: auto;
-  scrollbar-width: thin;
   scrollbar-gutter: stable;
+}
+
+/* The page's scrollbar and those of the boxes on it: a thin thumb on no track, as the
+   chat's lists have, without the grey track and the arrow buttons Windows gives a thin
+   scrollbar. No `scrollbar-width` or `scrollbar-color` here or on anything inside: either
+   one would win over these. */
+.cs::-webkit-scrollbar,
+.cs ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.cs::-webkit-scrollbar-track,
+.cs ::-webkit-scrollbar-track,
+.cs::-webkit-scrollbar-corner,
+.cs ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.cs::-webkit-scrollbar-button,
+.cs ::-webkit-scrollbar-button {
+  display: none;
+}
+
+.cs::-webkit-scrollbar-thumb,
+.cs ::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--ca-line) padding-box;
+}
+
+.cs::-webkit-scrollbar-thumb:hover,
+.cs ::-webkit-scrollbar-thumb:hover,
+.cs::-webkit-scrollbar-thumb:active,
+.cs ::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--lume-color-text-muted) 60%, transparent);
 }
 
 /* On the settings window's page the window's own ground shows through. */
