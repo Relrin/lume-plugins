@@ -112,13 +112,8 @@ export function Builder({ pipeline, onClose }: { pipeline: Pipeline | null; onCl
   };
 
   return (
-    <form
-      className="pl-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        save();
-      }}
-    >
+    // Not a form: the panel's frame may run scripts and nothing else, so a form in it is never sent.
+    <div className="pl-form">
       <h2 className="pl-title">{pipeline ? "Edit pipeline" : "New pipeline"}</h2>
       <div className="pl-field">
         <label className="pl-label" htmlFor="pl-name">
@@ -269,10 +264,10 @@ export function Builder({ pipeline, onClose }: { pipeline: Pipeline | null; onCl
           Cancel
         </Button>
         <span className="pl-grow" />
-        <Button type="submit" variant="primary" disabled={problem !== null || saving}>
+        <Button variant="primary" onClick={save} disabled={problem !== null || saving}>
           Save
         </Button>
       </div>
-    </form>
+    </div>
   );
 }

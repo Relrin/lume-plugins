@@ -50,13 +50,8 @@ export function HandOffForm({ from, onClose, onStarted }: { from?: string; onClo
   };
 
   return (
-    <form
-      className="pl-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        start();
-      }}
-    >
+    // Not a form: the panel's frame may run scripts and nothing else, so a form in it is never sent.
+    <div className="pl-form">
       <h2 className="pl-title">Hand off to another agent</h2>
       <div className="pl-field">
         <label className="pl-label" htmlFor="ho-from">
@@ -141,10 +136,10 @@ export function HandOffForm({ from, onClose, onStarted }: { from?: string; onClo
           Cancel
         </Button>
         <span className="pl-grow" />
-        <Button type="submit" variant="primary" disabled={target === undefined || homeless || source === "" || starting}>
+        <Button variant="primary" onClick={start} disabled={target === undefined || homeless || source === "" || starting}>
           {starting ? "Starting…" : "Start"}
         </Button>
       </div>
-    </form>
+    </div>
   );
 }

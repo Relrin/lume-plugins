@@ -93,7 +93,11 @@ export function App(): ReactNode {
           <Tabs<Tab>
             label="Pipelines"
             value={tab}
-            onChange={setTab}
+            onChange={(next) => {
+              // A form that is open lies over both lists: choosing a list puts it away.
+              setOpen(null);
+              setTab(next);
+            }}
             tabs={[
               { id: "runs", label: "Runs", ...(waiting > 0 ? { count: waiting } : {}) },
               { id: "pipelines", label: "Pipelines", ...(shown.pipelines.length > 0 ? { count: shown.pipelines.length } : {}) },
