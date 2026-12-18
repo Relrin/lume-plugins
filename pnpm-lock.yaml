@@ -6,6 +6,9 @@ importers:
   .:
     configDependencies: {}
     packageManagerDependencies:
+      '@pnpm/exe':
+        specifier: 12.18.0
+        version: 12.18.0
       pnpm:
         specifier: 12.18.0
         version: 12.18.0
@@ -89,6 +92,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@pnpm/exe@12.18.0':
+    resolution: {integrity: sha512-3t/p83vw9SXsJML6suMBThCtwCl4lUGp/ILcxECU1In+G+NmFwMV9D+2TcvU7kX8tbrHRoYhs3eOPepEVdD7tQ==}
+    engines: {node: '>=18'}
+    hasBin: true
+
   pnpm@12.18.0:
     resolution: {integrity: sha512-nXiC1dyCFH7PxOBiqjSDTgrQKWcQoYN6ERWuASEn02txCeMhrBWYod0KZVl2gbHpmRfhLtDXSerpEYeUM2O+sw==}
     engines: {node: '>=18'}
@@ -137,6 +145,23 @@ snapshots:
 
   '@pnpm/exe.win32-x64@12.18.0':
     optional: true
+
+  '@pnpm/exe@12.18.0':
+    optionalDependencies:
+      '@pnpm/exe.android-arm64': 12.18.0
+      '@pnpm/exe.android-x64': 12.18.0
+      '@pnpm/exe.darwin-arm64': 12.18.0
+      '@pnpm/exe.darwin-x64': 12.18.0
+      '@pnpm/exe.freebsd-x64': 12.18.0
+      '@pnpm/exe.linux-arm64': 12.18.0
+      '@pnpm/exe.linux-arm64-musl': 12.18.0
+      '@pnpm/exe.linux-ppc64': 12.18.0
+      '@pnpm/exe.linux-riscv64': 12.18.0
+      '@pnpm/exe.linux-s390x': 12.18.0
+      '@pnpm/exe.linux-x64': 12.18.0
+      '@pnpm/exe.linux-x64-musl': 12.18.0
+      '@pnpm/exe.win32-arm64': 12.18.0
+      '@pnpm/exe.win32-x64': 12.18.0
 
   pnpm@12.18.0:
     optionalDependencies:
@@ -276,6 +301,40 @@ importers:
         specifier: 5.1.0
         version: 5.1.0(vite@8.3.8)
 
+  plugins/pipelines:
+    dependencies:
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@lume/plugin-api':
+        specifier: file:../../vendor/lume-plugin-api-1.0.0.tgz
+        version: file:vendor/lume-plugin-api-1.0.0.tgz
+      '@lume/plugin-kit':
+        specifier: file:../../vendor/lume-plugin-kit-1.0.0.tgz
+        version: file:vendor/lume-plugin-kit-1.0.0.tgz(react@19.3.1)
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: 19.3.0
+        version: 19.3.0(@types/react@19.3.0)
+      '@vitejs/plugin-react':
+        specifier: 6.3.0
+        version: 6.3.0(vite@8.3.8)
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+      vite:
+        specifier: 8.3.8
+        version: 8.3.8
+      vitest:
+        specifier: 5.1.0
+        version: 5.1.0(vite@8.3.8)
+
   plugins/sidebar:
     dependencies:
       react:
@@ -347,11 +406,11 @@ packages:
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
   '@lume/plugin-api@file:vendor/lume-plugin-api-1.0.0.tgz':
-    resolution: {integrity: sha512-v0vaiMyXRtSZn+6XsP2RtlhV3H33Je2OBW6hW7odZmUv0mE9OyXGQ+tHSoMhJMNEpvyfyj08/OOIbcpphON99Q==, tarball: file:vendor/lume-plugin-api-1.0.0.tgz}
+    resolution: {integrity: sha512-ssa6lHHephqyaAy8EEDOAqoAJnRAOJfB8DICEIhJvcNQwMQJlBlbJX8aV5YuNp4DE9Si5q7ykBfzRDkXl53b2w==, tarball: file:vendor/lume-plugin-api-1.0.0.tgz}
     version: 1.0.0
 
   '@lume/plugin-kit@file:vendor/lume-plugin-kit-1.0.0.tgz':
-    resolution: {integrity: sha512-tfIgNjsr7cE6yu4SXQSq7ZAvlvDYsKqEdvtrquJFQgWyYN6pUvcmXpTvdj4A9PABrbWxnEg4HjYhLzudY+4Klg==, tarball: file:vendor/lume-plugin-kit-1.0.0.tgz}
+    resolution: {integrity: sha512-pcEyUrun4krpMQLh0rnJ3fYoeYkkB6p8i8hOrbs66AwMNM1lKJxHsNRFAzQ/gBY/XvdcOG2y+7F0b+9D7CEXbA==, tarball: file:vendor/lume-plugin-kit-1.0.0.tgz}
     version: 1.0.0
     peerDependencies:
       react: 19.3.1

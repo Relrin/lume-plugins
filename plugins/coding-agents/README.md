@@ -255,7 +255,9 @@ the agent that made the changes.
 | `list`    | none                                      | The agents in terminals: `{ pane, program, title, cwd?, place?, agent?, session, status? }[]`. |
 | `targets` | none                                      | `{ sessions, starts, jobs }`, described below.                      |
 | `sessions`| none                                      | Every agent session with how it stands, described below.            |
-| `send`    | `{ pane, text }`                          | `{ ticket, pane, program }`, at once: you are being asked.          |
+| `send`    | `{ pane, text, permit? }`                 | `{ ticket, pane, program }`, at once: you are being asked, unless a `permit` covers the pane. |
+| `permit`  | `{ panes, reason?, minutes? }`            | `{ permit, minutes }` once you said yes, `{ permit: null }` if not. |
+| `permit.end` | `{ permit }`                           | Nothing: the permit is over.                                        |
 | `start`   | `{ profile?, agent?, job?, cwd?, text?, form? }` | `{ ticket, pane }`, at once: the chat is opening. `{ pane }` in a terminal. |
 | `starts`  | `{ cwd?, machine?, workspace? }`          | `{ starts }`: what a new session in that folder can be, described below. |
 | `outcome` | `{ ticket }`                              | `{ state, message? }`: `waiting`, `sent`, `declined`, `failed`.     |
@@ -322,6 +324,18 @@ plugin may wait for another. `outcome` holds the question open for some twenty s
 `waiting` if nothing is decided by then; ask again until it says otherwise. `send` fails as
 `agents.not-running` when no agent is in the pane and as `agents.busy` when a chat's agent is in the
 middle of a turn.
+
+`permit` is for a plugin that tells agents things while you are away from them, such as one that
+hands one agent's work to the next. It asks you once, naming the plugin, the panes and the `reason`:
+may these agents be told things without asking each time, for `minutes` (two hours unless said,
+eight at most)? Your yes gives a `permit`, and `send` with it neither shows you the text nor waits:
+into a terminal the text is pasted and Enter pressed after it, under a grant of Lume's
+(`lume.panes.grant`) that covers those panes alone and ends with the time, with the pane or with
+`permit.end`. A permit changes nothing else about the agent: its own questions and permission
+prompts are still yours to answer. With a permit, `send` fails as `agents.busy` while the agent is at
+work and as `agents.blocked` while it waits for your answer, so that nothing is typed into a
+question; send again when `sessions` says it is `done` or `idle`. A pane the permit does not cover
+fails as `denied`.
 
 `start` opens a chat in a tab of its own, in `cwd` or else the workspace's folder, with the profile
 that is named, or else the profile of the `job`, or else the `agent`, or else what new sessions use.

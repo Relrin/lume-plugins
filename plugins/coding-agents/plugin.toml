@@ -34,6 +34,8 @@ activation = [
   "onCommand:sessions",
   "onService:list",
   "onService:send",
+  "onService:permit",
+  "onService:permit.end",
   "onService:outcome",
   "onService:targets",
   "onService:start",
@@ -170,7 +172,15 @@ events = ["sessions"]
 
 [[contributes.services]]
 name = "send"
-description = "Asks the user to let text be passed to an agent's pane, a terminal or a chat, and gives a ticket for the outcome."
+description = "Asks the user to let text be passed to an agent's pane, a terminal or a chat, and gives a ticket for the outcome. With a permit for the pane, nothing is asked."
+
+[[contributes.services]]
+name = "permit"
+description = "Asks the user, once, to let sends to the panes named go without asking for a time, and gives a permit to pass to send."
+
+[[contributes.services]]
+name = "permit.end"
+description = "Ends a permit."
 
 [[contributes.services]]
 name = "outcome"

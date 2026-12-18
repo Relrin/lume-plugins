@@ -1,0 +1,475 @@
+/*
+ * The Pipelines panel. Everything is drawn from the window's tokens, through the kit's
+ * own variables, so it follows the theme and the accent the user chose.
+ */
+
+:root {
+  --pl-good: var(--lume-color-status-success);
+  --pl-bad: var(--lume-color-status-danger);
+  --pl-ask: var(--lume-color-status-warning);
+  --pl-live: var(--lume-color-status-info);
+  --pl-raised: color-mix(in srgb, var(--lume-color-text) 4%, var(--lume-color-card));
+}
+
+.pl-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+}
+
+.pl-top {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--lk-line);
+}
+
+.pl-grow {
+  flex: 1;
+}
+
+.pl-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.pl-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.pl-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  max-width: 340px;
+  margin: 0 auto;
+  padding: 44px 20px;
+  color: var(--lume-color-text-muted);
+  text-align: center;
+  text-wrap: balance;
+}
+
+.pl-empty strong {
+  color: var(--lume-color-text);
+  font-weight: 600;
+}
+
+.pl-problem {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  left: 10px;
+  padding: 8px 12px;
+  border-radius: var(--lk-radius);
+  background: var(--lume-color-popover);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--pl-bad) 50%, transparent),
+    var(--lume-shadow-popover);
+  animation: pl-rise var(--lk-base) var(--lk-ease);
+}
+
+/* The lists of runs and of pipelines */
+
+.pl-list,
+.pl-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 10px;
+  list-style: none;
+}
+
+.pl-steps {
+  padding: 0;
+}
+
+.pl-card,
+.pl-step-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: calc(var(--lk-radius) + 2px);
+  background: var(--pl-raised);
+  box-shadow: inset 0 0 0 1px var(--lk-line);
+}
+
+.pl-card[data-live="true"] {
+  box-shadow: inset 0 0 0 1px var(--lk-line-strong);
+}
+
+.pl-card-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.pl-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-chain {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A run's steps, in the order they work: a column for each stage, an arrow between. */
+
+.pl-strip {
+  display: flex;
+  align-items: center;
+  padding-bottom: 2px;
+}
+
+.pl-column {
+  position: relative;
+  display: flex;
+  flex: 1 0 132px;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 240px;
+  padding-left: 22px;
+}
+
+.pl-column[data-first="true"] {
+  padding-left: 0;
+}
+
+.pl-column:not([data-first="true"])::before {
+  position: absolute;
+  top: 50%;
+  left: 5px;
+  width: 9px;
+  height: 9px;
+  margin-top: -5px;
+  border-top: 1.5px solid var(--lk-line-strong);
+  border-right: 1.5px solid var(--lk-line-strong);
+  transform: rotate(45deg) scale(0.8);
+  content: "";
+}
+
+.pl-step {
+  --pl-mark: var(--lk-faint);
+
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--lk-radius);
+  background: var(--lume-color-card);
+  box-shadow: inset 0 0 0 1px var(--lk-line);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--lk-fast) var(--lk-ease),
+    box-shadow var(--lk-fast) var(--lk-ease);
+}
+
+.pl-step:disabled {
+  cursor: default;
+}
+
+.pl-step:not(:disabled):hover {
+  background: var(--lume-color-control-hover);
+}
+
+.pl-step[data-mark="live"] {
+  --pl-mark: var(--pl-live);
+}
+
+.pl-step[data-mark="ask"] {
+  --pl-mark: var(--pl-ask);
+
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pl-ask) 55%, var(--lk-line));
+}
+
+.pl-step[data-mark="good"] {
+  --pl-mark: var(--pl-good);
+}
+
+.pl-step[data-mark="bad"] {
+  --pl-mark: var(--pl-bad);
+
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pl-bad) 55%, var(--lk-line));
+}
+
+.pl-step[data-mark="off"] {
+  opacity: 0.6;
+}
+
+.pl-step-top {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.pl-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pl-mark);
+}
+
+.pl-step[data-mark="idle"] .pl-dot,
+.pl-step[data-mark="off"] .pl-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--pl-mark);
+}
+
+.pl-step[data-mark="live"] .pl-dot {
+  animation: pl-pulse 1.6s ease-in-out infinite;
+}
+
+.pl-step-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-step-who,
+.pl-step-state {
+  overflow: hidden;
+  color: var(--lume-color-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-host {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lume-color-text-muted) 14%, transparent);
+  font-size: 0.92em;
+}
+
+.pl-step-state {
+  color: color-mix(in srgb, var(--pl-mark) 70%, var(--lume-color-text));
+}
+
+/* What waits for the developer under a run */
+
+.pl-review,
+.pl-needs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: var(--lk-radius);
+  background: color-mix(in srgb, var(--pl-ask) 7%, var(--lume-color-card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pl-ask) 40%, var(--lk-line));
+  animation: pl-rise var(--lk-base) var(--lk-ease);
+}
+
+.pl-needs-bad {
+  background: color-mix(in srgb, var(--pl-bad) 7%, var(--lume-color-card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pl-bad) 40%, var(--lk-line));
+}
+
+.pl-review-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.pl-review-title {
+  font-weight: 600;
+}
+
+.pl-needs-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pl-needs-text span {
+  color: var(--lume-color-text-muted);
+}
+
+.pl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.pl-excerpt summary {
+  color: var(--lume-color-text-muted);
+  cursor: pointer;
+}
+
+.pl-excerpt pre {
+  max-height: 180px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--lk-radius);
+  background: var(--lk-well);
+  font-size: 0.92em;
+  white-space: pre-wrap;
+}
+
+.pl-quote {
+  padding: 6px 10px;
+  border-left: 2px solid var(--lk-line-strong);
+  color: var(--lume-color-text-muted);
+  white-space: pre-wrap;
+}
+
+/* The forms: handing off, and making a pipeline */
+
+.pl-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+}
+
+.pl-title {
+  margin: 0;
+  font-weight: 600;
+  font-size: 1.1em;
+}
+
+.pl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pl-label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+  font-weight: 500;
+}
+
+.pl-label .lk-muted {
+  font-weight: 400;
+}
+
+.pl-input,
+.pl-select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--lk-radius);
+  outline: 0;
+  background: var(--lk-well);
+  box-shadow: inset 0 0 0 1px var(--lk-line-strong);
+  color: var(--lume-color-text);
+}
+
+.pl-input::placeholder {
+  color: var(--lk-faint);
+}
+
+.pl-input:focus,
+.pl-select:focus {
+  box-shadow: inset 0 0 0 1px var(--lume-color-border-focus);
+}
+
+.pl-select option,
+.pl-select optgroup {
+  background: var(--lume-color-popover);
+  color: var(--lume-color-text);
+}
+
+.pl-number {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--lume-color-accent) 18%, transparent);
+  color: var(--lume-color-accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pl-chip {
+  max-width: 100%;
+  padding: 3px 10px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--lk-line-strong);
+  color: var(--lume-color-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--lk-fast) var(--lk-ease);
+}
+
+.pl-chip:hover {
+  background: var(--lume-color-control-hover);
+}
+
+.pl-chip[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--lume-color-accent) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lume-color-accent) 60%, transparent);
+  color: var(--lume-color-text);
+}
+
+.pl-toggle {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.pl-hint {
+  color: var(--pl-ask);
+}
+
+@keyframes pl-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes pl-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-step[data-mark="live"] .pl-dot,
+  .pl-review,
+  .pl-needs,
+  .pl-problem {
+    animation: none;
+  }
+}

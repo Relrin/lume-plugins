@@ -898,6 +898,7 @@ async function sendToChat(
   chat: string,
   agentId: string | undefined,
   text: string,
+  permitted = false,
 ): Promise<{ ticket: string; pane: string; program: string }> {
   const about = chats.about(chat);
   if (about?.busy) {
@@ -908,7 +909,8 @@ async function sendToChat(
   const outcome: Outcome = { state: "waiting" };
   sends.set(ticket, outcome);
   void (async () => {
-    const ok = await lume.ui.confirm(`Send this to ${label}?`.slice(0, 80), shownText(text), { confirm: "Send" });
+    // Under a permit the user agreed already, to this pane and for a time.
+    const ok = permitted || (await lume.ui.confirm(`Send this to ${label}?`.slice(0, 80), shownText(text), { confirm: "Send" }));
     if (!ok) {
       outcome.state = "declined";
       return;
@@ -1381,11 +1383,128 @@ lume.commands.register("cli-list", async (args) => {
   return { out: listLines(rows), code: 0 };
 });
 
+// ---------------------------------------------------------------------------------
+// Permits: the user's word, given once, that sends to some panes need no asking
+// ---------------------------------------------------------------------------------
+
+/**
+ * A permit another plugin was given: the panes it covers, until when, and for the
+ * terminals among them the grant Lume gave for typing into them.
+ */
+interface Permit {
+  readonly panes: readonly string[];
+  readonly until: number;
+  readonly grant?: string;
+}
+
+const PERMITS_KEY = "permits";
+/** How long a permit lasts when its asker names no time, and the longest, in minutes. */
+const PERMIT_MINUTES = 120;
+const PERMIT_MINUTES_MAX = 8 * 60;
+/** How long after a paste its Enter is typed: some agents miss one that comes with it. */
+const ENTER_AFTER_MS = 150;
+
+/** The permits in force. They are kept, so that they outlast this code being stopped. */
+let permits: Map<string, Permit> | null = null;
+
+async function knownPermits(): Promise<Map<string, Permit>> {
+  if (permits === null) {
+    const kept = (await lume.kv.get(PERMITS_KEY).catch(() => null)) as Record<string, Permit> | null;
+    permits = new Map(Object.entries(kept ?? {}));
+  }
+  const now = Date.now();
+  for (const [token, permit] of [...permits]) if (permit.until <= now) permits.delete(token);
+  return permits;
+}
+
+async function keepPermits(): Promise<void> {
+  await lume.kv.set(PERMITS_KEY, Object.fromEntries(await knownPermits()) as never);
+}
+
+function newPermit(): string {
+  const part = () => Math.floor(Math.random() * 0xffffffff).toString(36);
+  return `permit-${Date.now().toString(36)}-${part()}${part()}${part()}`;
+}
+
+// Asked by a plugin that carries work from agent to agent while the user is away. The
+// user is asked once, shown the panes, why and for how long. Their yes covers sends to
+// those panes only, each only while an agent is ready there.
+lume.services.export("permit", async (args) => {
+  const asked = args as { panes?: unknown; reason?: unknown; minutes?: unknown } | null;
+  const wanted = Array.isArray(asked?.panes) ? [...new Set(asked.panes.filter((one): one is string => typeof one === "string"))] : [];
+  if (wanted.length === 0) throw new lume.LumeError("invalid", "A permit names the panes it is for.");
+  const reason = typeof asked?.reason === "string" ? asked.reason.slice(0, 300) : "";
+  const minutes = Math.min(PERMIT_MINUTES_MAX, Math.max(1, typeof asked?.minutes === "number" ? Math.floor(asked.minutes) : PERMIT_MINUTES));
+  const records = await paneRecords();
+  const terminals = await terminalAgents();
+  const typed: string[] = [];
+  const told: string[] = [];
+  for (const pane of wanted) {
+    const shown = records.get(pane);
+    if (shown?.form === "ui" && shown.chat !== undefined) {
+      told.push(chats.about(shown.chat)?.title ?? shown.agent ?? pane);
+    } else if (terminals.some((one) => one.pane === pane)) {
+      typed.push(pane);
+    } else {
+      throw new lume.LumeError(ERRORS.notRunning, "No coding agent is running in that pane.", { pane });
+    }
+  }
+  // Typing into terminals is Lume's to allow: it asks, and names the panes itself.
+  let grant: string | null = null;
+  if (typed.length > 0) {
+    grant = await lume.panes.grant(typed, { ...(reason ? { reason } : {}), minutes });
+    if (grant === null) return { permit: null };
+  }
+  if (told.length > 0) {
+    const ok = await lume.ui.confirm(
+      "Send to these chats without asking?",
+      `${reason ? `${reason}\n\n` : ""}For the next ${minutes} minutes, messages are sent to: ${told.join(", ")}. You are not shown them first.`.slice(0, 1000),
+      { confirm: "Allow" },
+    );
+    if (!ok) {
+      if (grant !== null) await lume.panes.revoke(grant).catch(() => {});
+      return { permit: null };
+    }
+  }
+  const token = newPermit();
+  (await knownPermits()).set(token, { panes: wanted, until: Date.now() + minutes * 60_000, ...(grant !== null ? { grant } : {}) });
+  await keepPermits();
+  return { permit: token, minutes };
+});
+
+lume.services.export("permit.end", async (args) => {
+  const token = (args as { permit?: unknown } | null)?.permit;
+  if (typeof token !== "string") return null;
+  const known = await knownPermits();
+  const permit = known.get(token);
+  if (!permit) return null;
+  known.delete(token);
+  if (permit.grant !== undefined) await lume.panes.revoke(permit.grant).catch(() => {});
+  await keepPermits();
+  return null;
+});
+
+/**
+ * The permit a send names, if it covers the pane and the agent there is ready for a
+ * message: one at work would have it typed over what it is doing, and one that waits on
+ * the user would take it for their answer.
+ */
+async function permitFor(token: string, pane: string): Promise<Permit> {
+  const permit = (await knownPermits()).get(token);
+  if (!permit || !permit.panes.includes(pane)) {
+    throw new lume.LumeError("denied", "The permit has ended, or is not for that pane.", { pane });
+  }
+  const state = (await agentSessions()).find((one) => one.pane === pane)?.state;
+  if (state === "work") throw new lume.LumeError(ERRORS.busy, "The agent there is still working.", { pane });
+  if (state === "wait") throw new lume.LumeError(ERRORS.blocked, "The agent there waits for your answer.", { pane });
+  return permit;
+}
+
 // A send answers at once with a ticket, and its outcome is asked for apart: the user
 // is shown the text before it is typed, and may take longer to read it than a call
-// between plugins may take.
+// between plugins may take. With a permit that covers the pane, nothing is asked.
 lume.services.export("send", async (args) => {
-  const asked = args as { pane?: unknown; text?: unknown } | null;
+  const asked = args as { pane?: unknown; text?: unknown; permit?: unknown } | null;
   const pane = asked?.pane;
   const text = asked?.text;
   if (typeof pane !== "string" || typeof text !== "string" || text.trim() === "") {
@@ -1394,9 +1513,12 @@ lume.services.export("send", async (args) => {
   if (text.length > TEXT_MAX) {
     throw new lume.LumeError("too_large", "That is more text than is sent to an agent at once.");
   }
+  const permit = typeof asked?.permit === "string" ? await permitFor(asked.permit, pane) : null;
   // A pane that shows an agent as a chat is told through the chat.
   const shown = (await paneRecords()).get(pane);
-  if (shown?.form === "ui" && shown.chat !== undefined) return sendToChat(pane, shown.chat, shown.agent, text);
+  if (shown?.form === "ui" && shown.chat !== undefined) {
+    return sendToChat(pane, shown.chat, shown.agent, text, permit !== null);
+  }
   // Only into a terminal that runs an agent now: never into a shell, which would run it.
   const agent = (await terminalAgents()).find((one) => one.pane === pane);
   if (!agent) {
@@ -1407,8 +1529,17 @@ lume.services.export("send", async (args) => {
   sends.set(ticket, outcome);
   // Pasted as one piece, so its line breaks do not send it early, and then sent: one
   // thing typed, so the user is asked once.
-  const typed = `\x1b[200~${text.replace(/\x1b/g, "")}\x1b[201~\r`;
-  lume.panes.write(pane, typed).then(
+  const pasted = `\x1b[200~${text.replace(/\x1b/g, "")}\x1b[201~`;
+  // Under a permit nothing is asked, so the Enter can come a moment after the paste.
+  const grant = permit?.grant;
+  const typing =
+    grant === undefined
+      ? lume.panes.write(pane, `${pasted}\r`)
+      : lume.panes
+          .write(pane, pasted, { grant })
+          .then(() => pause(ENTER_AFTER_MS))
+          .then(() => lume.panes.write(pane, "\r", { grant }));
+  typing.then(
     () => {
       outcome.state = "sent";
     },

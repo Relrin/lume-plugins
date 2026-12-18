@@ -71,6 +71,8 @@ export const ERRORS = {
   protocol: "agents.protocol",
   /** A turn is under way. */
   busy: "agents.busy",
+  /** The agent waits for the user's answer, so nothing is sent to it for them. */
+  blocked: "agents.blocked",
   noSession: "agents.no-session",
   /** No coding agent runs in that pane. */
   notRunning: "agents.not-running",

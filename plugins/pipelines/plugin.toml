@@ -1,0 +1,121 @@
+# Pipelines: coding agents that work one after another, or side by side, each handing
+# the next a note of what it did. The agents may be on different machines: one in WSL
+# on the backend, one on this PC on the client, one over SSH.
+#
+# A step is over when its agent has ended its turn and written its handoff note. The
+# next step is then handed that note: at once, or after you have read it, changed it
+# and added your own comments. "Hand off to…" in a pane's menu does the same for two
+# agents without a pipeline being made first.
+#
+# The agents are the Coding agents plugin's to know and to talk to; this plugin needs
+# it. It types into no terminal itself. When a run starts you are asked, once, whether
+# its agents may be told things without asking each time; say no, and every message is
+# shown to you first.
+schema = 1
+id = "addons.pipelines"
+name = "Pipelines"
+version = "0.1.0"
+description = "Run coding agents in sequence or in parallel, across machines, handing notes from one to the next."
+icon = "icons/pipeline.svg"
+license = "Apache-2.0"
+repository = "https://github.com/Relrin/lume-addons"
+api = "1"
+main = "dist/host.js"
+activation = [
+  # A run under way when the application was closed goes on when it starts.
+  "onStartup",
+  "onView:side",
+  "onCommand:open",
+  "onCommand:hand-off",
+  "onCommand:cli-pipeline",
+]
+
+[permissions]
+# The agents: which panes hold one, how each stands, telling one something, opening one.
+"services.use" = ["addons.coding-agents"]
+# The handoff notes, which the agents write and are handed, in one folder beneath the
+# home folder of the machine each agent is on.
+"fs.read" = ["${home}/.lume/handoffs/**"]
+"fs.write" = ["${home}/.lume/handoffs/**"]
+# The same notes on the other machines your agents are on, read and written with the
+# shell there, each machine once you allow it.
+"process.run-elsewhere" = ["sh"]
+# Which machines there are, and which pane a menu was opened on.
+"workspace.read" = true
+# The end of what a terminal agent showed, for a step that asks for the session to go
+# with the note.
+"panes.read" = true
+# Bringing a step's pane to the front, and opening the panel.
+"layout.write" = true
+
+[dependencies]
+"addons.coding-agents" = "1"
+
+[[contributes.images]]
+id = "pipeline"
+file = "icons/pipeline.svg"
+tint = true
+
+[[contributes.settings]]
+key = "show-button"
+type = "boolean"
+default = true
+label = "Top bar button"
+help = "Show the Pipelines button in the top bar, with how many handoffs wait for you. Without it the panel opens from the command palette: Open Pipelines."
+control = "switch"
+
+[[contributes.commands]]
+id = "open"
+title = "Open Pipelines"
+category = "Pipelines"
+
+[[contributes.commands]]
+id = "hand-off"
+title = "Hand Off to Another Agent…"
+category = "Pipelines"
+
+# The command behind `lume pipeline`. It is not for the palette: it is given what was
+# typed and answers with what to print.
+[[contributes.commands]]
+id = "cli-pipeline"
+title = "Run and Follow Pipelines"
+category = "Pipelines"
+palette = false
+
+[[contributes.cli]]
+verb = "pipeline"
+command = "cli-pipeline"
+summary = "Run agent pipelines and follow their runs"
+usage = "lume pipeline list | status | run <name> | deliver <run> <step> | stop <run>"
+
+# The button in the top bar, with how many handoffs wait for you on it.
+[[contributes.status]]
+id = "runs"
+shown-when = "show-button"
+slot = "topbar.right"
+kind = "badge"
+icon = "pipeline"
+label = "Pipelines"
+tooltip = "Pipelines"
+command = "open"
+
+# In the header of a pane whose agent is in a run: its step, and how it stands.
+[[contributes.status]]
+id = "step"
+slot = "pane.header"
+kind = "text"
+label = "Pipeline step"
+command = "open"
+
+[[contributes.menus]]
+id = "pane-hand-off"
+location = "menu.pane"
+command = "hand-off"
+
+[[contributes.panels]]
+id = "side"
+title = "Pipelines"
+kind = "frame"
+area = "right"
+icon = "pipeline"
+entry = "ui/index.html"
