@@ -59,7 +59,7 @@ export type OptionKind = "folder" | "empty";
 export const SECTION_LABELS: Readonly<Record<ItemState, string>> = {
   wait: "Needs you",
   work: "Working",
-  done: "Done",
+  done: "Ready",
   idle: "Idle",
 };
 

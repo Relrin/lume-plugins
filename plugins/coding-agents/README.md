@@ -280,10 +280,11 @@ the agent that made the changes.
 
 - `key` is the chat's id, or `term:` and the Lume session for an agent in a terminal, whose
   `session` is given too.
-- `state` is `wait` (a question to you is open, the program says it is blocked, or its terminal
-  rang the bell since you last looked at it), `work`, `done` (the turn ended and you have not
-  looked at its pane since) or `idle`. `since` is when it came to that state, in milliseconds
-  since 1970.
+- `state` is `wait` (a question to you is open or the program says it is blocked; or, since you
+  last looked at it, its terminal rang the bell or its program failed), `work`, `done` (a turn
+  ended and the agent is ready for your next message, whether you looked at it or not, until it
+  works again) or `idle` (before its first turn, or its program ended). `since` is when it came
+  to that state, in milliseconds since 1970.
 - An agent in a terminal stands as its program tells the terminal (Lume's status report); one
   that tells nothing is `idle` unless it rings the bell.
 - `subs` are the subagents a chat's agent started (Claude Code's Task, for one):

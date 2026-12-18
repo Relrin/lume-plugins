@@ -22,18 +22,20 @@ function tool(id: string, more: Partial<Tool> = {}): Tool {
 
 describe("a conversation", () => {
   it("is idle before its agent runs, and works or waits in a turn", () => {
-    expect(chatState("choose", 0, undefined, undefined)).toBe("idle");
-    expect(chatState("starting", 0, undefined, undefined)).toBe("idle");
-    expect(chatState("working", 0, undefined, undefined)).toBe("work");
-    expect(chatState("working", 1, undefined, undefined)).toBe("wait");
+    expect(chatState("choose", 0, false)).toBe("idle");
+    expect(chatState("starting", 0, true)).toBe("idle");
+    expect(chatState("working", 0, true)).toBe("work");
+    expect(chatState("working", 1, true)).toBe("wait");
   });
 
-  it("is done after a turn until the user looks at it, then idle", () => {
-    expect(chatState("ready", 0, undefined, undefined)).toBe("idle");
-    expect(chatState("ready", 0, 100, undefined)).toBe("done");
-    expect(chatState("ready", 0, 100, 50)).toBe("done");
-    expect(chatState("ready", 0, 100, 150)).toBe("idle");
-    expect(chatState("stopped", 0, 100, undefined)).toBe("done");
+  it("is done after a turn, looked at or not, until its next turn", () => {
+    expect(chatState("ready", 0, false)).toBe("idle");
+    expect(chatState("ready", 0, true)).toBe("done");
+    expect(chatState("working", 0, true)).toBe("work");
+  });
+
+  it("is idle once its program ended, whatever it did before", () => {
+    expect(chatState("stopped", 0, true)).toBe("idle");
   });
 });
 
@@ -42,10 +44,18 @@ describe("an agent in a terminal", () => {
     expect(terminalState({ state: "working", since: 10 }, undefined, undefined)).toEqual({ state: "work", since: 10 });
     expect(terminalState({ state: "blocked", since: 20 }, undefined, 30)).toEqual({ state: "wait", since: 20 });
     expect(terminalState({ state: "done", since: 40 }, undefined, undefined)).toEqual({ state: "done", since: 40 });
-    expect(terminalState({ state: "error", since: 40 }, undefined, 30)).toEqual({ state: "done", since: 40 });
-    expect(terminalState({ state: "done", since: 40 }, undefined, 50)).toEqual({ state: "idle" });
     expect(terminalState({ state: "idle", since: 40 }, undefined, undefined)).toEqual({ state: "idle" });
     expect(terminalState(undefined, undefined, undefined)).toEqual({ state: "idle" });
+  });
+
+  it("is done when its program is, looked at or not, until it works again", () => {
+    expect(terminalState({ state: "done", since: 40 }, undefined, 50)).toEqual({ state: "done", since: 40 });
+    expect(terminalState({ state: "working", since: 60 }, undefined, 50)).toEqual({ state: "work", since: 60 });
+  });
+
+  it("wants the user after a failure not looked at since, then is idle", () => {
+    expect(terminalState({ state: "error", since: 40 }, undefined, 30)).toEqual({ state: "wait", since: 40 });
+    expect(terminalState({ state: "error", since: 40 }, undefined, 50)).toEqual({ state: "idle" });
   });
 
   it("waits after a bell the user has not looked at since", () => {
@@ -103,7 +113,15 @@ describe("what a chat changed", () => {
     expect(live.subs.map((one) => one.touched)).toEqual([["tests/a.rs"]]);
     expect(work.of("c1", null)).toEqual(live);
     work.keep(["c2"]);
-    expect(work.of("c1", null)).toEqual({ subs: [], touched: [] });
+    expect(work.of("c1", null)).toEqual({ subs: [], touched: [], turned: false });
+  });
+
+  it("says whether it had a turn, still once its conversation is let go", () => {
+    const work = new LastWork();
+    expect(work.of("c1", [tool("t1")]).turned).toBe(false);
+    expect(work.of("c1", [{ id: "u1", t: "user", text: "fix it" }, tool("t1")]).turned).toBe(true);
+    expect(work.of("c1", null).turned).toBe(true);
+    expect(work.of("c2", null).turned).toBe(false);
   });
 });
 
@@ -149,7 +167,8 @@ describe("Claude Code's terminal title", () => {
     expect(titles.read("s", "working", 20)).toEqual({ state: "working", since: 10 });
     expect(titles.read("s", "idle", 30)).toEqual({ state: "done", since: 30 });
     expect(terminalState(titles.read("s", "idle", 40), undefined, 25)).toEqual({ state: "done", since: 30 });
-    expect(terminalState(titles.read("s", "idle", 40), undefined, 35)).toEqual({ state: "idle" });
+    // Claude Code finished while the user watched it: still done, ready for the next message.
+    expect(terminalState(titles.read("s", "idle", 40), undefined, 35)).toEqual({ state: "done", since: 30 });
     expect(titles.read("s", undefined, 50)).toBeUndefined();
   });
 

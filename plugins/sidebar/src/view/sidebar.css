@@ -1163,7 +1163,7 @@ body {
   font-weight: 700;
 }
 
-/* How an agent stands: a dot, a spinner, a small dot, a ring. */
+/* How an agent stands: an amber dot, a spinner, a small green light, a ring. */
 .sb-glyph {
   display: inline-flex;
   align-items: center;
@@ -1189,8 +1189,10 @@ body {
   animation: sb-spin 900ms linear infinite;
 }
 
+/* Done with its turn, ready for the next: lit green, with a soft halo, until it works again. */
 .sb-glyph-done > span:first-child {
-  background: var(--lume-color-status-info);
+  background: var(--lume-color-status-success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lume-color-status-success) 22%, transparent);
 }
 
 .sb-glyph-idle > span:first-child {
@@ -1242,7 +1244,7 @@ body {
 }
 
 .sb-tone-done {
-  color: var(--lume-color-status-info);
+  color: var(--lume-color-status-success);
 }
 
 .sb-tone-idle {

@@ -227,7 +227,7 @@ describe("the Agents tab", () => {
       "item Fix regional tax rounding [+] (acme-api)",
       "section Working 1",
       "item a3 (web)",
-      "section Done 2",
+      "section Ready 2",
       "item a6 (acme-api)",
       "item a8 (acme-api)",
       "section Idle 1",
@@ -238,7 +238,7 @@ describe("the Agents tab", () => {
   it("folds a section, and puts Pinned first", () => {
     const rows = shape(agentRows(withAgents({}, { pinned: ["a7"] }), ui({ collapsed: { "st-done": true } })));
     expect(rows.slice(0, 2)).toEqual(["section Pinned 1", "pinned item a7 (acme-api)"]);
-    expect(rows).toContain("section Done 2 folded");
+    expect(rows).toContain("section Ready 2 folded");
     expect(rows).not.toContain("item a6 (acme-api)");
   });
 

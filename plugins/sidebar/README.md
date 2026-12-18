@@ -18,16 +18,17 @@ the panes.
   the workspace they are in, with the machine named below their title.
 - **Agents** (with the Coding agents add-on) are listed under the workspace their pane is
   in, chats and agents in terminals alike, with how each stands:
-  - an amber dot: it needs you (a question is open, or its terminal rang the bell);
+  - an amber dot: it needs you (a question is open, or its terminal rang the bell or its
+    program failed since you looked at it);
   - a spinner: it is working;
-  - a blue dot: it is done, and you have not looked at it since. Looking at its pane
-    makes it idle;
-  - a ring: idle.
+  - a green light: it is ready. Its turn ended, and it waits for your next message, whether
+    you looked at it or not, until it works again;
+  - a ring: idle (before its first turn, or its program ended).
 
   Each says how long it has been so. The agents that wait are counted at the top, and on
   their workspace's row. An agent's subagents (Claude Code's tasks, for one) open under it
   from the arrow at its right.
-- The **Agents** tab lists every agent by how it stands: Needs you, Working, Done, Idle.
+- The **Agents** tab lists every agent by how it stands: Needs you, Working, Ready, Idle.
 - Choosing a terminal or an agent shows its tab and gives it the keyboard. Whichever pane
   has the keyboard is marked in the list.
 - A machine's **+** opens a workspace on it:

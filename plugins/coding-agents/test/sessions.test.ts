@@ -163,14 +163,16 @@ describe("an agent in a terminal", () => {
     expect((await told())[0]?.state).toBe("idle");
   });
 
-  it("is done when its program says so, until its pane is looked at", async () => {
+  it("is done when its program says so, looked at or not, until it works again", async () => {
     await start();
     fake.sessions[0] = { ...fake.sessions[0]!, status: { state: "done", since: Date.now() } };
     expect((await told())[0]?.state).toBe("done");
     await settle(2);
     fake.focus("p2");
     fake.focus("p1");
-    expect((await told())[0]?.state).toBe("idle");
+    expect((await told())[0]?.state).toBe("done");
+    fake.sessions[0] = { ...fake.sessions[0]!, status: { state: "working", since: Date.now() } };
+    expect((await told())[0]?.state).toBe("work");
   });
 });
 

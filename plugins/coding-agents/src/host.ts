@@ -1084,7 +1084,9 @@ async function agentSessions(): Promise<AgentSession[]> {
     const status = chats.status(known.chat);
     const label = about?.label ?? defs.find((agent) => agent.id === known.agent)?.label ?? known.agent;
     const cwd = about?.cwd ?? known.cwd;
-    const state = status ? chatState(status.phase, status.questions, status.turnEndedAt, seenAt(pane)) : "idle";
+    const { turned, ...work } = lastWork.of(known.chat, status?.blocks ?? null);
+    // A chat let go of while out of sight is told as it was: ready after its turn, if it had one.
+    const state = status ? chatState(status.phase, status.questions, turned || status.turnEndedAt !== undefined) : turned ? "done" : "idle";
     found.push({
       key: known.chat,
       pane,
@@ -1098,7 +1100,7 @@ async function agentSessions(): Promise<AgentSession[]> {
       state,
       since: since.of(known.chat, state, now, state === "done" ? status?.turnEndedAt : undefined),
       ...(cwd ? { cwd } : {}),
-      ...lastWork.of(known.chat, status?.blocks ?? null),
+      ...work,
       ...(known.job ? { job: known.job } : {}),
     });
   }

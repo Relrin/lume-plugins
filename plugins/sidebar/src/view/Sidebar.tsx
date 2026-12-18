@@ -210,16 +210,20 @@ function GitMarks({ row }: { row: Extract<Row, { type: "space" }> }) {
 const STATE_TITLES: Readonly<Record<ItemState, string>> = {
   wait: "Needs you",
   work: "Working",
-  done: "Done",
+  done: "Ready",
   idle: "Idle",
 };
 
-/** The mark at the right of an agent's row: how it stands. */
-function Glyph({ state, size = 10 }: { state: ItemState; size?: number }) {
+/**
+ * The mark at the right of an agent's row: how it stands. An agent done with its turn is
+ * ready for the next; a subagent done with its work is only done.
+ */
+function Glyph({ state, size = 10, sub = false }: { state: ItemState; size?: number; sub?: boolean }) {
+  const title = sub && state === "done" ? "Done" : STATE_TITLES[state];
   return (
-    <span className={`sb-glyph sb-glyph-${state}`} title={STATE_TITLES[state]} style={{ "--sb-glyph": `${size}px` } as CSSProperties}>
+    <span className={`sb-glyph sb-glyph-${state}`} title={title} style={{ "--sb-glyph": `${size}px` } as CSSProperties}>
       <span aria-hidden="true" />
-      <span className="sb-hidden">{STATE_TITLES[state]}</span>
+      <span className="sb-hidden">{title}</span>
     </span>
   );
 }
@@ -1237,7 +1241,7 @@ function SubRow({ row }: { row: Extract<Row, { type: "sub" }> }) {
         </span>
         {time === null ? null : <span className="sb-mono sb-time">{time}</span>}
         <ReviewMark review={row.review} />
-        <Glyph state={sub.state} size={sub.state === "done" ? 8 : 10} />
+        <Glyph state={sub.state} size={sub.state === "done" ? 8 : 10} sub />
       </button>
     </div>
   );

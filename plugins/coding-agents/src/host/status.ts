@@ -1,6 +1,6 @@
 /**
  * How each agent session stands, as other plugins are told it: waiting on the user,
- * working, done with a result the user has not looked at, or idle. Nothing here calls
+ * working, done with a turn and ready for the next, or idle. Nothing here calls
  * anything: it is given what the conversations and the terminals said, and when.
  */
 
@@ -32,21 +32,23 @@ export const TOUCHED_MAX = 500;
 const CHANGES = new Set(["edit", "delete", "move"]);
 
 /**
- * How a conversation stands.
- * - Before its agent runs: idle.
+ * How a conversation stands. `turned` says it has had a turn: the user sent it something.
  * - In a turn: waiting while a question to the user is open, else working.
- * - After a turn the user has not looked at since: done. Otherwise idle.
+ * - Its agent ready after a turn: done, until the next turn, whether the user looked at
+ *   it or not. It is ready for the user's next message, and is shown so.
+ * - Before its agent runs, before its first turn, or with its program ended: idle.
  */
-export function chatState(phase: Phase, questions: number, turnEndedAt: number | undefined, seenAt: number | undefined): SessionState {
+export function chatState(phase: Phase, questions: number, turned: boolean): SessionState {
   if (phase === "working") return questions > 0 ? "wait" : "work";
-  if (phase === "choose" || phase === "starting") return "idle";
-  return unseen(turnEndedAt, seenAt) ? "done" : "idle";
+  return phase === "ready" && turned ? "done" : "idle";
 }
 
 /**
  * How an agent in a terminal stands, by what its program said and the bell.
  * - Working: work. Blocked, or a bell rung since the user last looked: wait.
- * - Done or failed, and not looked at since: done. Anything else: idle.
+ * - Done: done, until it works again, whether the user looked at it or not.
+ * - Failed, and not looked at since: wait, as something that wants the user.
+ * - Anything else: idle.
  */
 export function terminalState(
   status: ProgramStatus | undefined,
@@ -56,9 +58,8 @@ export function terminalState(
   if (status?.state === "blocked") return { state: "wait", since: status.since };
   if (unseen(bellAt, seenAt) && status?.state !== "working") return { state: "wait", ...(bellAt === undefined ? {} : { since: bellAt }) };
   if (status?.state === "working") return { state: "work", since: status.since };
-  if ((status?.state === "done" || status?.state === "error") && unseen(status.since, seenAt)) {
-    return { state: "done", since: status.since };
-  }
+  if (status?.state === "done") return { state: "done", since: status.since };
+  if (status?.state === "error" && unseen(status.since, seenAt)) return { state: "wait", since: status.since };
   return { state: "idle" };
 }
 
@@ -169,18 +170,30 @@ export class Since {
   }
 }
 
+/** What a chat's conversation says of its work, as `LastWork` keeps it. */
+interface Work {
+  subs: SubSession[];
+  touched: string[];
+  reply: string;
+  /** The user sent it something: it has had a turn. */
+  turned: boolean;
+}
+
 /**
  * What each chat's tools changed, and its subagents, by the chat's key. A chat whose pane
  * is out of sight lets go of its conversation after a while; what it had changed is still
  * told from here, for as long as the chat is listed.
  */
 export class LastWork {
-  private readonly known = new Map<string, { subs: SubSession[]; touched: string[]; reply: string }>();
+  private readonly known = new Map<string, Work>();
 
-  /** From the conversation's blocks while it is there, else as it last had them. */
-  of(key: string, blocks: readonly Block[] | null): { subs: SubSession[]; touched: string[] } {
-    const { reply: _reply, ...work } = this.read(key, blocks);
-    return work;
+  /**
+   * From the conversation's blocks while it is there, else as it last had them. With
+   * whether it has had a turn: a chat let go of after its turn is still ready for the next.
+   */
+  of(key: string, blocks: readonly Block[] | null): { subs: SubSession[]; touched: string[]; turned: boolean } {
+    const { subs, touched, turned } = this.read(key, blocks);
+    return { subs, touched, turned };
   }
 
   /** What the agent last said, from the blocks while they are there, else as it last was. */
@@ -188,9 +201,14 @@ export class LastWork {
     return this.read(key, blocks).reply;
   }
 
-  private read(key: string, blocks: readonly Block[] | null): { subs: SubSession[]; touched: string[]; reply: string } {
-    if (blocks === null) return this.known.get(key) ?? { subs: [], touched: [], reply: "" };
-    const work = { subs: subsOf(blocks), touched: touchedOf(blocks), reply: replyOf(blocks) };
+  private read(key: string, blocks: readonly Block[] | null): Work {
+    if (blocks === null) return this.known.get(key) ?? { subs: [], touched: [], reply: "", turned: false };
+    const work = {
+      subs: subsOf(blocks),
+      touched: touchedOf(blocks),
+      reply: replyOf(blocks),
+      turned: blocks.some((block) => block.t === "user"),
+    };
     this.known.set(key, work);
     return work;
   }

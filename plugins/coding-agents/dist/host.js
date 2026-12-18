@@ -4894,20 +4894,22 @@
 		"move"
 	]);
 	/**
-	* How a conversation stands.
-	* - Before its agent runs: idle.
+	* How a conversation stands. `turned` says it has had a turn: the user sent it something.
 	* - In a turn: waiting while a question to the user is open, else working.
-	* - After a turn the user has not looked at since: done. Otherwise idle.
+	* - Its agent ready after a turn: done, until the next turn, whether the user looked at
+	*   it or not. It is ready for the user's next message, and is shown so.
+	* - Before its agent runs, before its first turn, or with its program ended: idle.
 	*/
-	function chatState(phase, questions, turnEndedAt, seenAt) {
+	function chatState(phase, questions, turned) {
 		if (phase === "working") return questions > 0 ? "wait" : "work";
-		if (phase === "choose" || phase === "starting") return "idle";
-		return unseen(turnEndedAt, seenAt) ? "done" : "idle";
+		return phase === "ready" && turned ? "done" : "idle";
 	}
 	/**
 	* How an agent in a terminal stands, by what its program said and the bell.
 	* - Working: work. Blocked, or a bell rung since the user last looked: wait.
-	* - Done or failed, and not looked at since: done. Anything else: idle.
+	* - Done: done, until it works again, whether the user looked at it or not.
+	* - Failed, and not looked at since: wait, as something that wants the user.
+	* - Anything else: idle.
 	*/
 	function terminalState(status, bellAt, seenAt) {
 		if (status?.state === "blocked") return {
@@ -4922,8 +4924,12 @@
 			state: "work",
 			since: status.since
 		};
-		if ((status?.state === "done" || status?.state === "error") && unseen(status.since, seenAt)) return {
+		if (status?.state === "done") return {
 			state: "done",
+			since: status.since
+		};
+		if (status?.state === "error" && unseen(status.since, seenAt)) return {
+			state: "wait",
 			since: status.since
 		};
 		return { state: "idle" };
@@ -5045,10 +5051,17 @@
 	*/
 	var LastWork = class {
 		known = /* @__PURE__ */ new Map();
-		/** From the conversation's blocks while it is there, else as it last had them. */
+		/**
+		* From the conversation's blocks while it is there, else as it last had them. With
+		* whether it has had a turn: a chat let go of after its turn is still ready for the next.
+		*/
 		of(key, blocks) {
-			const { reply: _reply, ...work } = this.read(key, blocks);
-			return work;
+			const { subs, touched, turned } = this.read(key, blocks);
+			return {
+				subs,
+				touched,
+				turned
+			};
 		}
 		/** What the agent last said, from the blocks while they are there, else as it last was. */
 		reply(key, blocks) {
@@ -5058,12 +5071,14 @@
 			if (blocks === null) return this.known.get(key) ?? {
 				subs: [],
 				touched: [],
-				reply: ""
+				reply: "",
+				turned: false
 			};
 			const work = {
 				subs: subsOf(blocks),
 				touched: touchedOf(blocks),
-				reply: replyOf(blocks)
+				reply: replyOf(blocks),
+				turned: blocks.some((block) => block.t === "user")
 			};
 			this.known.set(key, work);
 			return work;
@@ -6133,7 +6148,8 @@
 			const status = chats.status(known.chat);
 			const label = about?.label ?? defs.find((agent) => agent.id === known.agent)?.label ?? known.agent;
 			const cwd = about?.cwd ?? known.cwd;
-			const state = status ? chatState(status.phase, status.questions, status.turnEndedAt, seenAt(pane)) : "idle";
+			const { turned, ...work } = lastWork.of(known.chat, status?.blocks ?? null);
+			const state = status ? chatState(status.phase, status.questions, turned || status.turnEndedAt !== void 0) : turned ? "done" : "idle";
 			found.push({
 				key: known.chat,
 				pane,
@@ -6147,7 +6163,7 @@
 				state,
 				since: since.of(known.chat, state, now, state === "done" ? status?.turnEndedAt : void 0),
 				...cwd ? { cwd } : {},
-				...lastWork.of(known.chat, status?.blocks ?? null),
+				...work,
 				...known.job ? { job: known.job } : {}
 			});
 		}
