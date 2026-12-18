@@ -82,3 +82,23 @@ describe("the button's count", () => {
     expect(readings()).toBe(before);
   });
 });
+
+describe("pressing the button", () => {
+  const panel = { id: "lume.panel.show", args: { panel: "addons.git-review.changes" } };
+
+  it("opens the review, and the changed files and history beside it once something changed", async () => {
+    await start();
+    // The count is older than the repository: a file was written since it was read.
+    fake.git = written(fake.git);
+    await fake.command("open");
+    expect(fake.opened).toContain("review");
+    expect(fake.executed).toContainEqual(panel);
+  });
+
+  it("leaves the panel as it is while nothing changed", async () => {
+    await start();
+    await fake.command("open");
+    expect(fake.opened).toContain("review");
+    expect(fake.executed).not.toContainEqual(panel);
+  });
+});

@@ -2990,6 +2990,10 @@
 		saveReview();
 		publish();
 		await lume.ui.openView(VIEWS.review, { reuse: true });
+		await showChanges();
+	}
+	/** Shows the panel of changed files and history beside the diff, its side opened if it was folded away. */
+	async function showChanges() {
 		await lume.commands.execute("lume.panel.show", { panel: `${lume.self.id}.${VIEWS.changes}` }).catch(() => void 0);
 	}
 	/** Whether the button in the top bar counts the changed files: the "notify" setting. */
@@ -4149,6 +4153,8 @@
 	});
 	lume.commands.register("open", async () => {
 		await lume.ui.openView(VIEWS.review, { reuse: true });
+		await refresh();
+		if ((tree?.files.length ?? 0) > 0) await showChanges();
 	});
 	lume.commands.register("refresh", async () => {
 		await refresh(true);

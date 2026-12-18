@@ -665,6 +665,11 @@ async function openReview(session: string | null, path: string | null): Promise<
   saveReview();
   publish();
   await lume.ui.openView(VIEWS.review, { reuse: true });
+  await showChanges();
+}
+
+/** Shows the panel of changed files and history beside the diff, its side opened if it was folded away. */
+async function showChanges(): Promise<void> {
   await lume.commands
     .execute("lume.panel.show", { panel: `${lume.self.id}.${VIEWS.changes}` })
     .catch(() => undefined);
@@ -1990,8 +1995,13 @@ lume.workspace.onChange(() => {
   void refresh(true);
 });
 
+// The button in the top bar, and the palette: the diff, and with something changed, the
+// changed files and the history beside it. What the button counted may be older than
+// the repository, and the code may only now have started: the tree is read first.
 lume.commands.register("open", async () => {
   await lume.ui.openView(VIEWS.review, { reuse: true });
+  await refresh();
+  if ((tree?.files.length ?? 0) > 0) await showChanges();
 });
 
 lume.commands.register("refresh", async () => {
