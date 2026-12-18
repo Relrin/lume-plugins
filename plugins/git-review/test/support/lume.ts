@@ -78,6 +78,10 @@ export interface FakeLume {
   serve<T = unknown>(name: string, args?: unknown): Promise<T>;
   /** The events the code sent other plugins, in order. */
   readonly notified: { event: string; data: unknown }[];
+  /** What the code set its status items to, in order. */
+  readonly statuses: { id: string; text?: string; tooltip?: string }[];
+  /** Sends an event of the agents plugin's services, to the code where it listens for it. */
+  agentEvent(event: string, data?: unknown): void;
   /** Opens a view, as the window would, and closes it again. */
   openView(): void;
   closeView(): void;
@@ -102,6 +106,8 @@ export function installLume(git: Git, sessions: Session[] = []): FakeLume {
   const timers: number[] = [];
   const services = new Map<string, (args: unknown) => unknown>();
   const notified: { event: string; data: unknown }[] = [];
+  const statuses: { id: string; text?: string; tooltip?: string }[] = [];
+  const agentListeners: { event: string; listener: (data: unknown) => void }[] = [];
   let ticket = 1;
 
   const fake: FakeLume = {
@@ -115,6 +121,10 @@ export function installLume(git: Git, sessions: Session[] = []): FakeLume {
     signIn: true,
     timers,
     notified,
+    statuses,
+    agentEvent(event: string, data: unknown = null) {
+      for (const one of [...agentListeners]) if (one.event === event) one.listener(data);
+    },
     agentSessions: null,
     agentCall: null,
     toasts: [],
@@ -182,7 +192,12 @@ export function installLume(git: Git, sessions: Session[] = []): FakeLume {
       clearInterval: () => {},
     },
     settings: { get: async () => ({}), onChange: () => {} },
-    status: { set: async () => {}, clear: async () => {} },
+    status: {
+      set: async (id: string, item: { text?: string; tooltip?: string }) => {
+        statuses.push({ id, ...item });
+      },
+      clear: async () => {},
+    },
     kv: {
       get: async (key: string) => (kv.has(key) ? structuredClone(kv.get(key)) : null),
       set: async (key: string, value: unknown) => {
@@ -209,7 +224,11 @@ export function installLume(git: Git, sessions: Session[] = []): FakeLume {
         }
         throw new LumeError("not_found", "no such plugin");
       },
-      onEvent: () => ({ dispose: () => undefined }),
+      onEvent: (plugin: string, event: string, listener: (data: unknown) => void) => {
+        const one = { event, listener };
+        if (plugin === "addons.coding-agents") agentListeners.push(one);
+        return { dispose: () => void agentListeners.splice(agentListeners.indexOf(one), 1) };
+      },
       export: (name: string, handler: (args: unknown) => unknown) => {
         services.set(name, handler);
       },

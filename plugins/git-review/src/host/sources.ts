@@ -29,6 +29,24 @@ export interface AgentSession {
   }[];
 }
 
+/**
+ * Whether an agent may have written to the disk between two readings of the sessions:
+ * one that was working stopped (it ended its turn, asks the user something, or went
+ * away), or the files its tools changed are not the ones they were. Its writing changes
+ * no terminal's command, so nothing else says the repository should be read again.
+ * A session seen for the first time does not count: the repository is read as it is.
+ */
+export function agentsWrote(before: readonly AgentSession[], after: readonly AgentSession[]): boolean {
+  const now = new Map(after.map((session) => [session.key, session]));
+  for (const was of before) {
+    const is = now.get(was.key);
+    if (was.state === "work" && is?.state !== "work") return true;
+    if (is === undefined) continue;
+    if (JSON.stringify(was.touched ?? []) !== JSON.stringify(is.touched ?? [])) return true;
+  }
+  return false;
+}
+
 /** A subagent's key among every session's: its session's, then its own. */
 export function subKey(session: string, sub: string): string {
   return `${session}#${sub}`;

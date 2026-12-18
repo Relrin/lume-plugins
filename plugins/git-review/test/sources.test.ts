@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type AgentSession, inRepository, sourcesOf, subKey } from "../src/host/sources.ts";
+import { type AgentSession, agentsWrote, inRepository, sourcesOf, subKey } from "../src/host/sources.ts";
 import { DISPLAY_DEFAULT, type FileEntry, markKey, type Snapshot, type Source } from "../src/shared.ts";
 import { openIn, stepSource, waiting } from "../src/view/model.ts";
 
@@ -135,5 +135,33 @@ describe("stepping through sessions", () => {
     // A reviewed session on show steps on to the next that waits.
     expect(stepSource(snapshot(sources, "s2", accepted, hunks), 1)?.key).toBe("s4");
     expect(stepSource(snapshot([source("s1", ["a.rs"])], "s1"), 1)).toBeNull();
+  });
+});
+
+describe("whether an agent may have written to the disk", () => {
+  const working: AgentSession = { key: "w1", label: "Claude Code", title: "Fix the rounding", state: "work", touched: ["C:\\code\\acme\\a.rs"] };
+
+  it("says so when a session stops working, however it stops", () => {
+    for (const state of ["done", "idle", "wait"]) {
+      expect(agentsWrote([working], [{ ...working, state }])).toBe(true);
+    }
+    // One that went away while it worked, its tab closed or its program ended.
+    expect(agentsWrote([working], [])).toBe(true);
+  });
+
+  it("says so when the files a session's tools changed are not the ones they were", () => {
+    const more = { ...working, touched: [...(working.touched ?? []), "C:\\code\\acme\\b.rs"] };
+    expect(agentsWrote([working], [more])).toBe(true);
+    expect(agentsWrote([{ ...claude, state: "idle" }], [{ ...claude, state: "idle", touched: [] }])).toBe(true);
+  });
+
+  it("says nothing while a session works on without changing a file, or comes to work", () => {
+    expect(agentsWrote([working], [{ ...working, title: "Fix the rounding, again" }])).toBe(false);
+    expect(agentsWrote([{ ...working, state: "idle" }], [working])).toBe(false);
+    expect(agentsWrote([{ ...docs, state: "done" }], [{ ...docs, state: "idle" }])).toBe(false);
+  });
+
+  it("does not count a session seen for the first time", () => {
+    expect(agentsWrote([], [working, claude])).toBe(false);
   });
 });

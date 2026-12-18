@@ -2282,6 +2282,23 @@
 		};
 	}
 	// src/host/sources.ts
+	/**
+	* Whether an agent may have written to the disk between two readings of the sessions:
+	* one that was working stopped (it ended its turn, asks the user something, or went
+	* away), or the files its tools changed are not the ones they were. Its writing changes
+	* no terminal's command, so nothing else says the repository should be read again.
+	* A session seen for the first time does not count: the repository is read as it is.
+	*/
+	function agentsWrote(before, after) {
+		const now = new Map(after.map((session) => [session.key, session]));
+		for (const was of before) {
+			const is = now.get(was.key);
+			if (was.state === "work" && is?.state !== "work") return true;
+			if (is === void 0) continue;
+			if (JSON.stringify(was.touched ?? []) !== JSON.stringify(is.touched ?? [])) return true;
+		}
+		return false;
+	}
 	/** A subagent's key among every session's: its session's, then its own. */
 	function subKey(session, sub) {
 		return `${session}#${sub}`;
@@ -2643,9 +2660,11 @@
 		}
 		const next = Array.isArray(listed) ? listed : [];
 		if (JSON.stringify(next) === JSON.stringify(agentSessions)) return;
+		const wrote = agentsWrote(agentSessions, next);
 		agentSessions = next;
 		publish();
 		watchReviewers();
+		if (wrote) soon();
 	}
 	/** Whether the agents plugin's sessions were read the last time they were asked for. */
 	var sessionsKnown = false;

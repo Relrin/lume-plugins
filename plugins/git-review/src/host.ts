@@ -80,7 +80,7 @@ import { type Call, JobFailure, runJob } from "./host/jobs.ts";
 import { capPatch, commitPrompt, pullPrompt, reviewerPrompt, splitAnswer, tidyMessage } from "./host/prompts.ts";
 import { canOpen, compareUrl, parseRemote } from "./host/remote.ts";
 import { Repos } from "./host/repos.ts";
-import { type AgentSession, sourcesOf } from "./host/sources.ts";
+import { type AgentSession, agentsWrote, sourcesOf } from "./host/sources.ts";
 import { anchorOf, parseFindings } from "./host/findings.ts";
 import { fileState, toReview } from "./view/model.ts";
 
@@ -288,9 +288,13 @@ async function readSessions(): Promise<void> {
   }
   const next = (Array.isArray(listed) ? listed : []) as AgentSession[];
   if (JSON.stringify(next) === JSON.stringify(agentSessions)) return;
+  const wrote = agentsWrote(agentSessions, next);
   agentSessions = next;
   publish();
   void watchReviewers();
+  // What an agent wrote is read at once, and not only at the next poll, which there is
+  // none of while no view is open: the button's count would stay as it was before.
+  if (wrote) soon();
 }
 
 // Reviewers: other agents asked to review some files, each in a chat of its own.
