@@ -1023,8 +1023,29 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 2px 4px 0 6px;
+  /* With the tabs' own 12px, their names start where the command under them does. */
+  padding: 2px 4px 0 2px;
   border-bottom: 1px solid var(--cs-line);
+}
+
+/* The kit's tabs share a panel's width out between them. Here they sit at the left of
+   the box's head beside a spacer, and were squeezed until "Command line" broke onto two
+   lines: each is as wide as its name instead, on one line, with the head's own rule
+   under them. One weight for both, so the other tab does not move when one is chosen. */
+.cs-run .rh .lk-tabs {
+  height: 34px;
+  border-bottom: 0;
+}
+
+.cs-run .rh .lk-tabs > button {
+  flex: none;
+  padding: 0 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.cs-run .rh .lk-tabs > button[aria-selected="true"] {
+  font-weight: 500;
 }
 
 .cs-run pre {
